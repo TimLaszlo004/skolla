@@ -31,7 +31,9 @@ FetchContent_MakeAvailable(entt)
 # ---------------------------------------------------------------------------
 add_library(meta_engine SHARED
     src/api/meta_engine_c_api.cpp
+    src/core/demo_systems.cpp
     src/core/engine.cpp
+    src/core/scene_loader.cpp
     src/core/snapshot_manager.cpp
     src/ecs/hierarchy.cpp
 )

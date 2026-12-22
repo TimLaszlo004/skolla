@@ -24,6 +24,7 @@
 
 #include <entt/entt.hpp>
 
+#include "core/demo_systems.h"
 #include "core/input_queue.h"
 #include "core/snapshot_manager.h"
 #include "ecs/components.h"
@@ -109,6 +110,27 @@ public:
     /** @brief Sets the local TRS of an entity (authoring / animation paths). */
     void set_local_transform(entt::entity entity, const math::TRS& trs);
 
+    /**
+     * @brief Authoring/loader access to the raw ECS world.
+     *
+     * Deliberately NOT exposed through the C-ABI (no per-entity FFI): this is
+     * the seam the scene loader (Interpreted Mode) and, later, the WASM
+     * batch runtime use to populate and mutate component storage.
+     * @note Thread-safety: authoring/simulation thread only.
+     */
+    [[nodiscard]] entt::registry& registry() { return registry_; }
+
+    /**
+     * @brief Declares a host asset: queues META_CMD_REGISTER_ASSET with the
+     *        name/URI carried in the snapshot string arena (plan rule 4.5 -
+     *        the engine never blocks on the host's async load).
+     * @note Thread-safety: authoring thread only.
+     */
+    void register_asset(uint32_t asset_id, const std::string& name);
+
+    /** @brief Read-only access to the demo placeholder state (tests/Unity HUD). */
+    [[nodiscard]] const demo::DemoState& demo_state() const { return demo_state_; }
+
     /** @brief Read-only engine counters (any thread; values are advisory). */
     [[nodiscard]] const EngineStats& stats() const { return stats_; }
 
@@ -124,6 +146,14 @@ private:
      *         array (the plan's single-batch hot path). */
     void flatten_renderables_(SnapshotManager::FrameBuffer& buffer);
 
+    /** @brief Applies pending REGISTER_ASSET strings to the snapshot's
+     *         string arena and patches their command path offsets. */
+    void flush_pending_asset_strings_(SnapshotManager::FrameBuffer& buffer);
+
+    /** @brief Loads <project_root>/meta_scene.txt if present (Interpreted
+     *         Mode content; API-driven projects simply have no file). */
+    void try_load_project_scene_();
+
     entt::registry registry_;
     std::vector<entt::entity> roots_;              // hierarchy roots (maintained on attach/detach)
     std::vector<entt::entity> traversal_scratch_;  // reusable DFS stack (no per-frame alloc)
@@ -132,6 +162,19 @@ private:
     /** Lifecycle commands accumulated between steps (destroy may be called
      *  mid-frame; commands must survive until the next snapshot build). */
     std::vector<MetaCommand> pending_commands_;
+
+    /** REGISTER_ASSET commands paired with their string payloads; offsets
+     *  are patched when the snapshot's string arena is assembled (the arena
+     *  is per-frame, so offsets cannot be final before then). */
+    std::vector<std::pair<MetaCommand, std::string>> pending_asset_strings_;
+
+    /** Input events drained in the current step, handed to the demo
+     *  placeholder systems in one bulk pass. Reused buffer (no per-frame
+     *  allocation). */
+    std::vector<MetaInputEvent> drained_events_;
+
+    /** Phase 1 placeholder gameplay state (see demo_systems.h). */
+    demo::DemoState demo_state_;
 
     SnapshotManager snapshots_;
     InputQueue input_queue_;

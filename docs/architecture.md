@@ -79,8 +79,8 @@ thread drops in without touching the C-ABI.
 
 | Phase | Scope                                    | Status  |
 |-------|------------------------------------------|---------|
-| 1     | C-ABI bridge, double-buffered snapshots, hierarchy flattening | done |
+| 1     | C-ABI bridge, double-buffered snapshots, hierarchy flattening, scene loader + placeholder systems | done |
 | 2     | Jolt Physics, fixed-timestep accumulator  | planned |
 | 3     | WASM runtime, archetype graph, batch sync | planned |
 | 4     | RmlUi UI + ozz-animation                 | planned |
-| 5     | Unity reference binding                  | planned |
+| 5     | Unity reference binding (unsafe P/Invoke, Burst TRS->mat4 pack job, RenderMeshInstanced batching, REGISTER_ASSET flow) | reference done |

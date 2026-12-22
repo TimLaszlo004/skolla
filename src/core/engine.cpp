@@ -10,6 +10,7 @@
 
 #include "core/log.h"
 #include "ecs/hierarchy.h"
+#include "core/scene_loader.h"
 
 namespace meta {
 
@@ -18,7 +19,30 @@ MetaEngine::MetaEngine(std::string project_root, bool compiled_mode)
     if (project_root_.empty()) {
         META_LOG_WARN("engine created without a project root; "
                       "content-driven features (wasm/hierarchy/UI files) will be unavailable");
+    } else {
+        try_load_project_scene_();
     }
+}
+
+void MetaEngine::try_load_project_scene_() {
+    const std::string scene_path = project_root_ + "/meta_scene.txt";
+    const uint32_t created = scene::load_scene_file(*this, scene_path);
+    if (created > 0) {
+        META_LOG_WARN("interpreted mode: loaded %u entities from %s", created, scene_path.c_str());
+    }
+}
+
+void MetaEngine::register_asset(uint32_t asset_id, const std::string& name) {
+    // Command carries a provisional offset of 0; the real byte offset into
+    // the snapshot's string arena is patched at snapshot build time, because
+    // the arena only exists per frame.
+    MetaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(META_CMD_REGISTER_ASSET);
+    cmd.handle_id = asset_id;
+    cmd.secondary_id = 0;
+    cmd.path_offset = 0;
+    pending_asset_strings_.emplace_back(cmd, name);
+    ++stats_.commands_emitted;
 }
 
 entt::entity MetaEngine::create_entity(const math::TRS& local_trs, uint32_t asset_id,
@@ -115,30 +139,39 @@ void MetaEngine::step(float delta_time) {
     ++stats_.steps;
     stats_.last_delta_time = delta_time;
 
-    // 1) Drain the staged input in one bulk pass. Phase 1 has no consumers
-    //    yet (UI forwarding arrives in Phase 4); events are counted so the
-    //    harness can verify the queue contract end-to-end.
+    // 1) Drain the staged input in one bulk pass into the reusable buffer;
+    //    gameplay systems (placeholder demo systems now, WASM in Phase 3)
+    //    consume the whole batch, never per-event callbacks.
+    drained_events_.clear();
     MetaInputEvent event{};
     while (input_queue_.try_pop(event)) {
+        drained_events_.push_back(event);
         ++stats_.inputs_processed;
     }
 
-    // 2) Hierarchy: local -> world transform propagation for the whole tree.
+    // 2) Placeholder gameplay systems: mutate LOCAL components in bulk,
+    //    before hierarchy propagation composes them into world space.
+    demo::update_wave_system(registry_, demo_state_, delta_time, drained_events_);
+    demo::update_orbit_system(registry_, delta_time);
+
+    // 3) Hierarchy: local -> world transform propagation for the whole tree.
     hierarchy::update_world_transforms(registry_, roots_, traversal_scratch_);
 
-    // 3) Flatten: one contiguous pass over all renderables into the
+    // 4) Flatten: one contiguous pass over all renderables into the
     //    write-side buffer (the "single batch" hot-path rule). The buffer
     //    being written is never the one the host is reading.
     SnapshotManager::FrameBuffer& buffer = snapshots_.begin_write();
     buffer.clear();
     flatten_renderables_(buffer);
 
-    // 4) Lifecycle command queue (cold path): destroy commands accumulated
+    // 5) Lifecycle command queue (cold path): destroy commands accumulated
     //    since the last step are appended after the transform batch so the
-    //    host drains one flat array.
+    //    host drains one flat array. REGISTER_ASSET strings land in the
+    //    per-frame string arena with their offsets patched into the commands.
     buffer.commands.insert(buffer.commands.end(), pending_commands_.begin(),
                            pending_commands_.end());
     pending_commands_.clear();
+    flush_pending_asset_strings_(buffer);
 
     // Publishing happens at the frame boundary in swap_and_poll(): the host
     // decides when it is done rendering the previous frame.
@@ -183,6 +216,24 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         out.asset_id = renderable.asset_id;
         out.flags = renderable.flags;
     }
+}
+
+void MetaEngine::flush_pending_asset_strings_(SnapshotManager::FrameBuffer& buffer) {
+    if (pending_asset_strings_.empty()) {
+        return;
+    }
+    // The string arena is per-frame, so an asset URI's final byte offset can
+    // only be known here. Append each pending string once (NUL-terminated for
+    // cheap host-side reads), patch its offset into the paired command, and
+    // deliver both in the same snapshot: the host is contractually required
+    // to drain the command queue every frame.
+    for (auto& [cmd, name] : pending_asset_strings_) {
+        cmd.path_offset = static_cast<uint32_t>(buffer.string_arena.size());
+        buffer.string_arena.insert(buffer.string_arena.end(), name.begin(), name.end());
+        buffer.string_arena.push_back('\0');
+        buffer.commands.push_back(cmd);
+    }
+    pending_asset_strings_.clear();
 }
 
 void MetaEngine::swap_and_poll(MetaFrameSnapshot* out) {

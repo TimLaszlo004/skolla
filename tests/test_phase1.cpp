@@ -20,7 +20,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 
+#include "core/demo_systems.h"
 #include "core/engine.h"
 #include "meta_engine/meta_engine_c_api.h"
 #include "meta_engine/meta_input_event.h"
@@ -244,6 +247,102 @@ int main() {
         impl->destroy_entity(leaf);
         meta_engine_step(engine, 1.0f / 60.0f);
         meta_engine_swap_and_poll(engine, &snapshot2);
+    }
+
+    std::printf("== Phase 1: interpreted mode (scene file + placeholder systems) ==\n");
+    {
+        // Author a scene file (the production population path for hosts) in
+        // a temp project root, then drive it purely through the C-ABI.
+        const std::string root = "/tmp/opencode/metatest";
+        std::filesystem::create_directories(root);
+        {
+            std::ofstream f(root + "/meta_scene.txt");
+            f << "# test scene\n"
+              << "asset 1 cube_test\n"
+              << "asset 2 sphere_test\n"
+              << "wave_grid 4 4 1.0 1\n"
+              << "entity Star pos 0 5 0 scale 2.0 asset 2\n"
+              << "entity Satellite parent Star pos 3 0 0 asset 2 orbit 0.5\n";
+        }
+        void* engine2 = meta_engine_create(root.c_str(), 0);
+        CHECK(engine2 != nullptr, "scene-backed engine created");
+        auto* impl2 = static_cast<meta::MetaEngine*>(engine2);
+
+        meta_engine_step(engine2, 1.0f / 60.0f);
+        MetaFrameSnapshot s2{};
+        meta_engine_swap_and_poll(engine2, &s2);
+        CHECK(s2.transform_count == 18, "scene loads 16 wave cubes + star + satellite, got %u",
+              s2.transform_count);
+
+        // REGISTER_ASSET commands: 2 assets, names resolved via the string
+        // arena (NUL-terminated at path_offset).
+        uint32_t register_count = 0;
+        bool arena_ok = true;
+        for (uint32_t i = 0; i < s2.command_count; ++i) {
+            const MetaCommand& cmd = s2.commands[i];
+            if (cmd.type != META_CMD_REGISTER_ASSET) {
+                continue;
+            }
+            ++register_count;
+            const char* name = s2.string_arena + cmd.path_offset;
+            const bool is_cube = cmd.handle_id == 1 && std::strcmp(name, "cube_test") == 0;
+            const bool is_sphere = cmd.handle_id == 2 && std::strcmp(name, "sphere_test") == 0;
+            arena_ok = arena_ok && (is_cube || is_sphere);
+        }
+        CHECK(register_count == 2, "2 REGISTER_ASSET commands in first frame, got %u", register_count);
+        CHECK(arena_ok, "string arena resolves both asset URIs at their path offsets");
+        CHECK(s2.command_count == 2 + 18, "first frame = 2 REGISTER + 18 INSTANTIATE commands");
+
+        // Wave system: center cube at base (-1.5, 0, -1.5) must have the
+        // sine-field y computed from the SAME parameters the demo system
+        // uses - this proves loader base positions, system update, hierarchy
+        // propagation and snapshot flattening end to end.
+        const meta::demo::DemoState& ds = impl2->demo_state();
+        const float expected_y =
+            ds.amplitude * std::sin(0.55f * -1.5f + 0.35f * -1.5f - ds.time * ds.travel_speed);
+        const MetaRenderTransform* cube = nullptr;
+        for (uint32_t i = 0; i < s2.transform_count; ++i) {
+            if (s2.transforms[i].asset_id == 1 && near(s2.transforms[i].px, -1.5f) &&
+                near(s2.transforms[i].pz, -1.5f)) {
+                cube = &s2.transforms[i];
+                break;
+            }
+        }
+        CHECK(cube != nullptr && near(cube->py, expected_y, 1e-3f),
+              "wave cube y matches sine field (%.4f vs %.4f)", cube ? cube->py : -999.0f,
+              expected_y);
+
+        // Input round trip: forward W (raise amplitude) and step - the demo
+        // system consumes the drained batch and the field height grows.
+        MetaInputEvent w_press = make_event(META_INPUT_KEYBOARD, meta::demo::keys::kKeyW,
+                                             META_INPUT_ACTION_PRESS);
+        meta_engine_push_input(engine2, &w_press, 1);
+        meta_engine_step(engine2, 1.0f / 60.0f);
+        CHECK(impl2->demo_state().amplitude > 1.2f, "input event raised wave amplitude");
+        CHECK(impl2->stats().inputs_processed == 1, "scene engine drained the input event");
+
+        // Orbit system + hierarchy: satellite is a CHILD of the star; after
+        // one step its local (3,0,0) rotated by angle = speed*dt around the
+        // star's (0,5,0) world position.
+        meta_engine_swap_and_poll(engine2, &s2);
+        // Two steps elapsed since creation: angle = speed * 2*dt, and the
+        // star's scale 2.0 multiplies the composed child offset.
+        const float angle = 0.5f * (2.0f / 60.0f);
+        const float expected_x = 2.0f * 3.0f * std::cos(angle);
+        const float expected_z = 2.0f * 3.0f * std::sin(angle);
+        const MetaRenderTransform* sat = nullptr;
+        for (uint32_t i = 0; i < s2.transform_count; ++i) {
+            if (s2.transforms[i].asset_id == 2 && near(s2.transforms[i].py, 5.0f) &&
+               !near(s2.transforms[i].px, 0.0f)) {
+                sat = &s2.transforms[i];
+                break;
+            }
+        }
+        CHECK(sat != nullptr && near(sat->px, expected_x, 1e-3f) &&
+                  near(sat->pz, expected_z, 1e-3f),
+              "satellite world = star + rotated local orbit offset");
+
+        meta_engine_destroy(engine2);
     }
 
     std::printf("== Phase 1: stats & teardown ==\n");

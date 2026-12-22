@@ -83,6 +83,32 @@ struct RenderHandle {
     uint32_t value{0};
 };
 
+// ---------------------------------------------------------------------------
+// Phase 1 demo components (Interpreted-Mode placeholder gameplay).
+//
+// These tags drive the Unity demo until the WASM system runtime lands in
+// Phase 3, at which point .wasm modules authored against the component
+// slices replace them. They are scene-loader-created, never hand-placed.
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief Marks a wave-grid cube: local Y animates as a sine field around
+ *        DemoWave::base_position (authored by the scene loader).
+ */
+struct DemoWave {
+    math::Vec3 base_position;
+};
+
+/**
+ * @brief Marks an orbiting body: its LOCAL position rotates around its
+ *        parent's origin on a circle of `radius` at angular speed `speed`.
+ */
+struct DemoOrbit {
+    float radius{0.0f};
+    float speed{0.0f};
+    float angle{0.0f};
+};
+
 } // namespace meta
 
 #endif /* META_ENGINE_ECS_COMPONENTS_H */
