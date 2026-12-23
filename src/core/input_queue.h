@@ -1,64 +1,100 @@
 /**
  * @file input_queue.h
- * @brief Lock-free SPSC ring buffer staging raw MetaInputEvent batches.
+ * @brief Cache-line-padded, lock-free SPSC ring buffer for batched input,
+ *        6DOF pose, and internal chunk recycling.
  *
- * WHY lock-free: meta_engine_push_input() is called from the host's
- * input/render thread while meta_engine_step() drains on the simulation
- * thread. A mutex here would put a lock on the host's hottest thread, which
- * the architecture explicitly forbids (plan rule 4.2: zero mutex stalls).
- * Single-producer/single-consumer is the declared threading model of the
- * C-ABI (documented on meta_engine_push_input), so the classic head/tail
- * ring with acquire/release ordering is correct without CAS loops.
+ * WHY cache-line padding (`alignas(64)`): producer cursors (`tail_`,
+ * `head_cache_`, `dropped_`) and consumer cursors (`head_`, `tail_cache_`)
+ * live on separate 64-byte cache lines so concurrent producer/consumer
+ * threads never cause false-sharing cache-line invalidations.
  *
- * Events that do not fit (host flooding faster than the sim consumes) are
- * dropped and counted - never blocked, never silent: the dropped counter is
- * surfaced through MetaEngine::stats() so hosts/debug builds can detect it.
+ * WHY batch push/drain: copying N trivially-copyable events via at most two
+ * memcpy calls (handling ring wrap) and publishing ONE release store cuts
+ * atomic traffic from O(N) down to O(1) per frame.
  */
 
 #ifndef META_ENGINE_CORE_INPUT_QUEUE_H
 #define META_ENGINE_CORE_INPUT_QUEUE_H
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
+#include <vector>
 
 #include "meta_engine/meta_input_event.h"
+#include "meta_engine/meta_pose_event.h"
 
 namespace meta {
 
-class InputQueue {
+template <typename T, uint32_t Capacity>
+class SpscQueue {
+    static_assert((Capacity >= 2u) && ((Capacity & (Capacity - 1u)) == 0u),
+                  "SpscQueue Capacity must be a power of two >= 2");
+    static_assert(std::is_trivially_copyable_v<T>,
+                  "SpscQueue element type must be trivially copyable for batch memcpy");
+
 public:
+    static constexpr uint32_t kCapacity = Capacity;
+
     /**
-     * @brief Attempts to stage one event.
-     * @return true if stored; false if the ring was full (event dropped and
-     *         the dropped counter incremented).
-     * @note Thread-safety: producer thread only. Safe concurrently with
-     *       try_pop() on the consumer thread.
+     * @brief Attempts to stage a single item (producer thread only).
      */
-    bool try_push(const MetaInputEvent& event) {
-        // Capacity is a power of two so the wrap test is a mask, not a
-        // division - keeps the hot path branch-predictable.
+    bool try_push(const T& item) noexcept {
         const uint32_t tail = tail_.load(std::memory_order_relaxed);
         if (tail - head_cache_ >= kCapacity) {
-            // Refresh the consumer cursor; the previous read may be stale.
             head_cache_ = head_.load(std::memory_order_acquire);
             if (tail - head_cache_ >= kCapacity) {
-                dropped_.fetch_add(1, std::memory_order_relaxed);
+                dropped_.fetch_add(1u, std::memory_order_relaxed);
                 return false;
             }
         }
-        slots_[tail & kMask] = event;
-        // Release: the event payload must be visible before the consumer
-        // sees the new tail.
-        tail_.store(tail + 1, std::memory_order_release);
+        slots_[tail & kMask] = item;
+        tail_.store(tail + 1u, std::memory_order_release);
         return true;
     }
 
     /**
-     * @brief Pops one staged event.
-     * @return true and fills `out`; false when the queue is empty.
-     * @note Thread-safety: consumer (simulation) thread only.
+     * @brief Stages up to `count` items in bulk with a single release store.
+     * @return Number of items actually staged; any excess is dropped and
+     *         counted in `dropped()`.
+     * @note Thread-safety: single producer thread only, concurrent with consumer.
      */
-    bool try_pop(MetaInputEvent& out) {
+    uint32_t try_push_batch(const T* items, uint32_t count) noexcept {
+        if (count == 0u || items == nullptr) {
+            return 0u;
+        }
+        const uint32_t tail = tail_.load(std::memory_order_relaxed);
+        uint32_t free_slots = kCapacity - (tail - head_cache_);
+        if (free_slots < count) {
+            head_cache_ = head_.load(std::memory_order_acquire);
+            free_slots = kCapacity - (tail - head_cache_);
+        }
+        const uint32_t to_push = std::min(count, free_slots);
+        if (to_push > 0u) {
+            const uint32_t start = tail & kMask;
+            const uint32_t first_part = std::min(to_push, kCapacity - start);
+            std::memcpy(&slots_[start], items, static_cast<size_t>(first_part) * sizeof(T));
+            const uint32_t second_part = to_push - first_part;
+            if (second_part > 0u) {
+                std::memcpy(&slots_[0], items + first_part,
+                            static_cast<size_t>(second_part) * sizeof(T));
+            }
+            // Release: all copied payloads become visible before the new tail.
+            tail_.store(tail + to_push, std::memory_order_release);
+        }
+        const uint32_t overflow = count - to_push;
+        if (overflow > 0u) {
+            dropped_.fetch_add(overflow, std::memory_order_relaxed);
+        }
+        return to_push;
+    }
+
+    /**
+     * @brief Pops one staged item (consumer thread only).
+     */
+    bool try_pop(T& out) noexcept {
         const uint32_t head = head_.load(std::memory_order_relaxed);
         if (head == tail_cache_) {
             tail_cache_ = tail_.load(std::memory_order_acquire);
@@ -67,31 +103,66 @@ public:
             }
         }
         out = slots_[head & kMask];
-        head_.store(head + 1, std::memory_order_release);
+        head_.store(head + 1u, std::memory_order_release);
         return true;
     }
 
-    /** @brief Number of events dropped due to a full ring. Never resets. */
-    [[nodiscard]] uint32_t dropped() const {
+    /**
+     * @brief Drains all currently staged items into `out` in bulk with a
+     *        single release store (consumer thread only).
+     * @return Number of items drained.
+     */
+    uint32_t drain_batch(std::vector<T>& out) {
+        out.clear();
+        const uint32_t head = head_.load(std::memory_order_relaxed);
+        uint32_t available = tail_cache_ - head;
+        if (available == 0u) {
+            tail_cache_ = tail_.load(std::memory_order_acquire);
+            available = tail_cache_ - head;
+            if (available == 0u) {
+                return 0u;
+            }
+        } else {
+            // Refresh once so a single drain captures everything currently queued.
+            tail_cache_ = tail_.load(std::memory_order_acquire);
+            available = tail_cache_ - head;
+        }
+        out.resize(available);
+        const uint32_t start = head & kMask;
+        const uint32_t first_part = std::min(available, kCapacity - start);
+        std::memcpy(out.data(), &slots_[start], static_cast<size_t>(first_part) * sizeof(T));
+        const uint32_t second_part = available - first_part;
+        if (second_part > 0u) {
+            std::memcpy(out.data() + first_part, &slots_[0],
+                        static_cast<size_t>(second_part) * sizeof(T));
+        }
+        head_.store(head + available, std::memory_order_release);
+        return available;
+    }
+
+    /** @brief Monotonic count of dropped items due to full ring. */
+    [[nodiscard]] uint32_t dropped() const noexcept {
         return dropped_.load(std::memory_order_relaxed);
     }
 
 private:
-    static constexpr uint32_t kCapacity = 256; // must be a power of two
-    static constexpr uint32_t kMask = kCapacity - 1;
+    static constexpr uint32_t kMask = kCapacity - 1u;
 
-    MetaInputEvent slots_[kCapacity]{};
-    // Free-running 32-bit counters; wrap-around at 2^32 is harmless because
-    // all comparisons use subtraction, not equality.
-    std::atomic<uint32_t> head_{0};   // written only by the consumer
-    std::atomic<uint32_t> tail_{0};   // written only by the producer
+    // Producer-owned cache line (no false sharing with consumer).
+    alignas(64) std::atomic<uint32_t> tail_{0};
+    uint32_t head_cache_{0};
     std::atomic<uint32_t> dropped_{0};
-    // Thread-local caches of the other side's counter: reading the shared
-    // atomic only when the local view looks full/empty cuts cache-line
-    // ping-pong on every push/pop to roughly once per ring fill.
-    uint32_t head_cache_{0};          // producer's cached view of head_
-    uint32_t tail_cache_{0};          // consumer's cached view of tail_
+
+    // Consumer-owned cache line.
+    alignas(64) std::atomic<uint32_t> head_{0};
+    uint32_t tail_cache_{0};
+
+    // Contiguous ring storage on its own cache line.
+    alignas(64) T slots_[kCapacity]{};
 };
+
+using InputQueue = SpscQueue<MetaInputEvent, 2048u>;
+using PoseQueue  = SpscQueue<MetaPoseEvent, 512u>;
 
 } // namespace meta
 

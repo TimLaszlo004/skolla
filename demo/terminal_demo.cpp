@@ -2,60 +2,40 @@
  * @file terminal_demo.cpp
  * @brief Interactive "mock host" demo for the Meta-Game Engine (Phase 1).
  *
- * This program plays the role a real host engine (Unity/Godot/Unreal) would:
- *   - forwards raw input (WASD) through the public C-ABI,
- *   - steps the headless simulation,
- *   - polls the double-buffered MetaFrameSnapshot ONCE per frame,
- *   - "rasterizes" the flat transform array to an ASCII screen and honors
- *     the lifecycle command queue (INSTANTIATE/DESTROY) like a GPU host.
- *
- * Scene: a star with an orbiting planet and moon (demonstrates multi-level
- * hierarchy->world transform propagation), a WASD-driven player, and
- * periodically spawning/despawning meteors (demonstrates the lifecycle
- * command queue).
- *
- * Gameplay stand-in note: Phase 1 has no WASM system runtime yet, so this
- * demo drives entity local transforms via the internal authoring API - the
- * exact role .wasm systems take over in Phase 3. The frame loop, input
- * forwarding, stepping and snapshot consumption are 100% C-ABI.
- *
  * Usage:
- *   meta_demo            interactive (needs a TTY; WASD to move, Q/Ctrl+C to quit)
+ *   meta_demo            interactive (needs a TTY on POSIX; WASD to move, Q to quit)
  *   meta_demo --auto N   scripted run of N frames, no TTY needed (CI-safe)
  */
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <string>
+#include <thread>
 #include <vector>
 
-#include <unistd.h>
+#if !defined(_WIN32)
 #include <termios.h>
+#include <unistd.h>
+#endif
 
 #include "core/engine.h"
 #include "meta_engine/meta_engine_c_api.h"
 #include "meta_engine/meta_input_event.h"
 
 using meta::MetaEngine;
-using meta::math::Quat;
 using meta::math::TRS;
 using meta::math::Vec3;
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Screen geometry: world (x, z) -> terminal cell. 2 columns per world unit on
-// x (characters are ~2x taller than wide), 1 row per world unit on z.
-// ---------------------------------------------------------------------------
 constexpr int kMapWidth = 78;
 constexpr int kMapHeight = 19;
 constexpr float kWorldHalfX = 19.0f;
 constexpr float kWorldHalfZ = 9.0f;
 
-// Asset ids the mock host knows about (its "asset cache").
 constexpr uint32_t kAssetStar = 1;
 constexpr uint32_t kAssetPlanet = 2;
 constexpr uint32_t kAssetMoon = 3;
@@ -64,7 +44,7 @@ constexpr uint32_t kAssetMeteor = 5;
 
 struct Cell {
     char c = ' ';
-    int color = 0; // ANSI color code; 0 = default
+    int color = 0;
 };
 
 struct Meteor {
@@ -74,7 +54,6 @@ struct Meteor {
     float life_seconds;
 };
 
-/** @brief Tiny deterministic LCG so --auto runs are reproducible (CI). */
 struct Lcg {
     uint32_t state;
     explicit Lcg(uint32_t seed) : state(seed ? seed : 1u) {}
@@ -85,10 +64,10 @@ struct Lcg {
     float unit() { return static_cast<float>(next() >> 8) / static_cast<float>(1u << 24); }
 };
 
-/** @brief Raw terminal mode: per-key reads with no line buffering. */
 class RawTty {
 public:
     bool enable() {
+#if !defined(_WIN32)
         if (!isatty(STDIN_FILENO)) {
             return false;
         }
@@ -104,27 +83,28 @@ public:
         }
         active_ = true;
         return true;
+#else
+        return false;
+#endif
     }
     ~RawTty() {
+#if !defined(_WIN32)
         if (active_) {
             tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
         }
+#endif
     }
 
 private:
+#if !defined(_WIN32)
     termios saved_{};
     bool active_ = false;
+#endif
 };
 
-int world_to_col(float px) {
-    return static_cast<int>(std::lround(px * 2.0f)) + kMapWidth / 2;
-}
+int world_to_col(float px) { return static_cast<int>(std::lround(px * 2.0f)) + kMapWidth / 2; }
+int world_to_row(float pz) { return static_cast<int>(std::lround(pz)) + kMapHeight / 2; }
 
-int world_to_row(float pz) {
-    return static_cast<int>(std::lround(pz)) + kMapHeight / 2;
-}
-
-/** @brief One line of the mock host's "frame log" (commands it honored). */
 struct FrameLogLine {
     std::string text;
     int color = 0;
@@ -134,22 +114,17 @@ class Demo {
 public:
     explicit Demo(bool auto_mode, int auto_frames)
         : auto_mode_(auto_mode), auto_frames_(auto_frames) {
-        rng_ = Lcg(0x5eed1234u); // fixed seed: deterministic scripted run
+        rng_ = Lcg(0x5eed1234u);
     }
 
     int run();
 
 private:
-    // -- mock-host state ----------------------------------------------------
     bool auto_mode_;
     int auto_frames_;
     Lcg rng_{1};
-    float sim_time_ = 0.0f;
+    double sim_time_ = 0.0;
     uint32_t frame_index_ = 0;
-
-    // hold timers: terminals emit auto-repeat while a key stays pressed, so
-    // each received byte refreshes a short "key is down" lease. Indexed by
-    // letter ('w'-'a' = 22), one slot per letter of the alphabet.
     float hold_[26]{};
 
     entt::entity star_{entt::null};
@@ -161,25 +136,22 @@ private:
     std::vector<Meteor> meteors_;
     float meteor_spawn_timer_ = 0.0f;
 
-    std::vector<FrameLogLine> log_; // recent host-side events (ring, capped)
+    std::vector<FrameLogLine> log_;
     void push_log(const char* text, int color) {
         log_.push_back(FrameLogLine{text, color});
-        if (log_.size() > 5) {
+        if (log_.size() > 5u) {
             log_.erase(log_.begin());
         }
     }
 
-    // -- engine handle ------------------------------------------------------
     void* engine_ = nullptr;
     MetaEngine* impl_ = nullptr;
-
     bool running_ = true;
 
-    // -- per-frame pipeline --------------------------------------------------
     void build_scene();
     void read_keys();
     void script_auto_input();
-    void author_gameplay(float dt); // stand-in for Phase 3 WASM systems
+    void author_gameplay(float dt);
     void forward_input();
     void step_engine(float dt);
     void host_honor_commands(const MetaFrameSnapshot& snapshot);
@@ -188,46 +160,41 @@ private:
 };
 
 void Demo::build_scene() {
-    // Star at the world origin (root).
     star_ = impl_->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, kAssetStar);
-    // Planet: child of the star, local position animated on a circle.
     planet_ = impl_->create_entity(TRS{Vec3{8.0f, 0.0f, 0.0f}}, kAssetPlanet);
     impl_->attach(star_, planet_);
-    // Moon: child of the planet -> 2-level hierarchy, world position is the
-    // composed star->planet->moon chain, recomputed by the engine each step.
     moon_ = impl_->create_entity(TRS{Vec3{2.0f, 0.0f, 0.0f}}, kAssetMoon);
     impl_->attach(planet_, moon_);
-    // Player: independent root, steered by input events.
     player_ = impl_->create_entity(TRS{player_pos_}, kAssetPlayer);
 }
 
 void Demo::read_keys() {
+#if !defined(_WIN32)
     char buf[32];
     const ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
     for (ssize_t i = 0; i < n; ++i) {
         switch (buf[i]) {
         case 'w': case 'a': case 's': case 'd':
-            hold_[buf[i] - 'a'] = 0.13f; // ~4 frames at 30 fps
+            hold_[buf[i] - 'a'] = 0.13f;
             break;
         case 'q':
-        case 0x03: // Ctrl+C arrives as a raw byte (ISIG is off)
+        case 0x03:
             running_ = false;
             break;
         default:
             break;
         }
     }
+#endif
 }
 
 void Demo::script_auto_input() {
-    // Deterministic scripted "player" for the non-TTY run: a little tour.
-    // frame windows chosen so the player visibly crosses the map.
     const uint32_t f = frame_index_;
-    if ((f >= 45 && f < 110)) {
+    if (f >= 45u && f < 110u) {
         hold_['d' - 'a'] = 0.13f;
-    } else if (f >= 110 && f < 175) {
+    } else if (f >= 110u && f < 175u) {
         hold_['w' - 'a'] = 0.13f;
-    } else if (f >= 200 && f < 230) {
+    } else if (f >= 200u && f < 230u) {
         hold_['a' - 'a'] = 0.13f;
     }
     if (auto_frames_ > 0 && static_cast<int>(f) >= auto_frames_) {
@@ -236,21 +203,16 @@ void Demo::script_auto_input() {
 }
 
 void Demo::author_gameplay(float dt) {
-    sim_time_ += dt;
+    sim_time_ += static_cast<double>(dt);
 
-    // Planet + moon orbits (hierarchy demo): animate LOCAL transforms; the
-    // engine composes world positions through the tree during step().
-    const float planet_angle = sim_time_ * 0.6f;
-    const float planet_x = 8.0f * std::cos(planet_angle);
-    const float planet_z = 8.0f * std::sin(planet_angle);
-    impl_->set_local_transform(planet_, TRS{Vec3{planet_x, 0.0f, planet_z}});
+    const float planet_angle = static_cast<float>(sim_time_ * 0.6);
+    impl_->set_local_transform(
+        planet_, TRS{Vec3{8.0f * std::cos(planet_angle), 0.0f, 8.0f * std::sin(planet_angle)}});
 
-    const float moon_angle = sim_time_ * 2.2f;
+    const float moon_angle = static_cast<float>(sim_time_ * 2.2);
     impl_->set_local_transform(
         moon_, TRS{Vec3{2.0f * std::cos(moon_angle), 0.0f, 2.0f * std::sin(moon_angle)}});
 
-    // Player steering from held keys (input events flow through the engine's
-    // lock-free queue; gameplay state is host-of-the-demo side until Phase 3).
     Vec3 dir{0.0f, 0.0f, 0.0f};
     if (hold_['w' - 'a'] > 0.0f) dir.z -= 1.0f;
     if (hold_['s' - 'a'] > 0.0f) dir.z += 1.0f;
@@ -268,7 +230,6 @@ void Demo::author_gameplay(float dt) {
     }
     impl_->set_local_transform(player_, TRS{player_pos_});
 
-    // Meteor spawner: exercises create/destroy + the META_CMD_* queue.
     meteor_spawn_timer_ += dt;
     if (meteor_spawn_timer_ >= 1.4f) {
         meteor_spawn_timer_ = 0.0f;
@@ -278,7 +239,6 @@ void Demo::author_gameplay(float dt) {
         Meteor& m = meteors_[i];
         m.life_seconds -= dt;
         if (m.life_seconds <= 0.0f) {
-            // Engine queues META_CMD_DESTROY; the mock host honors it below.
             impl_->destroy_entity(m.entity);
             meteors_.erase(meteors_.begin() + static_cast<ptrdiff_t>(i));
         } else {
@@ -290,7 +250,6 @@ void Demo::author_gameplay(float dt) {
 }
 
 void Demo::spawn_meteor() {
-    // Spawn on a ring, drifting inward; fixed-seed RNG keeps --auto stable.
     const float angle = rng_.unit() * 6.2831853f;
     const float radius = 16.0f + rng_.unit() * 2.5f;
     TRS trs{Vec3{radius * std::cos(angle), 0.0f, radius * std::sin(angle)}};
@@ -303,9 +262,7 @@ void Demo::spawn_meteor() {
 }
 
 void Demo::forward_input() {
-    // Forward held keys as raw MetaInputEvents through the C-ABI, exactly as
-    // a host engine would forward its input stream (batch, once per frame).
-    MetaInputEvent events[4];
+    MetaInputEvent events[4]{};
     uint32_t count = 0;
     const struct {
         uint32_t key;
@@ -319,69 +276,57 @@ void Demo::forward_input() {
             ev.device_type = META_INPUT_KEYBOARD;
             ev.code = k.code;
             ev.action = META_INPUT_ACTION_PRESS;
-            ev.analog_x = 0.0f;
-            ev.analog_y = 0.0f;
-            ev.modifiers = 0;
-            ev.padding0 = 0;
-            ev.padding1 = 0;
         }
     }
-    if (count > 0) {
-        meta_engine_push_input(engine_, events, count);
+    if (count > 0u) {
+        (void)meta_engine_push_input(engine_, events, count,
+                                     static_cast<uint32_t>(sizeof(MetaInputEvent)));
     }
 }
 
 void Demo::host_honor_commands(const MetaFrameSnapshot& snapshot) {
-    // A real host would create/destroy GPU instances and kick async asset
-    // loads here; the mock host just logs its compliance.
     for (uint32_t i = 0; i < snapshot.command_count; ++i) {
         const MetaCommand& cmd = snapshot.commands[i];
         char line[128];
         if (cmd.type == META_CMD_INSTANTIATE) {
             std::snprintf(line, sizeof(line), "host: GPU instance #%u created (asset %u)",
                           cmd.handle_id, cmd.secondary_id);
-            push_log(line, 32); // green
+            push_log(line, 32);
         } else if (cmd.type == META_CMD_DESTROY) {
-            std::snprintf(line, sizeof(line), "host: GPU instance #%u destroyed",
-                          cmd.handle_id);
-            push_log(line, 31); // red
+            std::snprintf(line, sizeof(line), "host: GPU instance #%u destroyed", cmd.handle_id);
+            push_log(line, 31);
         } else {
-            std::snprintf(line, sizeof(line), "host: cmd type %u (asset %u)", cmd.type,
-                          cmd.handle_id);
+            std::snprintf(line, sizeof(line), "host: cmd type %u (id %u)", cmd.type, cmd.handle_id);
             push_log(line, 33);
         }
     }
 }
 
 void Demo::render(const MetaFrameSnapshot& snapshot, double fps) {
-    // "Rasterize": one flat array -> one character grid, single pass. This
-    // is the terminal equivalent of packing an instancing batch - no
-    // per-entity host->engine queries anywhere.
     std::vector<Cell> grid(static_cast<size_t>(kMapWidth * kMapHeight));
-    char glyph = '?';
-    int color = 0;
     for (uint32_t i = 0; i < snapshot.transform_count; ++i) {
         const MetaRenderTransform& t = snapshot.transforms[i];
+        char glyph = '?';
+        int color = 0;
         switch (t.asset_id) {
-        case kAssetStar: glyph = 'O'; color = 33; break;   // yellow
-        case kAssetPlanet: glyph = 'o'; color = 36; break; // cyan
-        case kAssetMoon: glyph = '.'; color = 37; break;    // white
-        case kAssetPlayer: glyph = '@'; color = 32; break;  // green
-        case kAssetMeteor: glyph = '*'; color = 31; break;  // red
-        default: glyph = '?'; color = 0; break;
+        case kAssetStar:   glyph = 'O'; color = 33; break;
+        case kAssetPlanet: glyph = 'o'; color = 36; break;
+        case kAssetMoon:   glyph = '.'; color = 37; break;
+        case kAssetPlayer: glyph = '@'; color = 32; break;
+        case kAssetMeteor: glyph = '*'; color = 31; break;
+        default: break;
         }
         const int col = world_to_col(t.px);
         const int row = world_to_row(t.pz);
         if (col < 0 || col >= kMapWidth || row < 0 || row >= kMapHeight) {
-            continue; // off-screen entities are clipped, like view frustum culling
+            continue;
         }
         grid[static_cast<size_t>(row * kMapWidth + col)] = Cell{glyph, color};
     }
 
-    // Compose the frame: map panel + engine stats + host log.
     std::string out;
     out.reserve(4096);
-    out += "\x1b[H\x1b[2J"; // home + clear
+    out += "\x1b[H\x1b[2J";
     out += "+------------------------------------------------------------------------------+\n";
     out += "| META-ENGINE PHASE 1 DEMO -- headless sim -> terminal rasterizer (mock host)  |\n";
     out += "+------------------------------------------------------------------------------+\n|";
@@ -400,13 +345,14 @@ void Demo::render(const MetaFrameSnapshot& snapshot, double fps) {
     }
     out += "\r+------------------------------------------------------------------------------+\n";
 
-    const meta::EngineStats& st = impl_->stats();
+    const meta::EngineStatsSnapshot st = impl_->stats();
     char stats[512];
     std::snprintf(stats, sizeof(stats),
-                  " frame %u  fps %.1f | transforms %u | entities: star+planet+moon+player+%zu meteors\n"
-                  " input: %u processed / %u dropped (lock-free SPSC) | commands emitted %u | steps %u\n",
-                  frame_index_, fps, snapshot.transform_count, meteors_.size(),
-                  st.inputs_processed, st.inputs_dropped, st.commands_emitted, st.steps);
+                  " frame %u  fps %.1f | transforms %u (%u batches) | meteors %zu\n"
+                  " input: %u processed / %u dropped (SPSC) | commands %u | steps %u\n",
+                  frame_index_, fps, snapshot.transform_count, snapshot.batch_count,
+                  meteors_.size(), st.inputs_processed, st.inputs_dropped, st.commands_emitted,
+                  st.steps);
     out += stats;
     out += " keys: [W]=north [A]=west [S]=south [D]=east [Q]uit";
     out += auto_mode_ ? "   (auto-scripted run)\n" : "\n";
@@ -420,12 +366,16 @@ void Demo::render(const MetaFrameSnapshot& snapshot, double fps) {
     std::fflush(stdout);
 }
 
-void Demo::step_engine(float dt) {
-    meta_engine_step(engine_, dt);
-}
+void Demo::step_engine(float dt) { (void)meta_engine_step(engine_, dt); }
 
 int Demo::run() {
-    engine_ = meta_engine_create(".", 0);
+    MetaEngineConfig cfg{};
+    cfg.abi_version = META_ENGINE_ABI_VERSION;
+    cfg.struct_size = static_cast<uint32_t>(sizeof(MetaEngineConfig));
+    cfg.project_root_path = ".";
+    cfg.is_compiled_mode = 0u;
+
+    engine_ = meta_engine_create(&cfg);
     if (engine_ == nullptr) {
         std::fprintf(stderr, "demo: meta_engine_create failed\n");
         return 1;
@@ -443,8 +393,9 @@ int Demo::run() {
         }
     }
 
-    timespec last{};
-    clock_gettime(CLOCK_MONOTONIC, &last);
+    using Clock = std::chrono::steady_clock;
+    auto last = Clock::now();
+    constexpr auto kTargetFrame = std::chrono::microseconds(33333);
 
     while (running_) {
         ++frame_index_;
@@ -460,32 +411,29 @@ int Demo::run() {
         step_engine(1.0f / 30.0f);
 
         MetaFrameSnapshot snapshot{};
-        meta_engine_swap_and_poll(engine_, &snapshot);
+        (void)meta_engine_swap_and_poll(engine_, &snapshot);
         host_honor_commands(snapshot);
 
-        timespec now{};
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        const double frame_ms = static_cast<double>(now.tv_sec - last.tv_sec) * 1000.0 +
-                                static_cast<double>(now.tv_nsec - last.tv_nsec) / 1000000.0;
+        const auto now = Clock::now();
+        const double frame_ms =
+            std::chrono::duration<double, std::milli>(now - last).count();
         last = now;
         const double fps = frame_ms > 0.001 ? 1000.0 / frame_ms : 999.0;
 
         render(snapshot, fps);
 
-        // Pace to 30 fps only in interactive mode; scripted mode runs flat
-        // out so CI finishes instantly.
         if (!auto_mode_) {
-            const long sleep_us = static_cast<long>(33000.0 - frame_ms);
-            if (sleep_us > 0) {
-                usleep(static_cast<useconds_t>(sleep_us));
+            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                Clock::now() - now);
+            if (elapsed < kTargetFrame) {
+                std::this_thread::sleep_for(kTargetFrame - elapsed);
             }
         }
     }
 
-    std::printf("\ndemo: exited after %u frames", frame_index_);
-    const meta::EngineStats& st = impl_->stats();
-    std::printf(" (%u inputs processed, %u commands, %u steps)\n", st.inputs_processed,
-                st.commands_emitted, st.steps);
+    const meta::EngineStatsSnapshot st = impl_->stats();
+    std::printf("\ndemo: exited after %u frames (%u inputs processed, %u commands, %u steps)\n",
+                frame_index_, st.inputs_processed, st.commands_emitted, st.steps);
 
     meta_engine_destroy(engine_);
     return 0;
@@ -504,9 +452,13 @@ int main(int argc, char** argv) {
             }
         }
     }
+#if !defined(_WIN32)
     if (!isatty(STDIN_FILENO)) {
-        auto_mode = true; // piped/CI: never block on terminal reads
+        auto_mode = true;
     }
+#else
+    auto_mode = true;
+#endif
     Demo demo(auto_mode, auto_frames);
     return demo.run();
 }

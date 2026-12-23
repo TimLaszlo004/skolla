@@ -3,30 +3,42 @@
  * @brief Implementation of the public C-ABI boundary
  *        (include/meta_engine/meta_engine_c_api.h).
  *
- * Boundary discipline (plan sections 4 & 6):
- *  - Every entry point is noexcept; exceptions from the C++ core are caught
- *    here and converted into logged errors / null returns. Nothing ever
- *    throws across the C-ABI.
- *  - No per-entity functions exist on this boundary by design; hosts get
- *    whole frames via meta_engine_swap_and_poll().
- *  - Null/invalid arguments are logged, never crashed on, never silent.
+ * Boundary discipline:
+ *  - Every entry point is exported via META_API and marked noexcept.
+ *  - All C++ exceptions are caught and converted into explicit MetaResult
+ *    codes (or NULL on create) with contextual logging.
+ *  - ABI version, struct sizes, and event strides are verified at runtime to
+ *    fail fast on host/library version drift.
  */
+
+#include "meta_engine/meta_engine_c_api.h"
+#include "meta_engine/meta_input_event.h"
+#include "meta_engine/meta_pose_event.h"
+
+#include <new>
 
 #include "core/engine.h"
 #include "core/log.h"
-#include "meta_engine/meta_engine_c_api.h"
-
-#include <new>
-#include <string>
 
 using meta::MetaEngine;
 
-void* meta_engine_create(const char* project_root_path, uint32_t is_compiled_mode) noexcept {
+META_API void* meta_engine_create(const MetaEngineConfig* config) noexcept {
+    if (config == nullptr) {
+        META_LOG_ERROR("meta_engine_create: null config pointer");
+        return nullptr;
+    }
+    if (config->abi_version != META_ENGINE_ABI_VERSION) {
+        META_LOG_ERROR("meta_engine_create: ABI version mismatch (host=%u, library=%u)",
+                       config->abi_version, META_ENGINE_ABI_VERSION);
+        return nullptr;
+    }
+    if (config->struct_size != static_cast<uint32_t>(sizeof(MetaEngineConfig))) {
+        META_LOG_ERROR("meta_engine_create: MetaEngineConfig size mismatch (host=%u, library=%zu)",
+                       config->struct_size, sizeof(MetaEngineConfig));
+        return nullptr;
+    }
     try {
-        // project_root_path may be NULL: the engine logs a warning and runs
-        // in API-driven mode (documented on the C-ABI docblock).
-        std::string root = (project_root_path != nullptr) ? project_root_path : "";
-        return new MetaEngine(std::move(root), is_compiled_mode != 0);
+        return new MetaEngine(*config);
     } catch (const std::bad_alloc&) {
         META_LOG_ERROR("meta_engine_create: out of memory");
         return nullptr;
@@ -39,65 +51,112 @@ void* meta_engine_create(const char* project_root_path, uint32_t is_compiled_mod
     }
 }
 
-void meta_engine_destroy(void* engine) noexcept {
+META_API void meta_engine_destroy(void* engine) noexcept {
     if (engine == nullptr) {
-        return; // Documented no-op, not an error.
+        return;
     }
     try {
         delete static_cast<MetaEngine*>(engine);
     } catch (...) {
-        // Destructors in this codebase are noexcept-by-construction; guard
-        // anyway so the boundary promise ("never throws") is unconditional.
         META_LOG_ERROR("meta_engine_destroy: exception during teardown");
     }
 }
 
-void meta_engine_push_input(void* engine, const void* input_events, uint32_t count) noexcept {
+META_API MetaResult meta_engine_push_input(void* engine, const void* input_events,
+                                           uint32_t count, uint32_t event_stride) noexcept {
     if (engine == nullptr) {
         META_LOG_WARN("meta_engine_push_input: null engine handle; %u events ignored", count);
-        return;
+        return META_ERR_INVALID_ARGUMENT;
     }
-    if (input_events == nullptr && count != 0) {
+    if (event_stride != static_cast<uint32_t>(sizeof(MetaInputEvent))) {
+        META_LOG_ERROR("meta_engine_push_input: stride mismatch (host=%u, expected=%zu)",
+                       event_stride, sizeof(MetaInputEvent));
+        return META_ERR_ABI_MISMATCH;
+    }
+    if (count == 0u) {
+        return META_OK;
+    }
+    if (input_events == nullptr) {
         META_LOG_WARN("meta_engine_push_input: null buffer with count=%u ignored", count);
-        return;
+        return META_ERR_INVALID_ARGUMENT;
     }
     try {
-        // The buffer is a contiguous array of MetaInputEvent as published in
-        // meta_input_event.h; the core C-ABI keeps it void* so these five
-        // entry-point symbols never need to change as the event format
-        // evolves.
         auto* impl = static_cast<MetaEngine*>(engine);
         const auto* events = static_cast<const MetaInputEvent*>(input_events);
-        impl->push_input(events, count);
+        return impl->push_input(events, count);
     } catch (...) {
         META_LOG_ERROR("meta_engine_push_input: unexpected failure");
+        return META_ERR_INTERNAL;
     }
 }
 
-void meta_engine_step(void* engine, float delta_time) noexcept {
+META_API MetaResult meta_engine_push_poses(void* engine, const void* pose_events,
+                                           uint32_t count, uint32_t event_stride) noexcept {
+    if (engine == nullptr) {
+        META_LOG_WARN("meta_engine_push_poses: null engine handle; %u poses ignored", count);
+        return META_ERR_INVALID_ARGUMENT;
+    }
+    if (event_stride != static_cast<uint32_t>(sizeof(MetaPoseEvent))) {
+        META_LOG_ERROR("meta_engine_push_poses: stride mismatch (host=%u, expected=%zu)",
+                       event_stride, sizeof(MetaPoseEvent));
+        return META_ERR_ABI_MISMATCH;
+    }
+    if (count == 0u) {
+        return META_OK;
+    }
+    if (pose_events == nullptr) {
+        META_LOG_WARN("meta_engine_push_poses: null buffer with count=%u ignored", count);
+        return META_ERR_INVALID_ARGUMENT;
+    }
+    try {
+        auto* impl = static_cast<MetaEngine*>(engine);
+        const auto* poses = static_cast<const MetaPoseEvent*>(pose_events);
+        return impl->push_poses(poses, count);
+    } catch (...) {
+        META_LOG_ERROR("meta_engine_push_poses: unexpected failure");
+        return META_ERR_INTERNAL;
+    }
+}
+
+META_API MetaResult meta_engine_step(void* engine, float delta_time) noexcept {
     if (engine == nullptr) {
         META_LOG_WARN("meta_engine_step: null engine handle ignored");
-        return;
+        return META_ERR_INVALID_ARGUMENT;
     }
     try {
-        static_cast<MetaEngine*>(engine)->step(delta_time);
+        return static_cast<MetaEngine*>(engine)->step(delta_time);
+    } catch (const std::bad_alloc&) {
+        META_LOG_ERROR("meta_engine_step: out of memory");
+        return META_ERR_OUT_OF_MEMORY;
     } catch (const std::exception& e) {
         META_LOG_ERROR("meta_engine_step: unexpected failure: %s", e.what());
+        return META_ERR_INTERNAL;
     } catch (...) {
         META_LOG_ERROR("meta_engine_step: unknown failure");
+        return META_ERR_INTERNAL;
     }
 }
 
-void meta_engine_swap_and_poll(void* engine, MetaFrameSnapshot* out_snapshot) noexcept {
+META_API MetaResult meta_engine_swap_and_poll(void* engine,
+                                              MetaFrameSnapshot* out_snapshot) noexcept {
     if (engine == nullptr) {
         META_LOG_WARN("meta_engine_swap_and_poll: null engine handle ignored");
-        return;
+        return META_ERR_INVALID_ARGUMENT;
+    }
+    if (out_snapshot == nullptr) {
+        META_LOG_WARN("meta_engine_swap_and_poll: null out_snapshot ignored");
+        return META_ERR_INVALID_ARGUMENT;
     }
     try {
-        static_cast<MetaEngine*>(engine)->swap_and_poll(out_snapshot);
+        return static_cast<MetaEngine*>(engine)->swap_and_poll(out_snapshot);
+    } catch (const std::bad_alloc&) {
+        META_LOG_ERROR("meta_engine_swap_and_poll: out of memory");
+        return META_ERR_OUT_OF_MEMORY;
     } catch (const std::exception& e) {
         META_LOG_ERROR("meta_engine_swap_and_poll: unexpected failure: %s", e.what());
+        return META_ERR_INTERNAL;
     } catch (...) {
         META_LOG_ERROR("meta_engine_swap_and_poll: unknown failure");
+        return META_ERR_INTERNAL;
     }
 }

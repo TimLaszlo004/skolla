@@ -1,11 +1,11 @@
 /**
  * @file math.h
  * @brief Minimal SIMD-friendly scalar math (vec3 + quaternion + TRS
- *        composition) used for hierarchy-to-world transform propagation.
+ *        composition/interpolation) in Right-Handed Y-Up canonical space.
  *
  * Deliberately dependency-free: Jolt (Phase 2) brings its own math types at
- * the physics boundary; this header only serves the ECS hierarchy flattening
- * hot path, so it stays tiny, branch-free where possible, and fully inline.
+ * the physics boundary; this header serves the ECS hierarchy flattening and
+ * transform interpolation hot paths, staying tiny and fully inline.
  */
 
 #ifndef META_ENGINE_CORE_MATH_H
@@ -15,7 +15,7 @@
 
 namespace meta::math {
 
-/** @brief 3-component float vector. */
+/** @brief 3-component float vector (Right-Handed, Y-up, meters). */
 struct Vec3 {
     float x = 0.0f;
     float y = 0.0f;
@@ -32,9 +32,13 @@ struct Vec3 {
 /** @brief Component-wise product (used for scale composition). */
 constexpr Vec3 cw_mul(const Vec3& a, const Vec3& b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
 
+/** @brief Linear interpolation between two Vec3 values. */
+constexpr Vec3 lerp(const Vec3& a, const Vec3& b, float t) {
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+}
+
 /**
- * @brief Unit quaternion stored as (x, y, z, w) - the same layout as the
- *        MetaRenderTransform C-ABI fields, so flattening is a plain copy.
+ * @brief Unit quaternion stored as (x, y, z, w) - matches MetaRenderTransform.
  */
 struct Quat {
     float x = 0.0f;
@@ -50,7 +54,7 @@ struct Quat {
 constexpr Quat quat_identity() { return {0.0f, 0.0f, 0.0f, 1.0f}; }
 
 /**
- * @brief Quaternion from a normalized axis and an angle in radians.
+ * @brief Quaternion from a normalized axis and an angle in radians (RH CCW).
  */
 inline Quat quat_from_axis_angle(const Vec3& axis_normalized, float radians) {
     const float h = 0.5f * radians;
@@ -71,25 +75,38 @@ constexpr Quat quat_mul(const Quat& a, const Quat& b) {
 }
 
 /**
- * @brief Normalizes a quaternion; degenerate input falls back to identity so
- *        hierarchy propagation never produces NaNs.
+ * @brief Normalizes a quaternion; degenerate, zero, or non-finite (NaN/Inf)
+ *        input falls back to identity so hierarchy propagation never poisons
+ *        child transforms.
  */
 inline Quat quat_normalize(const Quat& q) {
-    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-    if (n < 1e-12f) {
+    const float len_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    // Negated comparison catches NaN as well as zero/subnormal inputs.
+    if (!(len_sq > 1e-24f) || !std::isfinite(len_sq)) {
         return quat_identity();
     }
-    const float inv = 1.0f / n;
+    const float inv = 1.0f / std::sqrt(len_sq);
     return {q.x * inv, q.y * inv, q.z * inv, q.w * inv};
 }
 
 /**
- * @brief Rotates vector v by unit quaternion q.
- *
- * Uses the branch-free form v + 2w*t + 2*cross(q.xyz, t) with t =
- * cross(q.xyz, v) instead of building a rotation matrix: hierarchy
- * propagation rotates each child offset exactly once, so a matrix would be
- * pure overhead.
+ * @brief Shortest-path normalized linear interpolation (used for fixed-step
+ *        physics -> variable-Hz render interpolation).
+ */
+inline Quat quat_nlerp(const Quat& a, const Quat& b, float t) {
+    const float dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    const float sign = (dot < 0.0f) ? -1.0f : 1.0f;
+    return quat_normalize(Quat{
+        a.x + (sign * b.x - a.x) * t,
+        a.y + (sign * b.y - a.y) * t,
+        a.z + (sign * b.z - a.z) * t,
+        a.w + (sign * b.w - a.w) * t,
+    });
+}
+
+/**
+ * @brief Rotates vector v by unit quaternion q using the branch-free form
+ *        v + 2w*t + 2*cross(q.xyz, t) with t = cross(q.xyz, v).
  */
 inline Vec3 quat_rotate(const Quat& q, const Vec3& v) {
     const Vec3 qv{q.x, q.y, q.z};
@@ -106,12 +123,7 @@ inline Vec3 quat_rotate(const Quat& q, const Vec3& v) {
 }
 
 /**
- * @brief Translation-Rotation-Scale transform, the ECS-side local/world pose.
- *
- * Stored decomposed (not as a mat4) because hierarchy composition is cheap
- * and exact in TRS form, and the C-ABI wants pos/quat/scale triplets
- * directly - keeping mat4s would force a lossy decomposition at the
- * flatten step.
+ * @brief Translation-Rotation-Scale transform (Right-Handed Y-Up).
  */
 struct TRS {
     Vec3 position{};
@@ -120,15 +132,8 @@ struct TRS {
 };
 
 /**
- * @brief Computes the world TRS of a child whose local TRS sits under a
- *        parent's world TRS: world = parent * local.
- *
- * - Scale composes component-wise (the standard TRS-tree approximation;
- *   shear from non-uniform parent scale under rotation is not representable
- *   in decomposed form and is intentionally dropped).
- * - Rotation is a Hamilton product (parent applied after/outside local),
- *   renormalized to fight drift in deep hierarchies.
- * - Position = parent.p + parent.r * (parent.s * local.p).
+ * @brief Computes world TRS of a child under a parent's world TRS:
+ *        world = parent * local.
  */
 inline TRS compose(const TRS& parent, const TRS& local) {
     TRS world;
@@ -136,6 +141,15 @@ inline TRS compose(const TRS& parent, const TRS& local) {
     world.rotation = quat_normalize(quat_mul(parent.rotation, local.rotation));
     world.position = parent.position + quat_rotate(parent.rotation, cw_mul(parent.scale, local.position));
     return world;
+}
+
+/** @brief Interpolates two TRS transforms by alpha in [0, 1]. */
+inline TRS trs_lerp(const TRS& a, const TRS& b, float alpha) {
+    return TRS{
+        lerp(a.position, b.position, alpha),
+        quat_nlerp(a.rotation, b.rotation, alpha),
+        lerp(a.scale, b.scale, alpha),
+    };
 }
 
 } // namespace meta::math

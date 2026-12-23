@@ -1,86 +1,144 @@
 # Meta-Game Engine: Architecture Reference
 
-High-level diagrams and the memory-alignment reference for the C-ABI boundary.
-The authoritative implementation contract is
-`meta-game-engine-implementation-plan.md`; this file mirrors what is built so
-far and where later phases attach.
+High-level diagrams, ownership rules, canonical input/pose contract, and
+memory-alignment reference for the C-ABI v2 boundary. The authoritative
+specification is `meta-game-engine-implementation-plan.md`.
 
-## One-Way Data Flow
+## Bootstrap & Ownership
 
-```
-+------------------+        +---------------------------------+        +-------------------+
-| Host Game Engine | input  |        Meta-Engine (headless)    | output | Host Game Engine  |
-| (Unity/Godot/    |------->|  EnTT ECS  hierarchy  physics    |------->| (render only)     |
-|  Unreal)         | raw    |  WASM sys  UI (RmlUi)  anim(ozz) | flat   |  GPU rasterizer   |
-|  input forwarder | events |  snapshot builder  cmd queue     | POD    |  asset streamer   |
-+------------------+        +---------------------------------+        +-------------------+
-        ^                                                                    |
-        |              NEVER: engine queries scene state from host           |
-        +------------------------------------------------------------------+
-```
+The Meta-Engine is a **passive, headless C++20 shared library** — it has no
+process, window, camera, or OS event pump of its own. The **host game engine**
+(Unity, Godot, Unreal) owns the OS process, window, camera, and render loop:
 
-## Frame Pipeline (per `meta_engine_step`)
-
-```
-meta_engine_push_input()  -->  [lock-free SPSC ring]  ----+
-                                                          v
-meta_engine_step(dt):   drain input -> hierarchy DFS (local->world)
-                       -> flatten renderables -> write WriteBuffer
-                                                          |
-                                                          v
-meta_engine_swap_and_poll():  atomic index flip  ->  host reads ReadBuffer
+```text
+User launches app -> Host engine boots -> Host calls meta_engine_create(&config)
+  (Interpreted Mode: loads scene/WASM/UI from project_root_path;
+   Compiled Mode: consumes baked AOT/archetype data)
+-> Per frame:
+   meta_engine_push_input(...) / meta_engine_push_poses(...)
+   -> meta_engine_step(dt)      (main thread OR dedicated sim worker thread)
+   -> meta_engine_swap_and_poll(&snapshot)
+   -> Host rasterizes pre-grouped batches & triggers haptics/async asset loads
 ```
 
-Double buffering (plan rule 4.2): while the host rasterizes frame N from
-`ReadBuffer`, the next `step()` writes frame N+1 into `WriteBuffer`. The flip
-is a single atomic store/load pair - no mutex anywhere on the frame path.
-Host contract: a snapshot is valid until the *next* `swap_and_poll` call.
+## One-Way Data Flow & Canonical Space
 
-## C-ABI Memory Layout Reference
+```text
++------------------+  input/  +---------------------------------+  flat  +-------------------+
+| Host Game Engine |  poses   |        Meta-Engine (headless)   |  POD   | Host Game Engine  |
+| (Unity/Godot/    |--------->|  EnTT ECS  hierarchy  physics   |------->| (render & audio)  |
+|  Unreal)         |  SPSC    |  WASM sys  UI (RmlUi) anim(ozz) | triple |  GPU instancing   |
+|  thin translator |  rings   |  batcher   durable cmd channel  | buffer |  async assets/rumble|
++------------------+          +---------------------------------+        +-------------------+
+        ^                                                                         |
+        |                 NEVER: engine queries scene state from host             |
+        +-------------------------------------------------------------------------+
+```
 
-All structs are POD, fixed-width types only, pinned by `static_assert`s in
-`include/meta_engine/meta_engine_c_api.h` (compile-time ABI regression
-guards, plan rule 6.3).
+* **Canonical Coordinate System:** Right-handed, Y-up, meters, forward `-Z`,
+  counter-clockwise positive rotations (matches Jolt Physics, glTF 2.0,
+  ozz-animation, and Godot). Left-handed hosts (Unity, Unreal) perform the
+  Z-mirror conversion (`pos(x,y,-z)`, `quat(-x,-y,z,w)`) at their boundary.
 
-| Struct                  | Size | Alignment | Hot/Cold | Producer                          |
-|-------------------------|------|-----------|----------|-----------------------------------|
-| `MetaRenderTransform`   | 48 B | 16 B      | hot      | hierarchy flatten pass            |
-| `MetaBoneMatrix`        | 64 B | 16 B      | hot      | ozz evaluator (Phase 4)           |
-| `MetaUIVertex`          | 20 B | 4 B       | hot      | RmlUi backend (Phase 4)          |
-| `MetaUIDrawCommand`    | 28 B | 4 B       | hot      | RmlUi backend (Phase 4)          |
-| `MetaCommand`           | 16 B | 4 B       | cold     | lifecycle/asset streaming queue  |
-| `MetaFrameSnapshot`    | 112 B | 8 B      | per-frame | SnapshotManager::publish()       |
-| `MetaInputEvent`        | 32 B | 4 B       | input    | host -> lock-free SPSC ring      |
+## Frame Pipeline & Wait-Free Concurrency
 
-## Threading Model (Phase 1)
+```text
+meta_engine_push_input()  --> [cache-line-padded SPSC InputQueue (2048)] --+
+meta_engine_push_poses()  --> [cache-line-padded SPSC PoseQueue  (512) ] --+
+                                                                           v
+meta_engine_step(dt):   bulk drain rings -> systems -> O(1) RootTag hierarchy DFS
+                       -> flatten visible transforms grouped into MetaRenderBatch
+                       -> write FrameBuffer[write_idx_]
+                       -> push CommandChunk (if any) to atomic pending_cmd_head_
+                       -> atomic exchange on triple-buffer mailbox_
+                                                                           |
+                                                                           v
+meta_engine_swap_and_poll(): atomic exchange mailbox_ -> read_idx_ (if newer)
+                           + atomic steal pending_cmd_head_ -> FIFO host_commands_
+```
 
-| Call                       | Thread                          | Blocking |
-|----------------------------|---------------------------------|----------|
-| `meta_engine_create/destroy`| main thread                     | no       |
-| `meta_engine_push_input`    | any single producer thread      | never (drop + count on overflow) |
-| `meta_engine_step`          | simulation thread               | no       |
-| `meta_engine_swap_and_poll` | host frame boundary (render)    | no (lock-free flip) |
+* **Triple Buffering (State):** Simulation exclusively owns `write_idx_`, host
+  exclusively owns `read_idx_`, and `mailbox_` hands off completed frames
+  wait-free. Repeated polls without an intervening `step()` stay on `read_idx_`
+  (never flip backward to stale frames).
+* **Durable Command Channel (Deltas):** Lifecycle (`REGISTER_ASSET`,
+  `UNREGISTER_ASSET`, `INSTANTIATE`, `DESTROY`) and `HAPTIC` commands travel on
+  a separate wait-free atomic chunk chain. Commands are **never dropped** when
+  `step()` outpaces rendering and **never replayed** on repeated polls.
+  Steady-state frames with zero commands perform zero heap allocations.
 
-The simulation currently runs on the thread that calls `step()`; the
-double-buffer design already isolates read/write sides so a dedicated worker
-thread drops in without touching the C-ABI.
+## Input, Pose & Haptic Contract
 
-## Zero-Mistake Zones (enforced)
+* **Host as Thin Translator:** Consistency across Unity, Godot, and Unreal is
+  guaranteed by the canonical ABI schema, not engine-side OS capture. Hosts
+  translate native input into `MetaInputEvent` (32 B) and 6DOF XR/tracker poses
+  into `MetaPoseEvent` (48 B) in canonical RH Y-Up space.
+* **Canonical Namespaces (`meta_input_event.h`):**
+  * `MetaInputDeviceType`: `KEYBOARD`, `MOUSE`, `GAMEPAD`, `TOUCH` (multi-touch
+    via `device_instance_id` finger id), `VR`, and `TEXT` (UTF-32 codepoints
+    for RmlUi text input / IME).
+  * Canonical enums: `MetaMouseButton`, W3C-aligned `MetaGamepadButton` &
+    `MetaGamepadAxis` (raw normalized values; deadzones/curves applied
+    engine-side for cross-host determinism), `MetaVRButton`, `MetaVRAxis`.
+* **6DOF Pose Channel (`meta_pose_event.h`):** Dedicated 48-byte channel via
+  `meta_engine_push_poses()`. Head poses feed gameplay, IK, and spatial audio;
+  XR render-camera late-latching and frame reprojection **must** stay host-side.
+* **Haptics (`META_CMD_HAPTIC`):** Delivered on the durable command queue with
+  parameters packed directly into integer fields (`handle_id = device_instance_id`,
+  `secondary_id = (MetaHapticSlot << 16) | amplitude_u16`, `payload = duration_ms`)
+  so binary data is never read unaligned from `string_arena`.
+* **ABI Versioning & Evolution:** `meta_engine_create` checks `abi_version` and
+  `struct_size`; `push_input` / `push_poses` check `event_stride`. Reserved
+  fields are consumed before growing structs; host bindings ship in lockstep
+  with the native library.
 
-1. **No per-entity FFI** - the boundary exposes exactly five functions; all
-   per-frame data crosses in the single `meta_swap_and_poll` batch.
-2. **No locks on the frame path** - SPSC ring + atomic index flip only.
-3. **WASM batch rule (Phase 3)** - component slices memcpy'd into linear
-   memory, one `wasm_system_update(dt, count)` call, one bulk read-back.
-4. **Zero asset stalls** - the engine only emits `META_CMD_REGISTER_ASSET`
-   and keeps simulating; the host loads asynchronously.
+## C-ABI v2 Memory Layout Reference
+
+All structs are POD, fixed-width types only, pinned by compile-time assertions
+in `include/meta_engine/` (valid in both C++20 and strict ISO C11).
+
+| Struct                  | Size (64-bit) | Alignment | Channel   | Notes |
+|-------------------------|---------------|-----------|-----------|-------|
+| `MetaEngineConfig`      | 40 B          | 8 B       | lifecycle | `3 * sizeof(void*) + 16`, zero padding |
+| `MetaRenderTransform`   | 64 B          | 16 B      | hot state | 1 full cache line; includes `render_handle`, `bone_offset`, `bone_count` |
+| `MetaRenderBatch`       | 16 B          | 16 B      | hot state | Contiguous slice per `(asset_id, cast_shadows)` |
+| `MetaBoneMatrix`        | 64 B          | 16 B      | animation | Column-major mat4 (Phase 4 ozz-animation) |
+| `MetaUIVertex`          | 20 B          | 4 B       | UI        | RmlUi screen-space vertex (Phase 4) |
+| `MetaUIDrawCommand`     | 28 B          | 4 B       | UI        | RmlUi indexed draw batch + scissor (Phase 4) |
+| `MetaCommand`           | 16 B          | 4 B       | durable   | Lifecycle, UTF-8 asset URI offset, or packed haptic |
+| `MetaFrameSnapshot`     | 104 B         | 8 B       | per-frame | `8 * sizeof(void*) + 40`, pointers grouped first, zero padding |
+| `MetaInputEvent`        | 32 B          | 16 B      | input     | Batched SPSC `InputQueue` (2048 slots) |
+| `MetaPoseEvent`         | 48 B          | 16 B      | XR poses  | Batched SPSC `PoseQueue` (512 slots) |
+
+## Threading Model
+
+| Call                        | Thread                           | Blocking |
+|-----------------------------|----------------------------------|----------|
+| `meta_engine_create/destroy`| main thread                      | no       |
+| `meta_engine_push_input`    | any single input producer thread | never (lock-free batch; drop + `META_ERR_QUEUE_FULL` on overflow) |
+| `meta_engine_push_poses`    | any single pose producer thread  | never (lock-free batch; drop + `META_ERR_QUEUE_FULL` on overflow) |
+| `meta_engine_step`          | simulation thread                | no (concurrent with push_* and swap_and_poll) |
+| `meta_engine_swap_and_poll` | host render / poll thread        | never (wait-free mailbox swap + durable command drain) |
+
+## Zero-Mistake Zones (Enforced)
+
+1. **No per-entity FFI** — the shared library exports **only** the 6 C-ABI
+   symbols (`-fvisibility=hidden`, `EnTT` linked `PRIVATE`). All per-frame
+   render data crosses in one `meta_engine_swap_and_poll` call.
+2. **Wait-free frame path** — triple-buffered state snapshots, wait-free
+   durable command channel, and cache-line-padded batched SPSC queues (verified
+   clean under ThreadSanitizer and AddressSanitizer/UBSan).
+3. **WASM batch rule (Phase 3)** — bulk linear-memory sync, single
+   `wasm_system_update(dt, count)` call per system, bulk read-back.
+4. **Zero asset stalls** — engine emits `META_CMD_REGISTER_ASSET` and never
+   waits on host async loading.
 
 ## Phase Status
 
-| Phase | Scope                                    | Status  |
-|-------|------------------------------------------|---------|
-| 1     | C-ABI bridge, double-buffered snapshots, hierarchy flattening, scene loader + placeholder systems | done |
-| 2     | Jolt Physics, fixed-timestep accumulator  | planned |
-| 3     | WASM runtime, archetype graph, batch sync | planned |
-| 4     | RmlUi UI + ozz-animation                 | planned |
-| 5     | Unity reference binding (unsafe P/Invoke, Burst TRS->mat4 pack job, RenderMeshInstanced batching, REGISTER_ASSET flow) | reference done |
+| Phase | Scope                                                                                      | Status |
+|-------|--------------------------------------------------------------------------------------------|--------|
+| 1     | C-ABI v2, triple-buffer snapshots, durable cmd channel, SPSC input/pose queues, cycle-safe O(1) hierarchy, pre-batched flattening, transactional scene loader, ASan/TSan tests | done |
+| 2     | Jolt Physics, fixed-timestep accumulator + render interpolation, optional worker thread    | planned |
+| 3     | WASM runtime (WAMR/Wasmtime), dependency graph, bulk linear-memory sync                    | planned |
+| 4     | RmlUi UI backend + ozz-animation skinning (`bone_offset`/`bone_count`)                     | planned |
+| 5     | Unity reference binding (ABI v2 validation, log routing, zero-GC NativeArray, Burst parallel RH->LH packer, pre-batched `RenderMeshInstanced`) | reference done |

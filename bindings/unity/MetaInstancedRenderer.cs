@@ -1,243 +1,226 @@
 // MetaInstancedRenderer.cs
 //
-// The GPU-side half of the host contract: turns the ONE flat
-// MetaRenderTransform array per frame into instanced draw work.
+// Zero-GC GPU-side renderer consuming pre-grouped MetaRenderBatch slices
+// straight from MetaFrameSnapshot.
 //
-// Pipeline per frame (no per-entity engine calls anywhere):
-//   1. Partition the snapshot transform stream by asset_id (one O(n) pass;
-//      asset_id is carried by every transform precisely so the host can
-//      batch without asking the engine anything).
-//   2. A Burst-compiled job converts TRS -> float4x4 into pinned managed
-//      matrix arrays (Unity's Matrix4x4 layout matches the engine's
-//      column-major contract).
-//   3. Graphics.RenderMeshInstanced draws each asset's matrices in chunks
-//      of 1023 (the per-call instance cap).
-//
-// The staging/matrix buffers are pinned once and grown geometrically, so
-// the steady-state frame performs zero GC allocations.
+// Pipeline per frame (zero GC allocations, zero per-entity hashing/copies):
+//   1. Iterate snapshot.batches[0..batch_count) directly (engine already
+//      grouped visible transforms contiguously by (asset_id, cast_shadows)).
+//   2. Run a Burst-compiled IJobParallelFor reading directly from
+//      `snapshot.transforms + batch.transform_offset`, converting Engine
+//      Canonical Right-Handed Y-Up -> Unity Left-Handed Y-Up into persistent,
+//      16-byte-aligned `NativeArray<Matrix4x4>` buffers.
+//   3. Submit each batch in chunks of 1023 via Graphics.RenderMeshInstanced.
 
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using Unity.Burst;
+using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace MetaEngine
 {
     /// <summary>
-    /// Burst-compiled TRS -> 4x4 packer. Raw pointers into pinned managed
-    /// arrays: no NativeArray views, no copies beyond the one conversion.
-    /// [NativeDisableUnsafePtrRestriction] is the job system's documented
-    /// opt-in for pointer fields; safety is guaranteed structurally here -
-    /// the pointers are pinned GC handles owned by this class and the job
-    /// runs synchronously (Run()) before anything can move or free them.
+    /// Burst-compiled parallel TRS -> float4x4 packer with RH->LH conversion.
+    /// Reads directly from engine snapshot memory (immutable until next poll)
+    /// into a persistent 16-byte-aligned NativeArray.
     /// </summary>
-    [BurstCompile]
-    internal unsafe struct TrsToMatrixJob : IJob
+    [BurstCompile(FloatPrecision.Standard, FloatMode.Fast)]
+    internal unsafe struct TrsToMatrixParallelJob : IJobParallelFor
     {
         [NativeDisableUnsafePtrRestriction]
-        public MetaRenderTransform* transforms;
-        [NativeDisableUnsafePtrRestriction]
-        public float4x4* matrices;
-        public int count;
+        [ReadOnly]
+        public MetaRenderTransform* Transforms;
 
-        public void Execute()
+        [NativeDisableUnsafePtrRestriction]
+        [WriteOnly]
+        public float4x4* Matrices;
+
+        public void Execute(int i)
         {
-            for (int i = 0; i < count; ++i)
-            {
-                var t = transforms[i];
-                // Unity quaternion order (x, y, z, w) matches the engine's
-                // C-ABI field order, and float4x4 is column-major exactly
-                // like MetaBoneMatrix - no swizzling anywhere.
-                matrices[i] = float4x4.TRS(
-                    new float3(t.px, t.py, t.pz),
-                    new quaternion(t.qx, t.qy, t.qz, t.qw),
-                    new float3(t.sx, t.sy, t.sz));
-            }
+            MetaRenderTransform t = Transforms[i];
+            // Engine canonical space is Right-Handed Y-Up; Unity is Left-Handed Y-Up.
+            // Mirror across Z: pos(x, y, -z), quat(-x, -y, z, w), scale(x, y, z).
+            float3 pos = new float3(t.px, t.py, -t.pz);
+            quaternion rot = new quaternion(-t.qx, -t.qy, t.qz, t.qw);
+            float3 scale = new float3(t.sx, t.sy, t.sz);
+            Matrices[i] = float4x4.TRS(pos, rot, scale);
         }
     }
 
-    /// <summary>
-    /// Groups the transform stream by asset and renders each group as
-    /// instanced batches. Owns all per-asset staging buffers.
-    /// </summary>
     public sealed class MetaInstancedRenderer : IDisposable
     {
-        /// <summary>One asset's pinned staging + matrix buffers.</summary>
-        private sealed class Batch : IDisposable
+        private sealed class VisualEntry
         {
             public Mesh Mesh;
             public Material Material;
-            public MetaRenderTransform[] Source;
-            public Matrix4x4[] Matrices;
-            public GCHandle SourcePin;
-            public GCHandle MatricesPin;
-            public int Count;
-
-            public void EnsureCapacity(int capacity)
-            {
-                if (Source != null && Source.Length >= capacity)
-                {
-                    return;
-                }
-                // Geometric growth: pinned memory churn is amortized away.
-                int size = Math.Max(256, Source == null ? capacity : Source.Length * 2);
-                while (size < capacity)
-                {
-                    size *= 2;
-                }
-
-                if (SourcePin.IsAllocated) SourcePin.Free();
-                if (MatricesPin.IsAllocated) MatricesPin.Free();
-
-                Source = new MetaRenderTransform[size];
-                Matrices = new Matrix4x4[size];
-                SourcePin = GCHandle.Alloc(Source, GCHandleType.Pinned);
-                MatricesPin = GCHandle.Alloc(Matrices, GCHandleType.Pinned);
-            }
-
-            public void Dispose()
-            {
-                if (SourcePin.IsAllocated) SourcePin.Free();
-                if (MatricesPin.IsAllocated) MatricesPin.Free();
-            }
         }
 
-        private const int kMaxInstancesPerCall = 1023; // RenderMeshInstanced cap
+        private const int kMaxInstancesPerCall = 1023;
+        private const int kParallelBatchSize = 64;
 
-        private readonly Dictionary<uint, Batch> _batches = new Dictionary<uint, Batch>();
+        private readonly Dictionary<uint, VisualEntry> _visuals = new Dictionary<uint, VisualEntry>();
+        private readonly List<NativeArray<Matrix4x4>> _matrixPools = new List<NativeArray<Matrix4x4>>();
+        private readonly List<JobHandle> _jobHandles = new List<JobHandle>();
 
-        // Scene extent is engine-driven content; a generous conservative
-        // culling volume keeps RenderMeshInstanced from culling batches.
         private Bounds _worldBounds = new Bounds(Vector3.zero, new Vector3(400f, 300f, 400f));
 
         public void SetWorldBounds(Bounds bounds) => _worldBounds = bounds;
 
-        /// <summary>Assigns the visual (mesh + material) for an asset id
-        /// previously announced via META_CMD_REGISTER_ASSET.</summary>
         public void SetVisual(uint assetId, Mesh mesh, Material material)
         {
-            if (!_batches.TryGetValue(assetId, out var batch))
+            if (!_visuals.TryGetValue(assetId, out var entry))
             {
-                batch = new Batch();
-                _batches[assetId] = batch;
+                entry = new VisualEntry();
+                _visuals[assetId] = entry;
             }
-            batch.Mesh = mesh;
-            batch.Material = material;
+            entry.Mesh = mesh;
+            entry.Material = material;
         }
 
-        public int BatchCount => _batches.Count;
+        public void RemoveVisual(uint assetId)
+        {
+            _visuals.Remove(assetId);
+        }
 
-        /// <summary>Total instances drawn in the last frame (HUD stat).</summary>
+        public int VisualCount => _visuals.Count;
         public int DrawnInstances { get; private set; }
-
-        /// <summary>Milliseconds spent in the pack job last frame (HUD stat).</summary>
         public float PackJobMs { get; private set; }
 
+        private NativeArray<Matrix4x4> AcquireMatrixBuffer(int slotIndex, int requiredCount)
+        {
+            while (_matrixPools.Count <= slotIndex)
+            {
+                _matrixPools.Add(default);
+            }
+
+            NativeArray<Matrix4x4> buf = _matrixPools[slotIndex];
+            if (buf.IsCreated && buf.Length >= requiredCount)
+            {
+                return buf;
+            }
+
+            int nextCap = Math.Max(256, buf.IsCreated ? buf.Length * 2 : requiredCount);
+            while (nextCap < requiredCount)
+            {
+                nextCap *= 2;
+            }
+
+            if (buf.IsCreated)
+            {
+                buf.Dispose();
+            }
+
+            buf = new NativeArray<Matrix4x4>(nextCap, Allocator.Persistent,
+                                             NativeArrayOptions.UninitializedMemory);
+            _matrixPools[slotIndex] = buf;
+            return buf;
+        }
+
         /// <summary>
-        /// Partitions and renders the snapshot's transform stream. The
-        /// snapshot stays valid for the whole call (the caller polls the
-        /// next frame only after rendering - the double-buffer contract).
+        /// Packs and renders every active batch in the snapshot (zero GC allocs).
         /// </summary>
         public unsafe void Render(ref MetaFrameSnapshot snapshot)
         {
-            var count = (int)snapshot.transform_count;
-            if (count == 0)
+            DrawnInstances = 0;
+            PackJobMs = 0f;
+
+            if (snapshot.batches == null || snapshot.transforms == null || snapshot.batch_count == 0)
             {
                 return;
             }
 
-            // Pass 1: count per asset.
-            var needs = new Dictionary<uint, int>();
-            var transforms = snapshot.transforms;
-            for (int i = 0; i < count; ++i)
-            {
-                uint asset = transforms[i].asset_id;
-                needs.TryGetValue(asset, out int n);
-                needs[asset] = n + 1;
-            }
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            _jobHandles.Clear();
 
-            // Pass 2: gather into per-asset staging buffers.
-            var cursors = new Dictionary<uint, int>();
-            DrawnInstances = 0;
-            foreach (var kv in needs)
+            // Pass 1: Schedule Burst parallel TRS->Matrix4x4 jobs across all batches.
+            int activeSlot = 0;
+            for (uint b = 0; b < snapshot.batch_count; ++b)
             {
-                if (!_batches.TryGetValue(kv.Key, out var batch) || batch.Mesh == null)
-                {
-                    continue; // Asset not yet resolved by the host - skip.
-                }
-                batch.EnsureCapacity(kv.Value);
-                batch.Count = kv.Value;
-                cursors[kv.Key] = 0;
-                DrawnInstances += kv.Value;
-            }
-            for (int i = 0; i < count; ++i)
-            {
-                uint asset = transforms[i].asset_id;
-                if (!cursors.TryGetValue(asset, out int cursor))
+                MetaRenderBatch batch = snapshot.batches[b];
+                if (batch.transform_count == 0)
                 {
                     continue;
                 }
-                var batch = _batches[asset];
-                batch.Source[cursor] = transforms[i];
-                cursors[asset] = cursor + 1;
-            }
-
-            // Pass 3: Burst pack + instanced draw, one batch per asset.
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            foreach (var batch in _batches.Values)
-            {
-                if (batch.Mesh == null || batch.Count == 0)
+                if (!_visuals.TryGetValue(batch.asset_id, out var vis) ||
+                    vis.Mesh == null || vis.Material == null)
                 {
                     continue;
                 }
-                var job = new TrsToMatrixJob
+
+                int count = (int)batch.transform_count;
+                NativeArray<Matrix4x4> matrices = AcquireMatrixBuffer(activeSlot, count);
+
+                var job = new TrsToMatrixParallelJob
                 {
-                    // Fixed: pointer arithmetic over pinned arrays.
-                    transforms = (MetaRenderTransform*)batch.SourcePin.AddrOfPinnedObject(),
-                    matrices = (float4x4*)batch.MatricesPin.AddrOfPinnedObject(),
-                    count = batch.Count,
+                    Transforms = snapshot.transforms + batch.transform_offset,
+                    Matrices = (float4x4*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(matrices),
                 };
-                // Run() = Burst-compiled inline execution. At 1600 cubes the
-                // pack is ~microseconds; a scheduled parallel job becomes
-                // worthwhile past tens of thousands of instances.
-                job.Run();
-            }
-            stopwatch.Stop();
-            PackJobMs = (float)stopwatch.Elapsed.TotalMilliseconds;
 
-            foreach (var batch in _batches.Values)
+                _jobHandles.Add(job.Schedule(count, kParallelBatchSize));
+                activeSlot++;
+            }
+
+            // Complete all pack jobs before submitting to the GPU.
+            for (int j = 0; j < _jobHandles.Count; ++j)
             {
-                if (batch.Mesh == null || batch.Count == 0)
+                _jobHandles[j].Complete();
+            }
+
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            PackJobMs = (float)((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+
+            // Pass 2: Submit instanced draw calls directly from NativeArray<Matrix4x4>.
+            activeSlot = 0;
+            for (uint b = 0; b < snapshot.batch_count; ++b)
+            {
+                MetaRenderBatch batch = snapshot.batches[b];
+                if (batch.transform_count == 0)
                 {
                     continue;
                 }
-                var rp = new RenderParams(batch.Material)
+                if (!_visuals.TryGetValue(batch.asset_id, out var vis) ||
+                    vis.Mesh == null || vis.Material == null)
+                {
+                    continue;
+                }
+
+                int count = (int)batch.transform_count;
+                NativeArray<Matrix4x4> matrices = _matrixPools[activeSlot];
+                activeSlot++;
+
+                bool castShadows = (batch.flags & (uint)MetaRenderFlags.CastShadows) != 0;
+                var rp = new RenderParams(vis.Material)
                 {
                     worldBounds = _worldBounds,
-                    shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On,
+                    shadowCastingMode = castShadows ? ShadowCastingMode.On : ShadowCastingMode.Off,
                     receiveShadows = true,
                 };
-                for (int start = 0; start < batch.Count; start += kMaxInstancesPerCall)
+
+                for (int start = 0; start < count; start += kMaxInstancesPerCall)
                 {
-                    int n = Math.Min(kMaxInstancesPerCall, batch.Count - start);
-                    // Unity 6 takes `in RenderParams`; C# 9 forbids the ref
-                    // keyword against in-parameters, so pass by value.
-                    Graphics.RenderMeshInstanced(rp, batch.Mesh, 0, batch.Matrices, n, start);
+                    int n = Math.Min(kMaxInstancesPerCall, count - start);
+                    Graphics.RenderMeshInstanced(rp, vis.Mesh, 0, matrices, n, start);
                 }
+                DrawnInstances += count;
             }
         }
 
         public void Dispose()
         {
-            foreach (var batch in _batches.Values)
+            for (int i = 0; i < _matrixPools.Count; ++i)
             {
-                batch.Dispose();
+                if (_matrixPools[i].IsCreated)
+                {
+                    _matrixPools[i].Dispose();
+                }
             }
-            _batches.Clear();
+            _matrixPools.Clear();
+            _visuals.Clear();
         }
     }
 }

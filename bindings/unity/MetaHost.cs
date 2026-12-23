@@ -1,77 +1,146 @@
 // MetaHost.cs
 //
-// The host-side half of the architecture: it owns the engine lifecycle,
-// forwards raw InputSystem events in batches, steps the headless
-// simulation, polls the ONE per-frame snapshot, and drains the lifecycle
-// command queue (REGISTER_ASSET / INSTANTIATE / DESTROY).
-//
-// Data flow (strictly one-way, plan pillar 1):
-//   Unity input -> meta_engine_push_input -> engine step
-//   -> meta_engine_swap_and_poll -> renderer reads the flat transform array.
-// The host NEVER queries entity state back from the engine per-entity.
+// Host-side half of the architecture: owns the native engine lifecycle,
+// validates ABI struct sizes at startup, routes native logs to Unity's
+// console, forwards batched input & 6DOF poses, steps the simulation, polls
+// the single per-frame snapshot, and drains durable lifecycle/haptic commands.
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
 namespace MetaEngine
 {
     /// <summary>Host bookkeeping for one REGISTER_ASSET command.</summary>
-    public class MetaAsset
+    public sealed class MetaAsset
     {
         public uint id;
         public string name;
-        public bool resolved; // mesh + material assigned by the demo layer
+        public bool resolved;
     }
 
-    /// <summary>
-    /// Drives the Meta-Engine through the C-ABI, once per frame.
-    /// Attach once; the demo layer (MetaUnityDemo) feeds it visual content
-    /// and reads the snapshot for rendering.
-    /// </summary>
+    /// <summary>Decoded haptic request emitted by META_CMD_HAPTIC.</summary>
+    public readonly struct MetaHapticRequest
+    {
+        public readonly uint DeviceInstanceId;
+        public readonly uint Slot;
+        public readonly float Amplitude;
+        public readonly uint DurationMs;
+
+        public MetaHapticRequest(uint deviceInstanceId, uint slot, float amplitude, uint durationMs)
+        {
+            DeviceInstanceId = deviceInstanceId;
+            Slot = slot;
+            Amplitude = amplitude;
+            DurationMs = durationMs;
+        }
+    }
+
     public sealed class MetaHost : IDisposable
     {
         private IntPtr _engine = IntPtr.Zero;
-        private readonly MetaInputEvent[] _inputScratch = new MetaInputEvent[16];
+        private readonly MetaInputEvent[] _inputScratch = new MetaInputEvent[32];
 
-        // Read-side state of the last poll. Valid until the next
-        // SwapAndPoll - the renderer consumes it in the same frame.
+        // Keep delegate alive in a static field so the GC never collects the
+        // native function pointer passed into MetaEngineConfig.
+        private static readonly MetaLogCallback s_logDelegate = OnNativeLog;
+
         public MetaFrameSnapshot Snapshot;
         public bool HasSnapshot { get; private set; }
 
-        // Command-queue bookkeeping (host side of the contract).
         public readonly Dictionary<uint, MetaAsset> Assets = new Dictionary<uint, MetaAsset>();
         public uint InstancesAlive { get; private set; }
         public uint CommandsProcessed { get; private set; }
         public uint InputsForwarded { get; private set; }
+        public uint PosesForwarded { get; private set; }
 
         public uint TransformCount => HasSnapshot ? Snapshot.transform_count : 0;
+        public uint BatchCount => HasSnapshot ? Snapshot.batch_count : 0;
+        public ulong FrameIndex => HasSnapshot ? Snapshot.frame_index : 0;
 
-        /// <summary>Debug/inspection helper: copies one transform out of the
-        /// snapshot (valid during the frame it is read).</summary>
-        public bool TryGetTransform(uint index, out MetaRenderTransform t)
+        public event Action<MetaAsset> OnAssetRegistered;
+        public event Action<uint> OnAssetUnregistered;
+        public event Action<MetaHapticRequest> OnHaptic;
+
+        [AOT.MonoPInvokeCallback(typeof(MetaLogCallback))]
+        private static void OnNativeLog(uint level, IntPtr messageUtf8, IntPtr userData)
         {
-            unsafe
+            _ = userData;
+            string msg = messageUtf8 != IntPtr.Zero
+                ? Marshal.PtrToStringUTF8(messageUtf8)
+                : "(null native log message)";
+            switch ((MetaLogLevel)level)
             {
-                if (!HasSnapshot || index >= Snapshot.transform_count)
-                {
-                    t = default;
-                    return false;
-                }
-                t = Snapshot.transforms[index];
-                return true;
+                case MetaLogLevel.Error:
+                    Debug.LogError(msg);
+                    break;
+                case MetaLogLevel.Warn:
+                    Debug.LogWarning(msg);
+                    break;
+                default:
+                    Debug.Log(msg);
+                    break;
+            }
+        }
+
+        private static unsafe void ValidateAbiSizes()
+        {
+            if (sizeof(MetaRenderTransform) != 64 ||
+                sizeof(MetaRenderBatch) != 16 ||
+                sizeof(MetaBoneMatrix) != 64 ||
+                sizeof(MetaUIVertex) != 20 ||
+                sizeof(MetaUIDrawCommand) != 28 ||
+                sizeof(MetaCommand) != 16 ||
+                sizeof(MetaInputEvent) != 32 ||
+                sizeof(MetaPoseEvent) != 48 ||
+                sizeof(MetaFrameSnapshot) != 8 * sizeof(void*) + 40)
+            {
+                throw new InvalidOperationException(
+                    "MetaEngine C# struct layout does not match native C-ABI v2.");
             }
         }
 
         public MetaHost(string projectRoot, bool compiledMode)
         {
-            _engine = MetaNative.meta_engine_create(projectRoot, compiledMode ? 1u : 0u);
-            if (_engine == IntPtr.Zero)
+            ValidateAbiSizes();
+
+            IntPtr rootPtr = IntPtr.Zero;
+            try
             {
-                throw new InvalidOperationException(
-                    "meta_engine_create failed (native library missing or failed to load - " +
-                    "check Assets/Plugins/x86_64/meta_engine.so import settings).");
+                if (!string.IsNullOrEmpty(projectRoot))
+                {
+                    byte[] utf8 = Encoding.UTF8.GetBytes(projectRoot + "\0");
+                    rootPtr = Marshal.AllocHGlobal(utf8.Length);
+                    Marshal.Copy(utf8, 0, rootPtr, utf8.Length);
+                }
+
+                var cfg = new MetaEngineConfig
+                {
+                    abi_version = MetaAbi.Version,
+                    struct_size = (uint)Marshal.SizeOf<MetaEngineConfig>(),
+                    project_root_path = rootPtr,
+                    is_compiled_mode = compiledMode ? 1u : 0u,
+                    reserved0 = 0u,
+                    log_callback = Marshal.GetFunctionPointerForDelegate(s_logDelegate),
+                    log_user_data = IntPtr.Zero,
+                };
+
+                _engine = MetaNative.meta_engine_create(ref cfg);
+                if (_engine == IntPtr.Zero)
+                {
+                    throw new InvalidOperationException(
+                        "meta_engine_create failed (ABI mismatch or missing native plugin).");
+                }
+            }
+            finally
+            {
+                if (rootPtr != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(rootPtr);
+                }
             }
         }
 
@@ -85,26 +154,59 @@ namespace MetaEngine
             }
         }
 
-        /// <summary>One full frame: forward input, step, poll, drain commands.</summary>
-        public void Frame(float deltaTime)
+        /// <summary>Debug helper: copies one transform out of the active snapshot.</summary>
+        public bool TryGetTransform(uint index, out MetaRenderTransform t)
         {
-            ForwardKeyboard(deltaTime);
-            MetaNative.meta_engine_step(_engine, deltaTime);
-            MetaNative.meta_engine_swap_and_poll(_engine, ref Snapshot);
-            HasSnapshot = true;
-            ProcessCommands();
+            unsafe
+            {
+                if (!HasSnapshot || Snapshot.transforms == null || index >= Snapshot.transform_count)
+                {
+                    t = default;
+                    return false;
+                }
+                t = Snapshot.transforms[index];
+                return true;
+            }
         }
 
-        /// <summary>
-        /// Batches held keys into raw MetaInputEvents and pushes them in one
-        /// call - the host's entire input work per frame, no per-event engine
-        /// callbacks. Key codes come from the shared MetaKey namespace.
-        /// </summary>
-        private void ForwardKeyboard(float deltaTime)
+        /// <summary>Pushes a batch of 6DOF XR poses (already converted to canonical RH Y-up).</summary>
+        public unsafe MetaResult PushPoses(ReadOnlySpan<MetaPoseEvent> poses)
         {
-            // delta is unused; per-key hold state is already current.
-            _ = deltaTime;
+            if (_engine == IntPtr.Zero || poses.Length == 0)
+            {
+                return MetaResult.Ok;
+            }
+            fixed (MetaPoseEvent* ptr = poses)
+            {
+                var res = MetaNative.meta_engine_push_poses(
+                    _engine, ptr, (uint)poses.Length, (uint)sizeof(MetaPoseEvent));
+                if (res == MetaResult.Ok)
+                {
+                    PosesForwarded += (uint)poses.Length;
+                }
+                return res;
+            }
+        }
 
+        /// <summary>One full frame: forward input, step, poll snapshot, drain commands.</summary>
+        public void Frame(float deltaTime)
+        {
+            if (_engine == IntPtr.Zero)
+            {
+                return;
+            }
+            ForwardKeyboard();
+            MetaNative.meta_engine_step(_engine, deltaTime);
+            var pollRes = MetaNative.meta_engine_swap_and_poll(_engine, ref Snapshot);
+            if (pollRes == MetaResult.Ok)
+            {
+                HasSnapshot = true;
+                ProcessCommands();
+            }
+        }
+
+        private unsafe void ForwardKeyboard()
+        {
             var kb = Keyboard.current;
             if (kb == null)
             {
@@ -116,19 +218,17 @@ namespace MetaEngine
             {
                 if (pressed && count < _inputScratch.Length)
                 {
-                    _inputScratch[count].device_type = MetaInputDevice.Keyboard;
-                    _inputScratch[count].code = code;
-                    _inputScratch[count].analog_x = 0f;
-                    _inputScratch[count].analog_y = 0f;
-                    _inputScratch[count].action = MetaInputAction.Press;
-                    _inputScratch[count].modifiers = 0;
-                    _inputScratch[count].padding0 = 0;
-                    _inputScratch[count].padding1 = 0;
+                    _inputScratch[count] = new MetaInputEvent
+                    {
+                        device_type = MetaInputDevice.Keyboard,
+                        code = code,
+                        action = MetaInputAction.Press,
+                        device_instance_id = 0,
+                    };
                     count++;
                 }
             }
 
-            // Wave controls (host-defined codes, engine-side demo system).
             Push(MetaKey.W, kb.wKey.isPressed);
             Push(MetaKey.S, kb.sKey.isPressed);
             Push(MetaKey.A, kb.aKey.isPressed);
@@ -140,19 +240,33 @@ namespace MetaEngine
 
             if (count > 0)
             {
-                MetaNative.meta_engine_push_input(_engine, _inputScratch, count);
+                fixed (MetaInputEvent* ptr = _inputScratch)
+                {
+                    MetaNative.meta_engine_push_input(_engine, ptr, count, (uint)sizeof(MetaInputEvent));
+                }
                 InputsForwarded += count;
             }
         }
 
-        /// <summary>
-        /// Honors the engine's lifecycle commands: registers assets from the
-        /// string arena, tracks instance lifetimes. A production host starts
-        /// async asset loads here; the demo resolves primitives by name.
-        /// </summary>
+        /// <summary>Bounds-checked UTF-8 string read from snapshot.string_arena.</summary>
+        private static unsafe string ReadArenaString(byte* arena, uint arenaSize, uint offset)
+        {
+            if (arena == null || offset >= arenaSize)
+            {
+                Debug.LogError($"MetaHost: invalid string_arena offset {offset} (size {arenaSize})");
+                return string.Empty;
+            }
+            uint len = 0;
+            while (offset + len < arenaSize && arena[offset + len] != 0)
+            {
+                len++;
+            }
+            return Encoding.UTF8.GetString(arena + offset, (int)len);
+        }
+
         private unsafe void ProcessCommands()
         {
-            if (!HasSnapshot)
+            if (!HasSnapshot || Snapshot.commands == null || Snapshot.command_count == 0)
             {
                 return;
             }
@@ -165,8 +279,9 @@ namespace MetaEngine
                 {
                     case MetaCommandType.RegisterAsset:
                     {
-                        // Name/URI is NUL-terminated inside the string arena.
-                        string name = new string((sbyte*)Snapshot.string_arena + cmd.path_offset);
+                        string name = ReadArenaString(Snapshot.string_arena,
+                                                      Snapshot.string_arena_size,
+                                                      cmd.payload);
                         var asset = new MetaAsset { id = cmd.handle_id, name = name };
                         Assets[cmd.handle_id] = asset;
                         OnAssetRegistered?.Invoke(asset);
@@ -174,13 +289,24 @@ namespace MetaEngine
                     }
                     case MetaCommandType.UnregisterAsset:
                         Assets.Remove(cmd.handle_id);
+                        OnAssetUnregistered?.Invoke(cmd.handle_id);
                         break;
                     case MetaCommandType.Instantiate:
                         InstancesAlive++;
                         break;
                     case MetaCommandType.Destroy:
-                        InstancesAlive--;
+                        if (InstancesAlive > 0)
+                        {
+                            InstancesAlive--;
+                        }
                         break;
+                    case MetaCommandType.Haptic:
+                    {
+                        uint slot = cmd.secondary_id >> 16;
+                        float amplitude = (cmd.secondary_id & 0xFFFFu) / 65535.0f;
+                        OnHaptic?.Invoke(new MetaHapticRequest(cmd.handle_id, slot, amplitude, cmd.payload));
+                        break;
+                    }
                     default:
                         Debug.LogWarning($"MetaHost: unknown command type {cmd.type}");
                         break;
@@ -188,9 +314,5 @@ namespace MetaEngine
                 CommandsProcessed++;
             }
         }
-
-        /// <summary>Raised for every REGISTER_ASSET so the visual layer can
-        /// resolve the asset (async load in a production host).</summary>
-        public event Action<MetaAsset> OnAssetRegistered;
     }
 }

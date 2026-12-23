@@ -3,7 +3,7 @@
  * @brief Phase 1 placeholder gameplay systems (wave field + orbits).
  */
 
-#include "demo_systems.h"
+#include "core/demo_systems.h"
 
 #include <cmath>
 
@@ -11,14 +11,19 @@
 
 namespace meta::demo {
 
+namespace {
+constexpr double kTwoPi = 6.28318530717958647692;
+constexpr float  kTwoPiF = 6.2831853f;
+} // namespace
+
 void update_wave_system(entt::registry& registry, DemoState& state, float dt,
                          const std::vector<MetaInputEvent>& input_events) {
-    state.time += dt;
+    state.time += static_cast<double>(dt);
 
-    // Consume the drained input batch (host forwards held keys every frame).
-    // This is the one-way input loop proven end to end: Unity keyboard ->
-    // meta_engine_push_input -> lock-free queue -> bulk drain -> gameplay.
     for (const MetaInputEvent& e : input_events) {
+        if (e.device_type != META_INPUT_KEYBOARD) {
+            continue;
+        }
         if (e.action != META_INPUT_ACTION_PRESS && e.action != META_INPUT_ACTION_REPEAT) {
             continue;
         }
@@ -44,19 +49,18 @@ void update_wave_system(entt::registry& registry, DemoState& state, float dt,
         }
     }
     if (state.amplitude < 0.0f) {
-        state.amplitude = 0.0f; // Flat field, never inverted.
+        state.amplitude = 0.0f;
     }
     if (state.travel_speed < 0.0f) {
         state.travel_speed = 0.0f;
     }
 
-    // Bulk field update: y = A * sin(kx*x + kz*z - w*t). The wave number is
-    // fixed so the grid spacing reads as one continuous sheet.
     const float k = 0.55f;
-    const float phase = state.time * state.travel_speed;
-    auto view = registry.view<DemoWave, LocalTransform>();
+    const float phase =
+        static_cast<float>(std::fmod(state.time * static_cast<double>(state.travel_speed), kTwoPi));
+    auto view = registry.view<const DemoWave, LocalTransform>();
     for (const entt::entity e : view) {
-        const auto& wave = view.get<DemoWave>(e);
+        const auto& wave = view.get<const DemoWave>(e);
         auto& local = view.get<LocalTransform>(e);
         const float s = std::sin(k * wave.base_position.x + 0.35f * wave.base_position.z - phase);
         local.trs.position.y = wave.base_position.y + state.amplitude * s;
@@ -68,7 +72,7 @@ void update_orbit_system(entt::registry& registry, float dt) {
     for (const entt::entity e : view) {
         auto& orbit = view.get<DemoOrbit>(e);
         auto& local = view.get<LocalTransform>(e);
-        orbit.angle += orbit.speed * dt;
+        orbit.angle = std::fmod(orbit.angle + orbit.speed * dt, kTwoPiF);
         local.trs.position.x = orbit.radius * std::cos(orbit.angle);
         local.trs.position.z = orbit.radius * std::sin(orbit.angle);
     }

@@ -3,77 +3,123 @@
  * @brief Hierarchy tree bookkeeping and world-transform propagation.
  */
 
-#include "hierarchy.h"
+#include "ecs/hierarchy.h"
 
-#include <algorithm>
-
-#include "components.h"
 #include "core/log.h"
+#include "ecs/components.h"
 
 namespace meta::hierarchy {
 
-void attach_child(entt::registry& registry, std::vector<entt::entity>& roots,
-                  entt::entity parent, entt::entity child) {
-    if (!registry.valid(parent) || !registry.valid(child) || parent == child) {
-        META_LOG_WARN("attach_child rejected: invalid parent/child (parent=%d child=%d)",
-                      static_cast<int>(entt::to_integral(parent)),
-                      static_cast<int>(entt::to_integral(child)));
+namespace {
+
+/** @brief Returns true if `candidate_ancestor` is an ancestor of `node`. */
+bool is_ancestor(const entt::registry& registry, entt::entity candidate_ancestor,
+                 entt::entity node) {
+    entt::entity cur = node;
+    while (cur != entt::null && registry.valid(cur)) {
+        if (cur == candidate_ancestor) {
+            return true;
+        }
+        const auto* h = registry.try_get<HierarchyNode>(cur);
+        if (h == nullptr) {
+            break;
+        }
+        cur = h->parent;
+    }
+    return false;
+}
+
+} // namespace
+
+void unlink_from_parent(entt::registry& registry, entt::entity child) {
+    if (!registry.valid(child)) {
         return;
+    }
+    auto* child_node = registry.try_get<HierarchyNode>(child);
+    if (child_node == nullptr || child_node->parent == entt::null) {
+        return;
+    }
+
+    if (registry.valid(child_node->parent)) {
+        if (auto* parent_node = registry.try_get<HierarchyNode>(child_node->parent)) {
+            if (parent_node->first_child == child) {
+                parent_node->first_child = child_node->next_sibling;
+            }
+        }
+    }
+    if (child_node->prev_sibling != entt::null && registry.valid(child_node->prev_sibling)) {
+        if (auto* prev_node = registry.try_get<HierarchyNode>(child_node->prev_sibling)) {
+            prev_node->next_sibling = child_node->next_sibling;
+        }
+    }
+    if (child_node->next_sibling != entt::null && registry.valid(child_node->next_sibling)) {
+        if (auto* next_node = registry.try_get<HierarchyNode>(child_node->next_sibling)) {
+            next_node->prev_sibling = child_node->prev_sibling;
+        }
+    }
+
+    child_node->parent = entt::null;
+    child_node->prev_sibling = entt::null;
+    child_node->next_sibling = entt::null;
+}
+
+bool attach_child(entt::registry& registry, entt::entity parent, entt::entity child) {
+    if (!registry.valid(parent) || !registry.valid(child) || parent == child) {
+        META_LOG_WARN("attach_child rejected: invalid parent/child (parent=%u child=%u)",
+                      static_cast<uint32_t>(entt::to_integral(parent)),
+                      static_cast<uint32_t>(entt::to_integral(child)));
+        return false;
+    }
+
+    // Cycle check: attaching an ancestor under its own descendant would cause
+    // an infinite loop during DFS transform propagation and subtree teardown.
+    if (is_ancestor(registry, child, parent)) {
+        META_LOG_ERROR("attach_child rejected: cycle detected (parent=%u child=%u)",
+                       static_cast<uint32_t>(entt::to_integral(parent)),
+                       static_cast<uint32_t>(entt::to_integral(child)));
+        return false;
     }
 
     auto& child_node = registry.get_or_emplace<HierarchyNode>(child);
+    if (child_node.parent == parent) {
+        registry.remove<RootTag>(child);
+        return true; // Already attached to this parent.
+    }
 
-    // Re-parent path: detach from the old parent first so the old sibling
-    // chain stays consistent (we never leave dangling sibling links).
+    // Re-parent path: unlink from old parent WITHOUT re-adding RootTag, and
+    // drop RootTag in O(1) so child is never double-processed as both root
+    // and child.
     if (child_node.parent != entt::null) {
-        detach_child(registry, roots, child);
-    } else {
-        // Was a root (or brand new): drop it from the roots list.
-        roots.erase(std::remove(roots.begin(), roots.end(), child), roots.end());
+        unlink_from_parent(registry, child);
     }
+    registry.remove<RootTag>(child);
 
-    child_node.parent = parent;
-    child_node.prev_sibling = entt::null;
-    child_node.next_sibling = entt::null;
+    // Note: get_or_emplace<HierarchyNode>(parent) may reallocate the component
+    // pool, so fetch both references carefully after emplacement.
+    (void)registry.get_or_emplace<HierarchyNode>(parent);
+    auto& cnode = registry.get<HierarchyNode>(child);
+    auto& pnode = registry.get<HierarchyNode>(parent);
 
-    // Insert as the new first child - O(1), and the common case (attach at
-    // creation time) touches exactly one existing link.
-    auto& parent_node = registry.get_or_emplace<HierarchyNode>(parent);
-    child_node.next_sibling = parent_node.first_child;
-    if (parent_node.first_child != entt::null) {
-        auto& old_first = registry.get<HierarchyNode>(parent_node.first_child);
-        old_first.prev_sibling = child;
+    cnode.parent = parent;
+    cnode.prev_sibling = entt::null;
+    cnode.next_sibling = pnode.first_child;
+    if (pnode.first_child != entt::null && registry.valid(pnode.first_child)) {
+        registry.get<HierarchyNode>(pnode.first_child).prev_sibling = child;
     }
-    parent_node.first_child = child;
+    pnode.first_child = child;
+    return true;
 }
 
-void detach_child(entt::registry& registry, std::vector<entt::entity>& roots,
-                  entt::entity child) {
-    if (!registry.valid(child) || !registry.all_of<HierarchyNode>(child)) {
+void detach_child(entt::registry& registry, entt::entity child) {
+    if (!registry.valid(child)) {
         return;
     }
-    auto& child_node = registry.get<HierarchyNode>(child);
-    if (child_node.parent == entt::null) {
+    const auto* child_node = registry.try_get<HierarchyNode>(child);
+    if (child_node == nullptr || child_node->parent == entt::null) {
         return;
     }
-
-    if (registry.valid(child_node.parent)) {
-        auto& parent_node = registry.get<HierarchyNode>(child_node.parent);
-        if (parent_node.first_child == child) {
-            parent_node.first_child = child_node.next_sibling;
-        }
-    }
-    if (child_node.prev_sibling != entt::null && registry.valid(child_node.prev_sibling)) {
-        registry.get<HierarchyNode>(child_node.prev_sibling).next_sibling = child_node.next_sibling;
-    }
-    if (child_node.next_sibling != entt::null && registry.valid(child_node.next_sibling)) {
-        registry.get<HierarchyNode>(child_node.next_sibling).prev_sibling = child_node.prev_sibling;
-    }
-
-    child_node.parent = entt::null;
-    child_node.prev_sibling = entt::null;
-    child_node.next_sibling = entt::null;
-    roots.push_back(child);
+    unlink_from_parent(registry, child);
+    registry.emplace_or_replace<RootTag>(child);
 }
 
 void collect_subtree(const entt::registry& registry, entt::entity entity,
@@ -81,68 +127,60 @@ void collect_subtree(const entt::registry& registry, entt::entity entity,
     if (!registry.valid(entity)) {
         return;
     }
-    // Depth-first without recursion; out_entities doubles as the traversal
-    // stack (children are appended in visit order).
+    const size_t start = out_entities.size();
     out_entities.push_back(entity);
-    for (size_t i = 0; i < out_entities.size(); ++i) {
+    for (size_t i = start; i < out_entities.size(); ++i) {
         const entt::entity current = out_entities[i];
-        if (!registry.all_of<HierarchyNode>(current)) {
+        const auto* node = registry.try_get<HierarchyNode>(current);
+        if (node == nullptr) {
             continue;
         }
-        for (entt::entity c = registry.get<HierarchyNode>(current).first_child;
-             c != entt::null && registry.valid(c);
-             c = registry.get<HierarchyNode>(c).next_sibling) {
+        for (entt::entity c = node->first_child; c != entt::null && registry.valid(c);) {
             out_entities.push_back(c);
+            const auto* cnode = registry.try_get<HierarchyNode>(c);
+            c = (cnode != nullptr) ? cnode->next_sibling : entt::null;
         }
     }
 }
 
 void update_world_transforms(entt::registry& registry,
-                             const std::vector<entt::entity>& roots,
                              std::vector<entt::entity>& traversal_scratch) {
     traversal_scratch.clear();
 
+    // Contiguous pass over all root entities (O(roots), zero stale entries).
+    auto roots = registry.view<const RootTag, const LocalTransform, WorldTransform>();
     for (const entt::entity root : roots) {
-        if (!registry.valid(root)) {
-            continue; // Stale root entry; caller maintains the list, this is a safety net.
-        }
-        // Roots are NOT required to carry a HierarchyNode: a childless root
-        // (player, meteor, ...) never had a child attached and therefore
-        // never needed linkage. Requiring the node here would silently skip
-        // exactly those entities - a bug class caught by the Phase 1 demo.
-        // Only the transforms are mandatory; a root missing them is a
-        // scene-authoring error worth surfacing.
-        if (!registry.all_of<LocalTransform, WorldTransform>(root)) {
-            META_LOG_WARN("root entity %d missing LocalTransform/WorldTransform; skipped subtree",
-                          static_cast<int>(entt::to_integral(root)));
+        const math::TRS& local = roots.get<const LocalTransform>(root).trs;
+        roots.get<WorldTransform>(root).trs = local;
+
+        // Fast path: childless roots (e.g. instanced props, projectiles, wave
+        // cubes) finish in a single struct copy without touching the DFS stack.
+        const auto* root_node = registry.try_get<HierarchyNode>(root);
+        if (root_node == nullptr || root_node->first_child == entt::null) {
             continue;
         }
 
-        // Root: world = local, verbatim.
-        registry.get<WorldTransform>(root).trs = registry.get<LocalTransform>(root).trs;
         traversal_scratch.push_back(root);
-
-        // Iterative DFS: pop a node whose world TRS is final, then push its
-        // children after composing each against it. Children are visited in
-        // reverse insertion order (stack LIFO), which is fine - sibling
-        // order has no semantic effect on transform propagation.
         while (!traversal_scratch.empty()) {
             const entt::entity current = traversal_scratch.back();
             traversal_scratch.pop_back();
             const math::TRS current_world = registry.get<WorldTransform>(current).trs;
 
-            if (!registry.all_of<HierarchyNode>(current)) {
+            const auto* node = registry.try_get<HierarchyNode>(current);
+            if (node == nullptr) {
                 continue;
             }
-            for (entt::entity c = registry.get<HierarchyNode>(current).first_child;
-                 c != entt::null && registry.valid(c);
-                 c = registry.get<HierarchyNode>(c).next_sibling) {
-                if (!registry.all_of<LocalTransform, WorldTransform>(c)) {
-                    continue;
+            for (entt::entity c = node->first_child; c != entt::null && registry.valid(c);) {
+                const auto* cnode = registry.try_get<HierarchyNode>(c);
+                const entt::entity next = (cnode != nullptr) ? cnode->next_sibling : entt::null;
+                if (registry.all_of<LocalTransform, WorldTransform>(c)) {
+                    registry.get<WorldTransform>(c).trs =
+                        math::compose(current_world, registry.get<LocalTransform>(c).trs);
+                    if (cnode != nullptr && cnode->first_child != entt::null) {
+                        traversal_scratch.push_back(c);
+                    }
                 }
-                registry.get<WorldTransform>(c).trs =
-                    math::compose(current_world, registry.get<LocalTransform>(c).trs);
-                traversal_scratch.push_back(c);
+                c = next;
             }
         }
     }

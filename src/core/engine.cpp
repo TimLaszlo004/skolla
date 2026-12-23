@@ -3,19 +3,32 @@
  * @brief MetaEngine implementation: per-frame simulation pipeline.
  */
 
-#include "engine.h"
+#include "core/engine.h"
 
 #include <algorithm>
-#include <cstring>
+#include <cmath>
+#include <numeric>
 
 #include "core/log.h"
-#include "ecs/hierarchy.h"
 #include "core/scene_loader.h"
+#include "ecs/hierarchy.h"
 
 namespace meta {
 
-MetaEngine::MetaEngine(std::string project_root, bool compiled_mode)
-    : project_root_(std::move(project_root)), compiled_mode_(compiled_mode) {
+namespace {
+// Upper bound on a single step's delta_time (protects against OS sleep or
+// debugger-pause spikes blowing up integration).
+constexpr float kMaxDeltaTimeSeconds = 0.25f;
+} // namespace
+
+MetaEngine::MetaEngine(const MetaEngineConfig& config)
+    : project_root_(config.project_root_path != nullptr ? config.project_root_path : ""),
+      compiled_mode_(config.is_compiled_mode != 0u),
+      log_callback_(config.log_callback),
+      log_user_data_(config.log_user_data) {
+    if (log_callback_ != nullptr) {
+        log::set_sink(log_callback_, log_user_data_);
+    }
     if (project_root_.empty()) {
         META_LOG_WARN("engine created without a project root; "
                       "content-driven features (wasm/hierarchy/UI files) will be unavailable");
@@ -24,185 +37,265 @@ MetaEngine::MetaEngine(std::string project_root, bool compiled_mode)
     }
 }
 
+MetaEngine::~MetaEngine() {
+    log::clear_sink_if_matches(log_callback_, log_user_data_);
+}
+
 void MetaEngine::try_load_project_scene_() {
     const std::string scene_path = project_root_ + "/meta_scene.txt";
     const uint32_t created = scene::load_scene_file(*this, scene_path);
-    if (created > 0) {
-        META_LOG_WARN("interpreted mode: loaded %u entities from %s", created, scene_path.c_str());
+    if (created > 0u) {
+        META_LOG_INFO("interpreted mode: loaded %u entities from %s", created, scene_path.c_str());
     }
 }
 
-void MetaEngine::register_asset(uint32_t asset_id, const std::string& name) {
-    // Command carries a provisional offset of 0; the real byte offset into
-    // the snapshot's string arena is patched at snapshot build time, because
-    // the arena only exists per frame.
+uint32_t MetaEngine::allocate_render_handle_() noexcept {
+    uint32_t handle = next_render_handle_++;
+    if (handle == 0u) {
+        // Reserve 0 across 32-bit wrap-around.
+        handle = next_render_handle_++;
+    }
+    return handle;
+}
+
+void MetaEngine::register_asset(uint32_t asset_id, std::string_view uri) {
+    snapshots_.push_register_asset(asset_id, uri);
+    stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void MetaEngine::unregister_asset(uint32_t asset_id) {
     MetaCommand cmd{};
-    cmd.type = static_cast<uint32_t>(META_CMD_REGISTER_ASSET);
+    cmd.type = static_cast<uint32_t>(META_CMD_UNREGISTER_ASSET);
     cmd.handle_id = asset_id;
-    cmd.secondary_id = 0;
-    cmd.path_offset = 0;
-    pending_asset_strings_.emplace_back(cmd, name);
-    ++stats_.commands_emitted;
+    snapshots_.push_command(cmd);
+    stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void MetaEngine::emit_haptic(uint32_t device_instance_id, MetaHapticSlot slot,
+                             float amplitude, uint32_t duration_ms) {
+    float clamped = (std::isfinite(amplitude) && amplitude > 0.0f) ? amplitude : 0.0f;
+    if (clamped > 1.0f) {
+        clamped = 1.0f;
+    }
+    const uint32_t amp_u16 = static_cast<uint32_t>(std::lround(clamped * 65535.0f));
+    MetaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(META_CMD_HAPTIC);
+    cmd.handle_id = device_instance_id;
+    cmd.secondary_id = (static_cast<uint32_t>(slot) << 16u) | (amp_u16 & 0xFFFFu);
+    cmd.payload = duration_ms;
+    snapshots_.push_command(cmd);
+    stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
 }
 
 entt::entity MetaEngine::create_entity(const math::TRS& local_trs, uint32_t asset_id,
                                        uint32_t flags) {
     const entt::entity entity = registry_.create();
+    registry_.emplace<RootTag>(entity);
     registry_.emplace<LocalTransform>(entity, local_trs);
-    registry_.emplace<WorldTransform>(entity, local_trs); // valid even before first step
+    registry_.emplace<WorldTransform>(entity, local_trs);
     registry_.emplace<Renderable>(entity, asset_id, flags);
-    // No HierarchyNode yet: entity is a root. roots_ is the DFS entry list;
-    // keeping it explicit avoids scanning all entities for parentless nodes.
-    roots_.push_back(entity);
-    ++stats_.entities_created;
+    stats_.entities_created.fetch_add(1u, std::memory_order_relaxed);
     return entity;
 }
 
-void MetaEngine::attach(entt::entity parent, entt::entity child) {
-    hierarchy::attach_child(registry_, roots_, parent, child);
+bool MetaEngine::attach(entt::entity parent, entt::entity child) {
+    return hierarchy::attach_child(registry_, parent, child);
+}
+
+void MetaEngine::detach(entt::entity child) {
+    hierarchy::detach_child(registry_, child);
 }
 
 void MetaEngine::destroy_entity(entt::entity entity) {
     if (!registry_.valid(entity)) {
-        META_LOG_WARN("destroy_entity called on invalid entity %d",
-                      static_cast<int>(entt::to_integral(entity)));
+        META_LOG_WARN("destroy_entity called on invalid entity %u",
+                      static_cast<uint32_t>(entt::to_integral(entity)));
         return;
     }
 
-    // Collect the subtree first: we must emit META_CMD_DESTROY for every
-    // host-instantiated renderable BEFORE components vanish.
+    // 1) Unlink the subtree root from its parent and sibling chain FIRST so
+    //    no surviving parent or sibling retains a dangling entity reference.
+    hierarchy::unlink_from_parent(registry_, entity);
+
+    // 2) Collect the subtree before destroying components so we emit one
+    //    META_CMD_DESTROY per host-instantiated renderable.
     destroy_scratch_.clear();
     hierarchy::collect_subtree(registry_, entity, destroy_scratch_);
 
+    uint32_t destroyed_commands = 0u;
     for (const entt::entity e : destroy_scratch_) {
-        if (registry_.all_of<RenderHandle>(e)) {
-            const uint32_t handle = registry_.get<RenderHandle>(e).value;
-            if (handle != 0) { // 0 = never sent to the host, nothing to destroy.
-                pending_commands_.push_back(MetaCommand{
-                    /*type=*/static_cast<uint32_t>(META_CMD_DESTROY),
-                    /*handle_id=*/handle,
-                    /*secondary_id=*/0,
-                    /*path_offset=*/0,
-                });
-                ++stats_.commands_emitted;
-            }
+        if (const auto* rh = registry_.try_get<RenderHandle>(e); rh != nullptr && rh->value != 0u) {
+            MetaCommand cmd{};
+            cmd.type = static_cast<uint32_t>(META_CMD_DESTROY);
+            cmd.handle_id = rh->value;
+            snapshots_.push_command(cmd);
+            ++destroyed_commands;
         }
     }
+    if (destroyed_commands > 0u) {
+        stats_.commands_emitted.fetch_add(destroyed_commands, std::memory_order_relaxed);
+    }
 
-    // Detach from the topology: remove the subtree root from the roots list
-    // (children die with it, so their roots_ entries - if any - are stale and
-    // pruned below).
-    roots_.erase(std::remove(roots_.begin(), roots_.end(), entity), roots_.end());
-
+    // 3) Destroy all entities in the subtree (EnTT automatically removes
+    //    RootTag and all components in O(1) per entity).
+    uint32_t destroyed = 0u;
     for (const entt::entity e : destroy_scratch_) {
         if (registry_.valid(e)) {
             registry_.destroy(e);
-            ++stats_.entities_destroyed;
+            ++destroyed;
         }
     }
-    // Safety net: drop any root entries whose entities were part of subtrees
-    // destroyed by earlier calls (detach-before-destroy leaves stale roots).
-    roots_.erase(std::remove_if(roots_.begin(), roots_.end(),
-                                [this](entt::entity e) { return !registry_.valid(e); }),
-                 roots_.end());
+    stats_.entities_destroyed.fetch_add(destroyed, std::memory_order_relaxed);
 }
 
 void MetaEngine::set_local_transform(entt::entity entity, const math::TRS& trs) {
     if (!registry_.valid(entity) || !registry_.all_of<LocalTransform>(entity)) {
-        META_LOG_WARN("set_local_transform on invalid/transform-less entity %d",
-                      static_cast<int>(entt::to_integral(entity)));
+        META_LOG_WARN("set_local_transform on invalid/transform-less entity %u",
+                      static_cast<uint32_t>(entt::to_integral(entity)));
         return;
     }
     registry_.get<LocalTransform>(entity).trs = trs;
 }
 
-uint32_t MetaEngine::push_input(const MetaInputEvent* events, uint32_t count) {
-    if (events == nullptr && count != 0) {
+MetaResult MetaEngine::push_input(const MetaInputEvent* events, uint32_t count) noexcept {
+    if (count == 0u) {
+        return META_OK;
+    }
+    if (events == nullptr) {
         META_LOG_WARN("push_input: null event array with count=%u ignored", count);
-        return 0;
+        return META_ERR_INVALID_ARGUMENT;
     }
-    uint32_t staged = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        // Bulk staging, one branch per event, zero processing: the queue is
-        // drained in a single pass inside step() (plan rule 4.4's spirit -
-        // batch, never per-event callbacks across a boundary).
-        staged += input_queue_.try_push(events[i]) ? 1u : 0u;
+    const uint32_t staged = input_queue_.try_push_batch(events, count);
+    stats_.inputs_received.fetch_add(staged, std::memory_order_relaxed);
+    const uint32_t dropped = count - staged;
+    if (dropped > 0u) {
+        stats_.inputs_dropped.fetch_add(dropped, std::memory_order_relaxed);
+        return META_ERR_QUEUE_FULL;
     }
-    stats_.inputs_received += staged;
-    // Drops are counted (never silent, never blocking): the host can poll
-    // stats().inputs_dropped to detect input starvation.
-    stats_.inputs_dropped += (count - staged);
-    return staged;
+    return META_OK;
 }
 
-void MetaEngine::step(float delta_time) {
-    ++stats_.steps;
-    stats_.last_delta_time = delta_time;
+MetaResult MetaEngine::push_poses(const MetaPoseEvent* poses, uint32_t count) noexcept {
+    if (count == 0u) {
+        return META_OK;
+    }
+    if (poses == nullptr) {
+        META_LOG_WARN("push_poses: null pose array with count=%u ignored", count);
+        return META_ERR_INVALID_ARGUMENT;
+    }
+    const uint32_t staged = pose_queue_.try_push_batch(poses, count);
+    stats_.poses_received.fetch_add(staged, std::memory_order_relaxed);
+    const uint32_t dropped = count - staged;
+    if (dropped > 0u) {
+        stats_.poses_dropped.fetch_add(dropped, std::memory_order_relaxed);
+        return META_ERR_QUEUE_FULL;
+    }
+    return META_OK;
+}
 
-    // 1) Drain the staged input in one bulk pass into the reusable buffer;
-    //    gameplay systems (placeholder demo systems now, WASM in Phase 3)
-    //    consume the whole batch, never per-event callbacks.
-    drained_events_.clear();
-    MetaInputEvent event{};
-    while (input_queue_.try_pop(event)) {
-        drained_events_.push_back(event);
-        ++stats_.inputs_processed;
+MetaResult MetaEngine::step(float delta_time) {
+    if (!std::isfinite(delta_time) || delta_time < 0.0f) {
+        META_LOG_WARN("step: rejected invalid delta_time=%f", static_cast<double>(delta_time));
+        return META_ERR_INVALID_ARGUMENT;
+    }
+    if (delta_time > kMaxDeltaTimeSeconds) {
+        delta_time = kMaxDeltaTimeSeconds;
     }
 
-    // 2) Placeholder gameplay systems: mutate LOCAL components in bulk,
-    //    before hierarchy propagation composes them into world space.
+    ++frame_counter_;
+    stats_.steps.fetch_add(1u, std::memory_order_relaxed);
+    stats_.last_delta_time.store(delta_time, std::memory_order_relaxed);
+
+    // 1) Drain staged input and 6DOF pose queues in one bulk pass each.
+    const uint32_t drained_in = input_queue_.drain_batch(drained_events_);
+    if (drained_in > 0u) {
+        stats_.inputs_processed.fetch_add(drained_in, std::memory_order_relaxed);
+    }
+    const uint32_t drained_p = pose_queue_.drain_batch(drained_poses_);
+    if (drained_p > 0u) {
+        stats_.poses_processed.fetch_add(drained_p, std::memory_order_relaxed);
+    }
+
+    // 2) Placeholder gameplay systems (WASM batch runtime in Phase 3).
     demo::update_wave_system(registry_, demo_state_, delta_time, drained_events_);
     demo::update_orbit_system(registry_, delta_time);
 
-    // 3) Hierarchy: local -> world transform propagation for the whole tree.
-    hierarchy::update_world_transforms(registry_, roots_, traversal_scratch_);
+    // 3) Hierarchy propagation: local -> world transforms.
+    hierarchy::update_world_transforms(registry_, traversal_scratch_);
 
-    // 4) Flatten: one contiguous pass over all renderables into the
-    //    write-side buffer (the "single batch" hot-path rule). The buffer
-    //    being written is never the one the host is reading.
+    // 4) Flatten visible renderables into asset-grouped contiguous batches on
+    //    the simulation-owned write buffer (never races with host reads).
     SnapshotManager::FrameBuffer& buffer = snapshots_.begin_write();
-    buffer.clear();
     flatten_renderables_(buffer);
 
-    // 5) Lifecycle command queue (cold path): destroy commands accumulated
-    //    since the last step are appended after the transform batch so the
-    //    host drains one flat array. REGISTER_ASSET strings land in the
-    //    per-frame string arena with their offsets patched into the commands.
-    buffer.commands.insert(buffer.commands.end(), pending_commands_.begin(),
-                           pending_commands_.end());
-    pending_commands_.clear();
-    flush_pending_asset_strings_(buffer);
-
-    // Publishing happens at the frame boundary in swap_and_poll(): the host
-    // decides when it is done rendering the previous frame.
+    // 5) Commit write buffer into the triple-buffer mailbox and publish any
+    //    staged durable lifecycle/asset/haptic commands.
+    snapshots_.commit_write(frame_counter_);
+    return META_OK;
 }
 
 void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
-    auto view = registry_.view<const WorldTransform, const Renderable>();
-    buffer.transforms.reserve(view.size_hint());
-    for (const entt::entity e : view) {
-        const auto& world = view.get<const WorldTransform>(e).trs;
-        const auto& renderable = view.get<const Renderable>(e);
+    // Pass 0 (cold path): assign stable RenderHandles only to newly created
+    // renderables that do not have one yet, avoiding a per-entity branch in
+    // the hot transform flattening loop.
+    uint32_t instantiated = 0u;
+    auto uninitialized = registry_.view<const Renderable>(entt::exclude<RenderHandle>);
+    for (const entt::entity e : uninitialized) {
+        const uint32_t handle = allocate_render_handle_();
+        registry_.emplace<RenderHandle>(e, handle);
+        MetaCommand cmd{};
+        cmd.type = static_cast<uint32_t>(META_CMD_INSTANTIATE);
+        cmd.handle_id = handle;
+        cmd.secondary_id = uninitialized.get<const Renderable>(e).asset_id;
+        snapshots_.push_command(cmd);
+        ++instantiated;
+    }
+    if (instantiated > 0u) {
+        stats_.commands_emitted.fetch_add(instantiated, std::memory_order_relaxed);
+    }
 
-        // First time this renderable is flattened: assign a stable host-side
-        // handle and announce it once via META_CMD_INSTANTIATE. After that,
-        // the host only ever sees the transform stream - no per-entity calls.
-        if (!registry_.all_of<RenderHandle>(e)) {
-            const uint32_t handle = next_render_handle_++;
-            registry_.emplace<RenderHandle>(e, handle);
-            buffer.commands.push_back(MetaCommand{
-                /*type=*/static_cast<uint32_t>(META_CMD_INSTANTIATE),
-                /*handle_id=*/handle,
-                /*secondary_id=*/renderable.asset_id,
-                /*path_offset=*/0,
+    // Pass 1 (hot path): read all visible renderables once, build flattened
+    // 64-byte MetaRenderTransform records, and tally per-(asset_id, shadows)
+    // batch buckets so hosts render with zero per-entity hashing or copies.
+    flatten_scratch_.clear();
+    flatten_bucket_indices_.clear();
+    batch_buckets_.clear();
+    batch_lookup_.clear();
+
+    auto view = registry_.view<const WorldTransform, const Renderable, const RenderHandle>();
+    const size_t hint = view.size_hint();
+    flatten_scratch_.reserve(hint);
+    flatten_bucket_indices_.reserve(hint);
+
+    for (const entt::entity e : view) {
+        const auto& renderable = view.get<const Renderable>(e);
+        if ((renderable.flags & render_flags::kVisible) == 0u) {
+            continue;
+        }
+        const auto& world = view.get<const WorldTransform>(e).trs;
+        const uint32_t handle = view.get<const RenderHandle>(e).value;
+
+        const uint32_t shadow_bit = (renderable.flags & render_flags::kCastShadows) != 0u ? 1u : 0u;
+        const uint64_t batch_key = (static_cast<uint64_t>(renderable.asset_id) << 1u) | shadow_bit;
+
+        uint32_t bucket_idx = 0u;
+        const auto it = batch_lookup_.find(batch_key);
+        if (it == batch_lookup_.end()) {
+            bucket_idx = static_cast<uint32_t>(batch_buckets_.size());
+            batch_lookup_.emplace(batch_key, bucket_idx);
+            batch_buckets_.push_back(BatchBucket{
+                batch_key,
+                renderable.asset_id,
+                renderable.flags & render_flags::kCastShadows,
+                1u,
+                0u,
             });
-            ++stats_.commands_emitted;
+        } else {
+            bucket_idx = it->second;
+            ++batch_buckets_[bucket_idx].count;
         }
 
-        MetaRenderTransform& out = buffer.transforms.emplace_back();
-        // Struct-of-arrays -> array-of-structs flattening: field order in
-        // MetaRenderTransform matches the TRS member order exactly, so this
-        // is straight field copying with no swizzling.
+        MetaRenderTransform& out = flatten_scratch_.emplace_back();
         out.px = world.position.x;
         out.py = world.position.y;
         out.pz = world.position.z;
@@ -215,36 +308,85 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         out.sz = world.scale.z;
         out.asset_id = renderable.asset_id;
         out.flags = renderable.flags;
-    }
-}
+        out.render_handle = handle;
+        out.bone_offset = 0u;
+        out.bone_count = 0u;
+        out.reserved0 = 0u;
 
-void MetaEngine::flush_pending_asset_strings_(SnapshotManager::FrameBuffer& buffer) {
-    if (pending_asset_strings_.empty()) {
+        flatten_bucket_indices_.push_back(bucket_idx);
+    }
+
+    const size_t total = flatten_scratch_.size();
+    if (total == 0u) {
         return;
     }
-    // The string arena is per-frame, so an asset URI's final byte offset can
-    // only be known here. Append each pending string once (NUL-terminated for
-    // cheap host-side reads), patch its offset into the paired command, and
-    // deliver both in the same snapshot: the host is contractually required
-    // to drain the command queue every frame.
-    for (auto& [cmd, name] : pending_asset_strings_) {
-        cmd.path_offset = static_cast<uint32_t>(buffer.string_arena.size());
-        buffer.string_arena.insert(buffer.string_arena.end(), name.begin(), name.end());
-        buffer.string_arena.push_back('\0');
-        buffer.commands.push_back(cmd);
+
+    // Fast path: single batch requires zero scatter copy.
+    if (batch_buckets_.size() == 1u) {
+        buffer.transforms.swap(flatten_scratch_);
+        buffer.batches.push_back(MetaRenderBatch{
+            batch_buckets_[0].asset_id,
+            0u,
+            static_cast<uint32_t>(total),
+            batch_buckets_[0].flags,
+        });
+        return;
     }
-    pending_asset_strings_.clear();
+
+    // Deterministic batch order sorted by (asset_id, shadow_bit).
+    batch_order_.resize(batch_buckets_.size());
+    std::iota(batch_order_.begin(), batch_order_.end(), 0u);
+    std::sort(batch_order_.begin(), batch_order_.end(), [this](uint32_t a, uint32_t b) {
+        return batch_buckets_[a].key < batch_buckets_[b].key;
+    });
+
+    uint32_t offset = 0u;
+    buffer.batches.reserve(batch_order_.size());
+    for (const uint32_t b : batch_order_) {
+        BatchBucket& bucket = batch_buckets_[b];
+        bucket.cursor = offset;
+        buffer.batches.push_back(MetaRenderBatch{
+            bucket.asset_id,
+            offset,
+            bucket.count,
+            bucket.flags,
+        });
+        offset += bucket.count;
+    }
+
+    // Scatter into contiguous batch slices.
+    buffer.transforms.resize(total);
+    for (size_t i = 0; i < total; ++i) {
+        const uint32_t dest = batch_buckets_[flatten_bucket_indices_[i]].cursor++;
+        buffer.transforms[dest] = flatten_scratch_[i];
+    }
 }
 
-void MetaEngine::swap_and_poll(MetaFrameSnapshot* out) {
+MetaResult MetaEngine::swap_and_poll(MetaFrameSnapshot* out) {
     if (out == nullptr) {
-        META_LOG_WARN("swap_and_poll: null out_snapshot pointer; no flip performed");
-        return;
+        META_LOG_WARN("swap_and_poll: null out_snapshot pointer; no poll performed");
+        return META_ERR_INVALID_ARGUMENT;
     }
-    // The one atomic frame-boundary flip; see SnapshotManager::publish().
-    snapshots_.publish();
-    ++stats_.frames_published;
-    *out = snapshots_.published_snapshot();
+    snapshots_.poll(out);
+    stats_.frames_published.fetch_add(1u, std::memory_order_relaxed);
+    return META_OK;
+}
+
+EngineStatsSnapshot MetaEngine::stats() const noexcept {
+    EngineStatsSnapshot s{};
+    s.steps = stats_.steps.load(std::memory_order_relaxed);
+    s.frames_published = stats_.frames_published.load(std::memory_order_relaxed);
+    s.inputs_received = stats_.inputs_received.load(std::memory_order_relaxed);
+    s.inputs_dropped = stats_.inputs_dropped.load(std::memory_order_relaxed);
+    s.inputs_processed = stats_.inputs_processed.load(std::memory_order_relaxed);
+    s.poses_received = stats_.poses_received.load(std::memory_order_relaxed);
+    s.poses_dropped = stats_.poses_dropped.load(std::memory_order_relaxed);
+    s.poses_processed = stats_.poses_processed.load(std::memory_order_relaxed);
+    s.entities_created = stats_.entities_created.load(std::memory_order_relaxed);
+    s.entities_destroyed = stats_.entities_destroyed.load(std::memory_order_relaxed);
+    s.commands_emitted = stats_.commands_emitted.load(std::memory_order_relaxed);
+    s.last_delta_time = stats_.last_delta_time.load(std::memory_order_relaxed);
+    return s;
 }
 
 } // namespace meta

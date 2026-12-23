@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
-project(meta_game_engine VERSION 0.1.0 LANGUAGES C CXX)
+project(meta_game_engine VERSION 0.2.0 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 # Global language / standard settings.
-# C++20 is mandated by the architecture plan; C11 keeps the public C-ABI header
-# compilable by strict C compilers (Unity/Unreal native plugin builds).
+# C++20 is mandated by the architecture plan; C11 keeps the public C-ABI
+# headers compilable by strict ISO C compilers.
 # ---------------------------------------------------------------------------
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
+
+option(META_ENABLE_ASAN "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+option(META_ENABLE_TSAN "Build with ThreadSanitizer" OFF)
 
 # ---------------------------------------------------------------------------
 # Dependencies (declarative FetchContent, no manual Makefile editing).
@@ -26,66 +29,118 @@ FetchContent_Declare(entt
 )
 FetchContent_MakeAvailable(entt)
 
+find_package(Threads REQUIRED)
+
 # ---------------------------------------------------------------------------
-# Core engine shared library (Windows .dll / Linux .so / macOS .dylib).
+# Shared warning and sanitizer helper.
 # ---------------------------------------------------------------------------
-add_library(meta_engine SHARED
-    src/api/meta_engine_c_api.cpp
+function(meta_apply_compile_flags target_name)
+    if(MSVC)
+        target_compile_options(${target_name} PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(${target_name} PRIVATE
+            -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+        if(META_ENABLE_ASAN)
+            target_compile_options(${target_name} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(${target_name} PRIVATE -fsanitize=address,undefined)
+        elseif(META_ENABLE_TSAN)
+            target_compile_options(${target_name} PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+            target_link_options(${target_name} PRIVATE -fsanitize=thread)
+        endif()
+    endif()
+endfunction()
+
+# ---------------------------------------------------------------------------
+# Internal core objects (compiled once with PIC, reused by the shared C-ABI
+# library and by internal white-box test/demo targets).
+# ---------------------------------------------------------------------------
+add_library(meta_engine_core OBJECT
     src/core/demo_systems.cpp
     src/core/engine.cpp
+    src/core/log.cpp
     src/core/scene_loader.cpp
     src/core/snapshot_manager.cpp
     src/ecs/hierarchy.cpp
 )
-
-target_include_directories(meta_engine
-    PUBLIC  include   # public C-ABI boundary
-    PRIVATE src       # internal implementation headers
+set_target_properties(meta_engine_core PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
 )
-
-target_link_libraries(meta_engine
-    PUBLIC EnTT::EnTT
+target_include_directories(meta_engine_core
+    PRIVATE include src
 )
-
-# High warning bar for a foundational, human-reviewed codebase.
-if(MSVC)
-    target_compile_options(meta_engine PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(meta_engine PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
-endif()
+target_link_libraries(meta_engine_core
+    PRIVATE EnTT::EnTT
+)
+meta_apply_compile_flags(meta_engine_core)
 
 # ---------------------------------------------------------------------------
-# Phase 1 console test harness.
-# Links the shared library and reaches into internal headers (src/) to
-# author a scene, then drives the entire flow through the public C-ABI.
+# Public engine shared library (Windows .dll / Linux .so / macOS .dylib).
+# Exports ONLY the 6 C-ABI entry points; EnTT and all C++ internals stay
+# strictly PRIVATE and hidden.
+# ---------------------------------------------------------------------------
+add_library(meta_engine SHARED
+    $<TARGET_OBJECTS:meta_engine_core>
+    src/api/meta_engine_c_api.cpp
+)
+set_target_properties(meta_engine PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    C_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
+target_compile_definitions(meta_engine PRIVATE META_ENGINE_BUILDING)
+target_include_directories(meta_engine
+    PUBLIC  include   # public C-ABI boundary only
+    PRIVATE src
+)
+target_link_libraries(meta_engine PRIVATE EnTT::EnTT)
+meta_apply_compile_flags(meta_engine)
+
+# ---------------------------------------------------------------------------
+# Internal static library for white-box tests and the mock-host demo that
+# author scenes via internal C++ headers while driving the public C-ABI.
+# ---------------------------------------------------------------------------
+add_library(meta_engine_internal STATIC
+    $<TARGET_OBJECTS:meta_engine_core>
+    src/api/meta_engine_c_api.cpp
+)
+target_compile_definitions(meta_engine_internal PUBLIC META_ENGINE_STATIC)
+target_include_directories(meta_engine_internal PUBLIC include src)
+target_link_libraries(meta_engine_internal PUBLIC EnTT::EnTT)
+meta_apply_compile_flags(meta_engine_internal)
+
+# ---------------------------------------------------------------------------
+# Tests (CTest).
 # ---------------------------------------------------------------------------
 enable_testing()
 
-add_executable(meta_phase1_tests tests/test_phase1.cpp)
-target_include_directories(meta_phase1_tests PRIVATE src)
-target_link_libraries(meta_phase1_tests PRIVATE meta_engine)
-if(MSVC)
-    target_compile_options(meta_phase1_tests PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(meta_phase1_tests PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
-endif()
-add_test(NAME phase1 COMMAND meta_phase1_tests)
-
-# Compile-only check proving the C-ABI headers are valid ISO C11.
+# 1. Pure ISO C11 black-box test linking the SHARED library (verifies exports,
+#    hidden C++ internals, zero EnTT leakage, and full C11 compatibility).
 add_executable(meta_c_abi_compile_check tests/c_abi_compile_check.c)
 target_link_libraries(meta_c_abi_compile_check PRIVATE meta_engine)
+if(NOT MSVC)
+    target_compile_options(meta_c_abi_compile_check PRIVATE -Wall -Wextra -Wpedantic)
+    if(META_ENABLE_ASAN)
+        target_compile_options(meta_c_abi_compile_check PRIVATE -fsanitize=address,undefined)
+        target_link_options(meta_c_abi_compile_check PRIVATE -fsanitize=address,undefined)
+    elseif(META_ENABLE_TSAN)
+        target_compile_options(meta_c_abi_compile_check PRIVATE -fsanitize=thread)
+        target_link_options(meta_c_abi_compile_check PRIVATE -fsanitize=thread)
+    endif()
+endif()
+add_test(NAME c_abi_check COMMAND meta_c_abi_compile_check)
+
+# 2. Comprehensive Phase 1 unit, regression, and multithreaded concurrency suite.
+add_executable(meta_phase1_tests tests/test_phase1.cpp)
+target_link_libraries(meta_phase1_tests PRIVATE meta_engine_internal Threads::Threads)
+meta_apply_compile_flags(meta_phase1_tests)
+add_test(NAME phase1 COMMAND meta_phase1_tests)
 
 # ---------------------------------------------------------------------------
-# Interactive terminal demo: a "mock host" driving the engine through the
-# public C-ABI (WASD input, ASCII rasterizer, lifecycle command log).
-# `meta_demo --auto N` runs a deterministic scripted session (CI-safe).
+# Interactive terminal demo: mock host driving the engine through the C-ABI.
 # ---------------------------------------------------------------------------
 add_executable(meta_demo demo/terminal_demo.cpp)
-target_include_directories(meta_demo PRIVATE src)
-target_link_libraries(meta_demo PRIVATE meta_engine)
-if(MSVC)
-    target_compile_options(meta_demo PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(meta_demo PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
-endif()
+target_link_libraries(meta_demo PRIVATE meta_engine_internal)
+meta_apply_compile_flags(meta_demo)
 add_test(NAME demo_auto_scripted COMMAND meta_demo --auto 260)

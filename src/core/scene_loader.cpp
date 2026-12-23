@@ -1,13 +1,18 @@
 /**
  * @file scene_loader.cpp
- * @brief Interpreted-Mode content loader implementation.
+ * @brief Transactional Interpreted-Mode content loader implementation.
  */
 
-#include "scene_loader.h"
+#include "core/scene_loader.h"
 
+#include <cerrno>
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
+#include <vector>
 
 #include "core/engine.h"
 #include "core/log.h"
@@ -17,6 +22,29 @@ namespace meta::scene {
 
 namespace {
 
+constexpr uint64_t kMaxWaveGridEntities = 1'000'000ull;
+
+struct ParsedAsset {
+    uint32_t id = 0;
+    std::string uri;
+};
+
+struct ParsedWaveGrid {
+    uint32_t nx = 0;
+    uint32_t ny = 0;
+    float spacing = 1.0f;
+    uint32_t asset_id = 0;
+};
+
+struct ParsedEntity {
+    std::string name;
+    int32_t parent_index = -1; // index into parsed_entities, or -1 if root
+    math::TRS local{};
+    uint32_t asset_id = 0;
+    bool have_orbit = false;
+    float orbit_speed = 0.0f;
+};
+
 /** @brief Splits a line into whitespace-separated tokens, dropping comments. */
 std::vector<std::string> tokenize(const std::string& line) {
     std::vector<std::string> out;
@@ -24,34 +52,48 @@ std::vector<std::string> tokenize(const std::string& line) {
     std::string tok;
     while (iss >> tok) {
         if (!tok.empty() && tok[0] == '#') {
-            break; // Comment runs to end of line.
+            break;
         }
-        out.push_back(tok);
+        out.push_back(std::move(tok));
     }
     return out;
 }
 
-/** @brief Parses a float, returns false (and logs) on malformed input. */
+/** @brief Strictly parses a finite float (rejects NaN, Inf, overflow, trailing junk). */
 bool parse_float(const std::string& tok, float& out, const std::string& path, size_t line_no) {
-    try {
-        out = std::stof(tok);
-        return true;
-    } catch (const std::exception&) {
-        META_LOG_ERROR("scene %s:%zu: '%s' is not a number", path.c_str(), line_no, tok.c_str());
+    if (tok.empty()) {
+        META_LOG_ERROR("scene %s:%zu: empty float token", path.c_str(), line_no);
         return false;
     }
-}
-
-/** @brief Parses a uint32, returns false (and logs) on malformed input. */
-bool parse_u32(const std::string& tok, uint32_t& out, const std::string& path, size_t line_no) {
-    try {
-        out = static_cast<uint32_t>(std::stoul(tok));
-        return true;
-    } catch (const std::exception&) {
-        META_LOG_ERROR("scene %s:%zu: '%s' is not an unsigned integer", path.c_str(), line_no,
+    errno = 0;
+    char* end = nullptr;
+    const float value = std::strtof(tok.c_str(), &end);
+    if (end != tok.c_str() + tok.size() || errno == ERANGE || !std::isfinite(value)) {
+        META_LOG_ERROR("scene %s:%zu: '%s' is not a valid finite number", path.c_str(), line_no,
                        tok.c_str());
         return false;
     }
+    out = value;
+    return true;
+}
+
+/** @brief Strictly parses a uint32_t via std::from_chars (rejects negatives, overflow, trailing junk). */
+bool parse_u32(const std::string& tok, uint32_t& out, const std::string& path, size_t line_no) {
+    if (tok.empty()) {
+        META_LOG_ERROR("scene %s:%zu: empty integer token", path.c_str(), line_no);
+        return false;
+    }
+    uint32_t value = 0;
+    const char* begin = tok.data();
+    const char* end = tok.data() + tok.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value);
+    if (ec != std::errc{} || ptr != end) {
+        META_LOG_ERROR("scene %s:%zu: '%s' is not a valid unsigned 32-bit integer", path.c_str(),
+                       line_no, tok.c_str());
+        return false;
+    }
+    out = value;
+    return true;
 }
 
 } // namespace
@@ -59,14 +101,17 @@ bool parse_u32(const std::string& tok, uint32_t& out, const std::string& path, s
 uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     std::ifstream file(path);
     if (!file.is_open()) {
-        // Not an error by itself: API-driven projects have no scene file.
         META_LOG_WARN("scene file not found (API-driven mode assumed): %s", path.c_str());
-        return 0;
+        return 0u;
     }
 
-    entt::registry& registry = engine.registry();
-    std::unordered_map<std::string, entt::entity> named;
-    uint32_t created = 0;
+    // Phase 1: Parse and validate the ENTIRE file into staging vectors.
+    // Nothing in `engine` is mutated until the whole file is verified clean.
+    std::vector<ParsedAsset> parsed_assets;
+    std::vector<ParsedWaveGrid> parsed_grids;
+    std::vector<ParsedEntity> parsed_entities;
+    std::unordered_map<std::string, int32_t> name_to_index;
+
     std::string line;
     size_t line_no = 0;
     bool failed = false;
@@ -84,72 +129,58 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 failed = true;
                 break;
             }
-            // Re-join the remainder as the asset name/URI (may contain
-            // spaces); the engine emits it through the string arena.
-            std::string name = t[2];
+            std::string uri = t[2];
             for (size_t i = 3; i < t.size(); ++i) {
-                name += " ";
-                name += t[i];
+                uri += ' ';
+                uri += t[i];
             }
-            engine.register_asset(id, name);
+            parsed_assets.push_back(ParsedAsset{id, std::move(uri)});
             continue;
         }
 
         if (t[0] == "wave_grid" && t.size() == 5) {
-            uint32_t nx = 0, ny = 0, asset_id = 0;
-            float spacing = 1.0f;
-            if (!parse_u32(t[1], nx, path, line_no) || !parse_u32(t[2], ny, path, line_no) ||
-                !parse_float(t[3], spacing, path, line_no) ||
-                !parse_u32(t[4], asset_id, path, line_no)) {
+            ParsedWaveGrid grid{};
+            if (!parse_u32(t[1], grid.nx, path, line_no) ||
+                !parse_u32(t[2], grid.ny, path, line_no) ||
+                !parse_float(t[3], grid.spacing, path, line_no) ||
+                !parse_u32(t[4], grid.asset_id, path, line_no)) {
                 failed = true;
                 break;
             }
-            if (nx == 0 || ny == 0 || spacing <= 0.0f) {
-                META_LOG_ERROR("scene %s:%zu: invalid wave_grid geometry", path.c_str(), line_no);
+            const uint64_t total = static_cast<uint64_t>(grid.nx) * static_cast<uint64_t>(grid.ny);
+            if (grid.nx == 0u || grid.ny == 0u || !(grid.spacing > 0.0f) ||
+                total > kMaxWaveGridEntities) {
+                META_LOG_ERROR("scene %s:%zu: invalid wave_grid geometry (%ux%u, spacing=%f)",
+                               path.c_str(), line_no, grid.nx, grid.ny,
+                               static_cast<double>(grid.spacing));
                 failed = true;
                 break;
             }
-            // Center the sheet at the origin so it reads as one surface.
-            const float ox = -static_cast<float>(nx - 1) * 0.5f * spacing;
-            const float oz = -static_cast<float>(ny - 1) * 0.5f * spacing;
-            for (uint32_t iz = 0; iz < ny; ++iz) {
-                for (uint32_t ix = 0; ix < nx; ++ix) {
-                    const math::Vec3 pos{ox + static_cast<float>(ix) * spacing, 0.0f,
-                                         oz + static_cast<float>(iz) * spacing};
-                    const entt::entity e = engine.create_entity(math::TRS{pos}, asset_id);
-                    registry.emplace<DemoWave>(e, pos);
-                    ++created;
-                }
-            }
+            parsed_grids.push_back(grid);
             continue;
         }
 
         if (t[0] == "entity" && t.size() >= 2) {
-            const std::string& name = t[1];
-            math::TRS local{};
-            uint32_t asset_id = 0;
+            ParsedEntity ent{};
+            ent.name = t[1];
             bool have_asset = false;
-            float orbit_speed = 0.0f;
-            bool have_orbit = false;
-            entt::entity parent = entt::null;
 
-            // Optional keyword/value pairs in any order.
             size_t i = 2;
             while (i < t.size()) {
                 if (t[i] == "parent" && i + 1 < t.size()) {
-                    const auto it = named.find(t[i + 1]);
-                    if (it == named.end()) {
+                    const auto it = name_to_index.find(t[i + 1]);
+                    if (it == name_to_index.end()) {
                         META_LOG_ERROR("scene %s:%zu: entity '%s' references unknown parent '%s'",
-                                       path.c_str(), line_no, name.c_str(), t[i + 1].c_str());
+                                       path.c_str(), line_no, ent.name.c_str(), t[i + 1].c_str());
                         failed = true;
                         break;
                     }
-                    parent = it->second;
+                    ent.parent_index = it->second;
                     i += 2;
                 } else if (t[i] == "pos" && i + 3 < t.size()) {
-                    if (!parse_float(t[i + 1], local.position.x, path, line_no) ||
-                        !parse_float(t[i + 2], local.position.y, path, line_no) ||
-                        !parse_float(t[i + 3], local.position.z, path, line_no)) {
+                    if (!parse_float(t[i + 1], ent.local.position.x, path, line_no) ||
+                        !parse_float(t[i + 2], ent.local.position.y, path, line_no) ||
+                        !parse_float(t[i + 3], ent.local.position.z, path, line_no)) {
                         failed = true;
                         break;
                     }
@@ -160,25 +191,25 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                         failed = true;
                         break;
                     }
-                    local.scale = {s, s, s};
+                    ent.local.scale = {s, s, s};
                     i += 2;
                 } else if (t[i] == "asset" && i + 1 < t.size()) {
-                    if (!parse_u32(t[i + 1], asset_id, path, line_no)) {
+                    if (!parse_u32(t[i + 1], ent.asset_id, path, line_no)) {
                         failed = true;
                         break;
                     }
                     have_asset = true;
                     i += 2;
                 } else if (t[i] == "orbit" && i + 1 < t.size()) {
-                    if (!parse_float(t[i + 1], orbit_speed, path, line_no)) {
+                    if (!parse_float(t[i + 1], ent.orbit_speed, path, line_no)) {
                         failed = true;
                         break;
                     }
-                    have_orbit = true;
+                    ent.have_orbit = true;
                     i += 2;
                 } else {
-                    META_LOG_ERROR("scene %s:%zu: unknown token '%s' in entity '%s'",
-                                   path.c_str(), line_no, t[i].c_str(), name.c_str());
+                    META_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in entity '%s'",
+                                   path.c_str(), line_no, t[i].c_str(), ent.name.c_str());
                     failed = true;
                     break;
                 }
@@ -188,41 +219,73 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             }
             if (!have_asset) {
                 META_LOG_ERROR("scene %s:%zu: entity '%s' has no asset id", path.c_str(), line_no,
-                               name.c_str());
+                               ent.name.c_str());
                 failed = true;
                 break;
             }
-            if (named.count(name) != 0) {
+            if (name_to_index.count(ent.name) != 0u) {
                 META_LOG_ERROR("scene %s:%zu: duplicate entity name '%s'", path.c_str(), line_no,
-                               name.c_str());
+                               ent.name.c_str());
                 failed = true;
                 break;
             }
 
-            const entt::entity e = engine.create_entity(local, asset_id);
-            if (parent != entt::null) {
-                engine.attach(parent, e);
-            }
-            if (have_orbit) {
-                const math::Vec3& p = local.position;
-                registry.emplace<DemoOrbit>(e, std::sqrt(p.x * p.x + p.z * p.z), orbit_speed,
-                                            0.0f);
-            }
-            named[name] = e;
-            ++created;
+            const int32_t idx = static_cast<int32_t>(parsed_entities.size());
+            name_to_index.emplace(ent.name, idx);
+            parsed_entities.push_back(std::move(ent));
             continue;
         }
 
-        META_LOG_ERROR("scene %s:%zu: unrecognized directive '%s' - aborting load", path.c_str(),
-                       line_no, t[0].c_str());
+        META_LOG_ERROR("scene %s:%zu: unrecognized or malformed directive '%s' - aborting load",
+                       path.c_str(), line_no, t[0].c_str());
         failed = true;
         break;
     }
 
     if (failed) {
-        META_LOG_ERROR("scene load aborted: %s is malformed (see errors above)", path.c_str());
-        return created;
+        META_LOG_ERROR("scene load aborted (rolled back): %s is malformed", path.c_str());
+        return 0u;
     }
+
+    // Phase 2: Commit validated scene atomically into the engine.
+    entt::registry& registry = engine.registry();
+    uint32_t created = 0u;
+
+    for (const ParsedAsset& a : parsed_assets) {
+        engine.register_asset(a.id, a.uri);
+    }
+
+    for (const ParsedWaveGrid& g : parsed_grids) {
+        const float ox = -static_cast<float>(g.nx - 1u) * 0.5f * g.spacing;
+        const float oz = -static_cast<float>(g.ny - 1u) * 0.5f * g.spacing;
+        for (uint32_t iz = 0u; iz < g.ny; ++iz) {
+            for (uint32_t ix = 0u; ix < g.nx; ++ix) {
+                const math::Vec3 pos{ox + static_cast<float>(ix) * g.spacing, 0.0f,
+                                     oz + static_cast<float>(iz) * g.spacing};
+                const entt::entity e = engine.create_entity(math::TRS{pos}, g.asset_id);
+                registry.emplace<DemoWave>(e, pos);
+                ++created;
+            }
+        }
+    }
+
+    std::vector<entt::entity> created_entities;
+    created_entities.reserve(parsed_entities.size());
+    for (const ParsedEntity& ent : parsed_entities) {
+        const entt::entity e = engine.create_entity(ent.local, ent.asset_id);
+        if (ent.parent_index >= 0) {
+            engine.attach(created_entities[static_cast<size_t>(ent.parent_index)], e);
+        }
+        if (ent.have_orbit) {
+            const math::Vec3& p = ent.local.position;
+            const float radius = std::sqrt(p.x * p.x + p.z * p.z);
+            const float init_angle = (radius > 1e-6f) ? std::atan2(p.z, p.x) : 0.0f;
+            registry.emplace<DemoOrbit>(e, radius, ent.orbit_speed, init_angle);
+        }
+        created_entities.push_back(e);
+        ++created;
+    }
+
     return created;
 }
 

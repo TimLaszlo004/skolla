@@ -1,61 +1,168 @@
 /**
  * @file snapshot_manager.cpp
- * @brief Implementation of the double-buffered snapshot storage.
+ * @brief Triple-buffered wait-free snapshot & durable command channel.
  */
 
-#include "snapshot_manager.h"
-
-#include <cstring>
+#include "core/snapshot_manager.h"
 
 namespace meta {
 
-void SnapshotManager::FrameBuffer::clear() {
-    // clear() (not shrink/free) keeps the warmed capacity: after the first
-    // frames the hot path performs zero heap allocations.
+void SnapshotManager::FrameBuffer::clear() noexcept {
     transforms.clear();
+    batches.clear();
     bone_matrices.clear();
     ui_vertices.clear();
     ui_indices.clear();
     ui_commands.clear();
-    commands.clear();
-    string_arena.clear();
 }
 
-SnapshotManager::FrameBuffer& SnapshotManager::begin_write() {
-    // Write side = the buffer the host is NOT reading. published_ only ever
-    // holds 0 or 1, so this is always the other one.
-    return buffers_[1 - published_.load(std::memory_order_relaxed)];
+SnapshotManager::~SnapshotManager() {
+    delete staging_chunk_;
+    staging_chunk_ = nullptr;
+
+    CommandChunk* head = pending_cmd_head_.exchange(nullptr, std::memory_order_acquire);
+    while (head != nullptr) {
+        CommandChunk* next = head->next;
+        delete head;
+        head = next;
+    }
+
+    CommandChunk* recycled = nullptr;
+    while (recycle_chunks_.try_pop(recycled)) {
+        delete recycled;
+    }
 }
 
-void SnapshotManager::publish() {
-    FrameBuffer& fb = buffers_[1 - published_.load(std::memory_order_relaxed)];
+SnapshotManager::FrameBuffer& SnapshotManager::begin_write() noexcept {
+    FrameBuffer& fb = buffers_[write_idx_];
+    fb.clear();
+    return fb;
+}
 
-    // Assemble the C-ABI view: POD struct of raw pointers into our own
-    // storage. data() on an empty vector may return nullptr - that is a
-    // legal snapshot value; hosts must honor the count fields.
+SnapshotManager::CommandChunk& SnapshotManager::ensure_staging_chunk_() {
+    if (staging_chunk_ == nullptr) {
+        CommandChunk* recycled = nullptr;
+        if (recycle_chunks_.try_pop(recycled) && recycled != nullptr) {
+            staging_chunk_ = recycled;
+        } else {
+            staging_chunk_ = new CommandChunk();
+        }
+    }
+    return *staging_chunk_;
+}
+
+void SnapshotManager::push_command(const MetaCommand& cmd) {
+    ensure_staging_chunk_().commands.push_back(cmd);
+}
+
+void SnapshotManager::push_register_asset(uint32_t asset_id, std::string_view uri) {
+    CommandChunk& chunk = ensure_staging_chunk_();
+    const uint32_t offset = static_cast<uint32_t>(chunk.string_arena.size());
+    chunk.string_arena.insert(chunk.string_arena.end(), uri.begin(), uri.end());
+    chunk.string_arena.push_back('\0');
+
+    MetaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(META_CMD_REGISTER_ASSET);
+    cmd.handle_id = asset_id;
+    cmd.secondary_id = 0u;
+    cmd.payload = offset;
+    chunk.commands.push_back(cmd);
+}
+
+void SnapshotManager::commit_write(uint64_t frame_index) noexcept {
+    FrameBuffer& fb = buffers_[write_idx_];
+
     fb.snapshot.transforms = fb.transforms.empty() ? nullptr : fb.transforms.data();
-    fb.snapshot.transform_count = static_cast<uint32_t>(fb.transforms.size());
+    fb.snapshot.batches = fb.batches.empty() ? nullptr : fb.batches.data();
     fb.snapshot.bone_matrices = fb.bone_matrices.empty() ? nullptr : fb.bone_matrices.data();
-    fb.snapshot.bone_matrix_count = static_cast<uint32_t>(fb.bone_matrices.size());
     fb.snapshot.ui_vertices = fb.ui_vertices.empty() ? nullptr : fb.ui_vertices.data();
-    fb.snapshot.ui_vertex_count = static_cast<uint32_t>(fb.ui_vertices.size());
     fb.snapshot.ui_indices = fb.ui_indices.empty() ? nullptr : fb.ui_indices.data();
-    fb.snapshot.ui_index_count = static_cast<uint32_t>(fb.ui_indices.size());
     fb.snapshot.ui_commands = fb.ui_commands.empty() ? nullptr : fb.ui_commands.data();
-    fb.snapshot.ui_command_count = static_cast<uint32_t>(fb.ui_commands.size());
-    fb.snapshot.commands = fb.commands.empty() ? nullptr : fb.commands.data();
-    fb.snapshot.command_count = static_cast<uint32_t>(fb.commands.size());
-    fb.snapshot.string_arena = fb.string_arena.empty() ? nullptr : fb.string_arena.data();
-    fb.snapshot.string_arena_size = static_cast<uint32_t>(fb.string_arena.size());
+    fb.snapshot.commands = nullptr;
+    fb.snapshot.string_arena = nullptr;
 
-    // The single atomic frame-boundary flip. Release ordering pairs with the
-    // acquire load in published_snapshot(): the assembled POD (and every
-    // payload write before it) is visible to the host before the flip is.
-    published_.store(1 - published_.load(std::memory_order_relaxed), std::memory_order_release);
+    fb.snapshot.frame_index = frame_index;
+    fb.snapshot.transform_count = static_cast<uint32_t>(fb.transforms.size());
+    fb.snapshot.batch_count = static_cast<uint32_t>(fb.batches.size());
+    fb.snapshot.bone_matrix_count = static_cast<uint32_t>(fb.bone_matrices.size());
+    fb.snapshot.ui_vertex_count = static_cast<uint32_t>(fb.ui_vertices.size());
+    fb.snapshot.ui_index_count = static_cast<uint32_t>(fb.ui_indices.size());
+    fb.snapshot.ui_command_count = static_cast<uint32_t>(fb.ui_commands.size());
+    fb.snapshot.command_count = 0u;
+    fb.snapshot.string_arena_size = 0u;
+
+    // Publish durable commands BEFORE flipping the state mailbox so any
+    // REGISTER_ASSET or INSTANTIATE command is visible no later than the
+    // frame that references it. Single producer pushes onto atomic stack;
+    // host only exchanges to nullptr, so ABA is impossible.
+    if (staging_chunk_ != nullptr && !staging_chunk_->commands.empty()) {
+        CommandChunk* chunk = staging_chunk_;
+        staging_chunk_ = nullptr;
+        CommandChunk* old_head = pending_cmd_head_.load(std::memory_order_relaxed);
+        do {
+            chunk->next = old_head;
+        } while (!pending_cmd_head_.compare_exchange_weak(
+            old_head, chunk, std::memory_order_release, std::memory_order_relaxed));
+    }
+
+    // Wait-free triple-buffer handoff: simulation receives the old mailbox
+    // slot for its next write; host will acquire this slot on its next poll.
+    const uint32_t prev = mailbox_.exchange(write_idx_ | kDirtyBit, std::memory_order_acq_rel);
+    write_idx_ = prev & kSlotMask;
 }
 
-const MetaFrameSnapshot& SnapshotManager::published_snapshot() const {
-    return buffers_[published_.load(std::memory_order_acquire)].snapshot;
+void SnapshotManager::poll(MetaFrameSnapshot* out) {
+    // 1) Acquire the newest state slot if one was committed since last poll.
+    //    If not, stay on `read_idx_` (never flip backward to an older frame).
+    const uint32_t m = mailbox_.load(std::memory_order_relaxed);
+    if ((m & kDirtyBit) != 0u) {
+        const uint32_t prev = mailbox_.exchange(read_idx_, std::memory_order_acq_rel);
+        read_idx_ = prev & kSlotMask;
+    }
+
+    // 2) Drain durable commands in exact chronological (FIFO) order.
+    host_commands_.clear();
+    host_string_arena_.clear();
+
+    CommandChunk* head = pending_cmd_head_.exchange(nullptr, std::memory_order_acq_rel);
+    if (head != nullptr) {
+        // Reverse LIFO chain into chronological FIFO order.
+        CommandChunk* ordered = nullptr;
+        while (head != nullptr) {
+            CommandChunk* next = head->next;
+            head->next = ordered;
+            ordered = head;
+            head = next;
+        }
+
+        while (ordered != nullptr) {
+            CommandChunk* next = ordered->next;
+            const uint32_t arena_base = static_cast<uint32_t>(host_string_arena_.size());
+            if (!ordered->string_arena.empty()) {
+                host_string_arena_.insert(host_string_arena_.end(),
+                                          ordered->string_arena.begin(),
+                                          ordered->string_arena.end());
+            }
+            for (MetaCommand cmd : ordered->commands) {
+                if (cmd.type == static_cast<uint32_t>(META_CMD_REGISTER_ASSET)) {
+                    cmd.payload += arena_base;
+                }
+                host_commands_.push_back(cmd);
+            }
+            ordered->clear();
+            if (!recycle_chunks_.try_push(ordered)) {
+                delete ordered;
+            }
+            ordered = next;
+        }
+    }
+
+    // 3) Assemble host snapshot view (all pointers valid until next poll).
+    *out = buffers_[read_idx_].snapshot;
+    out->commands = host_commands_.empty() ? nullptr : host_commands_.data();
+    out->command_count = static_cast<uint32_t>(host_commands_.size());
+    out->string_arena = host_string_arena_.empty() ? nullptr : host_string_arena_.data();
+    out->string_arena_size = static_cast<uint32_t>(host_string_arena_.size());
 }
 
 } // namespace meta

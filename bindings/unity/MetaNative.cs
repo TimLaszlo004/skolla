@@ -1,32 +1,87 @@
 // MetaNative.cs
 //
-// C# mirror of the public C-ABI (meta_engine/meta_engine_c_api.h +
-// meta_engine/meta_input_event.h) and the five P/Invoke entry points.
+// C# mirror of the public C-ABI v2 (meta_engine_c_api.h, meta_input_event.h,
+// meta_pose_event.h) and the six P/Invoke entry points.
 //
-// ABI discipline mirrored here:
-//  - Struct layouts are Sequential and byte-identical to the C header (the
-//    engine pins them with static_asserts; sizes are checked in MetaHost).
-//  - No per-entity calls exist: the host exchanges ONE snapshot per frame
-//    through meta_engine_swap_and_poll.
-//
-// Thread-safety: all calls are issued from the main thread by MetaHost.
-// Memory ownership: every pointer inside MetaFrameSnapshot is owned by the
-// engine and only valid until the next meta_engine_swap_and_poll call.
+// Canonical coordinate system of the native library:
+//   Right-handed, Y-up, meters, forward -Z.
+//   Unity bindings convert RH <-> LH at the render / pose boundary.
 
 using System;
 using System.Runtime.InteropServices;
 
 namespace MetaEngine
 {
-    /// <summary>Hot path: world-space transform, 48 bytes, engine-owned.</summary>
+    public static class MetaAbi
+    {
+        public const uint Version = 2u;
+    }
+
+    public enum MetaResult : int
+    {
+        Ok = 0,
+        ErrInvalidArgument = -1,
+        ErrAbiMismatch = -2,
+        ErrOutOfMemory = -3,
+        ErrQueueFull = -4,
+        ErrInternal = -5,
+    }
+
+    public enum MetaLogLevel : uint
+    {
+        Info = 0,
+        Warn = 1,
+        Error = 2,
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate void MetaLogCallback(uint level, IntPtr messageUtf8, IntPtr userData);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MetaEngineConfig
+    {
+        public uint abi_version;
+        public uint struct_size;
+        public IntPtr project_root_path; // UTF-8 NUL-terminated
+        public uint is_compiled_mode;
+        public uint reserved0;
+        public IntPtr log_callback;
+        public IntPtr log_user_data;
+    }
+
+    [Flags]
+    public enum MetaRenderFlags : uint
+    {
+        None = 0,
+        Visible = 1u << 0,
+        Dirty = 1u << 1,
+        CastShadows = 1u << 2,
+        Skinned = 1u << 3,
+    }
+
+    /// <summary>Hot path: world-space transform, 64 bytes (1 cache line), engine-owned.</summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct MetaRenderTransform
     {
-        public float px, py, pz;       // world position
-        public float qx, qy, qz, qw;   // world rotation (unit quaternion)
+        public float px, py, pz;       // RH Y-up world position
+        public float qx, qy, qz, qw;   // RH unit quaternion
         public float sx, sy, sz;       // world scale
-        public uint asset_id;          // index into the host asset cache
-        public uint flags;             // bitmask: visible / dirty / shadows
+        public uint asset_id;          // host asset cache key
+        public uint flags;             // MetaRenderFlags bitmask
+        public uint render_handle;     // stable handle announced by INSTANTIATE
+        public uint bone_offset;       // start index in bone_matrices
+        public uint bone_count;        // bone count in bone_matrices
+        public uint reserved0;
+    }
+
+    /// <summary>Hot path: contiguous instancing slice descriptor, 16 bytes.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MetaRenderBatch
+    {
+        public uint asset_id;
+        public uint transform_offset;
+        public uint transform_count;
+        public uint flags;             // batch-level MetaRenderFlags (e.g. CastShadows)
     }
 
     /// <summary>Animation path: column-major mat4, 64 bytes.</summary>
@@ -55,37 +110,58 @@ namespace MetaEngine
         public int scissor_x, scissor_y, scissor_w, scissor_h;
     }
 
-    /// <summary>Lifecycle command types (cold path).</summary>
+    /// <summary>Durable lifecycle, asset, and haptic command types.</summary>
     public static class MetaCommandType
     {
         public const uint RegisterAsset = 1;
         public const uint UnregisterAsset = 2;
         public const uint Instantiate = 3;
         public const uint Destroy = 4;
+        public const uint Haptic = 5;
     }
 
-    /// <summary>Lifecycle command, 16 bytes.</summary>
+    public static class MetaHapticSlot
+    {
+        public const uint LowFreq = 0;
+        public const uint HighFreq = 1;
+        public const uint Both = 2;
+    }
+
+    /// <summary>Durable command record, 16 bytes.</summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct MetaCommand
     {
-        public uint type;          // MetaCommandType
-        public uint handle_id;    // render handle or asset id
-        public uint secondary_id; // asset id for INSTANTIATE
-        public uint path_offset;  // byte offset into the string arena
+        public uint type;
+        public uint handle_id;
+        public uint secondary_id;
+        public uint payload;
     }
 
     /// <summary>Raw input event, 32 bytes (meta_input_event.h).</summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct MetaInputEvent
     {
-        public uint device_type;   // 1 keyboard, 2 mouse, 3 gamepad
-        public uint code;          // host-defined key/button/axis code
+        public uint device_type;
+        public uint code;
         public float analog_x;
         public float analog_y;
-        public uint action;       // 0 release, 1 press, 2 repeat, 3 move
+        public uint action;
         public uint modifiers;
-        public uint padding0;
-        public uint padding1;
+        public uint device_instance_id;
+        public uint reserved0;
+    }
+
+    /// <summary>6DOF spatial pose sample, 48 bytes (meta_pose_event.h).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MetaPoseEvent
+    {
+        public uint device_instance_id;
+        public uint pose_slot;
+        public float px, py, pz;
+        public float qx, qy, qz, qw;
+        public uint flags;
+        public uint reserved0;
+        public uint reserved1;
     }
 
     public static class MetaInputDevice
@@ -93,6 +169,9 @@ namespace MetaEngine
         public const uint Keyboard = 1;
         public const uint Mouse = 2;
         public const uint Gamepad = 3;
+        public const uint Touch = 4;
+        public const uint VR = 5;
+        public const uint Text = 6;
     }
 
     public static class MetaInputAction
@@ -101,66 +180,86 @@ namespace MetaEngine
         public const uint Press = 1;
         public const uint Repeat = 2;
         public const uint Move = 3;
+        public const uint Scroll = 4;
     }
 
-    /// <summary>
-    /// Host-defined key code namespace shared with the engine's placeholder
-    /// demo systems (see src/core/demo_systems.h). Unity maps
-    /// Keyboard.current keys onto these before pushing.
-    /// </summary>
+    public static class MetaPoseSlot
+    {
+        public const uint Head = 0;
+        public const uint LeftHand = 1;
+        public const uint RightHand = 2;
+        public const uint Tracker = 3;
+    }
+
+    public static class MetaPoseFlags
+    {
+        public const uint Tracked = 1u << 0;
+        public const uint Estimated = 1u << 1;
+        public const uint Lost = 1u << 2;
+    }
+
+    /// <summary>Demo key codes shared with src/core/demo_systems.h.</summary>
     public static class MetaKey
     {
-        public const uint W = 1;      // raise wave amplitude
-        public const uint S = 2;      // lower wave amplitude
-        public const uint A = 3;      // slow wave travel
-        public const uint D = 4;      // speed up wave travel
-        public const uint Up = 5;     // alias of W
-        public const uint Down = 6;   // alias of S
-        public const uint Left = 7;   // alias of A
-        public const uint Right = 8;  // alias of D
+        public const uint W = 1;
+        public const uint S = 2;
+        public const uint A = 3;
+        public const uint D = 4;
+        public const uint Up = 5;
+        public const uint Down = 6;
+        public const uint Left = 7;
+        public const uint Right = 8;
     }
 
-    /// <summary>Per-frame snapshot, 112 bytes; all pointers engine-owned.</summary>
+    /// <summary>Per-frame snapshot (pointer-grouped, zero implicit padding).</summary>
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct MetaFrameSnapshot
     {
         public MetaRenderTransform* transforms;
-        public uint transform_count;
-
+        public MetaRenderBatch* batches;
         public MetaBoneMatrix* bone_matrices;
-        public uint bone_matrix_count;
-
         public MetaUIVertex* ui_vertices;
-        public uint ui_vertex_count;
         public uint* ui_indices;
-        public uint ui_index_count;
         public MetaUIDrawCommand* ui_commands;
-        public uint ui_command_count;
-
         public MetaCommand* commands;
-        public uint command_count;
         public byte* string_arena;
+
+        public ulong frame_index;
+
+        public uint transform_count;
+        public uint batch_count;
+        public uint bone_matrix_count;
+        public uint ui_vertex_count;
+        public uint ui_index_count;
+        public uint ui_command_count;
+        public uint command_count;
         public uint string_arena_size;
     }
 
-    /// <summary>The five C-ABI entry points (cdecl, never throwing).</summary>
-    internal static class MetaNative
+    /// <summary>The six exported C-ABI entry points (cdecl, noexcept).</summary>
+    internal static unsafe class MetaNative
     {
         private const string Lib = "meta_engine";
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern IntPtr meta_engine_create(string project_root_path, uint is_compiled_mode);
+        internal static extern IntPtr meta_engine_create(ref MetaEngineConfig config);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void meta_engine_destroy(IntPtr engine);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern void meta_engine_push_input(IntPtr engine, MetaInputEvent[] input_events, uint count);
+        internal static extern MetaResult meta_engine_push_input(
+            IntPtr engine, MetaInputEvent* input_events, uint count, uint event_stride);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern void meta_engine_step(IntPtr engine, float delta_time);
+        internal static extern MetaResult meta_engine_push_poses(
+            IntPtr engine, MetaPoseEvent* pose_events, uint count, uint event_stride);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern void meta_engine_swap_and_poll(IntPtr engine, ref MetaFrameSnapshot out_snapshot);
+        internal static extern MetaResult meta_engine_step(IntPtr engine, float delta_time);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern MetaResult meta_engine_swap_and_poll(
+            IntPtr engine, ref MetaFrameSnapshot out_snapshot);
     }
 }

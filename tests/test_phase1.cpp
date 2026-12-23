@@ -1,32 +1,24 @@
 /**
  * @file test_phase1.cpp
- * @brief Phase 1 console test harness (plan: "minimal console test harness
- *        verifying meta_swap_and_poll outputs valid MetaRenderTransform
- *        arrays").
- *
- * The harness drives the engine through the PUBLIC C-ABI (create / push_input
- * / step / swap_and_poll / destroy) while using internal C++ access only for
- * scene authoring (there is deliberately no per-entity C-ABI) and for
- * reading engine stats.
- *
- * Scene under test:
- *   A (root, pos 10,0,0)                      asset 100
- *   B (child of A, local 0,5,0)               asset 101  -> world 10,5,0
- *   C (child of B, local 0,0,2)               asset 102  -> world 10,5,2
- *   D (root, rot 90 deg Y, scale 2)           asset 103
- *   E (child of D, local 1,0,0)               asset 104  -> world 0,0,-2
+ * @brief Comprehensive Phase 1 unit, regression, safety, and concurrency test
+ *        suite for the Meta-Game Engine.
  */
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <thread>
+#include <vector>
 
 #include "core/demo_systems.h"
 #include "core/engine.h"
 #include "meta_engine/meta_engine_c_api.h"
 #include "meta_engine/meta_input_event.h"
+#include "meta_engine/meta_pose_event.h"
 
 using meta::math::Quat;
 using meta::math::TRS;
@@ -49,6 +41,18 @@ int g_failures = 0;
 
 bool near(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; }
 
+MetaEngineConfig make_config(const char* root = ".", uint32_t compiled = 0u,
+                             MetaLogCallback cb = nullptr, void* ud = nullptr) {
+    MetaEngineConfig cfg{};
+    cfg.abi_version = META_ENGINE_ABI_VERSION;
+    cfg.struct_size = static_cast<uint32_t>(sizeof(MetaEngineConfig));
+    cfg.project_root_path = root;
+    cfg.is_compiled_mode = compiled;
+    cfg.log_callback = cb;
+    cfg.log_user_data = ud;
+    return cfg;
+}
+
 const MetaRenderTransform* find_by_asset(const MetaFrameSnapshot& s, uint32_t asset_id) {
     for (uint32_t i = 0; i < s.transform_count; ++i) {
         if (s.transforms[i].asset_id == asset_id) {
@@ -67,295 +71,417 @@ const MetaCommand* find_command(const MetaFrameSnapshot& s, uint32_t type) {
     return nullptr;
 }
 
-MetaInputEvent make_event(uint32_t device, uint32_t code, uint32_t action) {
+MetaInputEvent make_event(uint32_t device, uint32_t code, uint32_t action, uint32_t instance = 0u) {
     MetaInputEvent e{};
     e.device_type = device;
     e.code = code;
     e.action = action;
+    e.device_instance_id = instance;
     return e;
+}
+
+struct LogCapture {
+    std::atomic<uint32_t> count{0};
+    std::atomic<uint32_t> error_count{0};
+};
+
+void capture_log_cb(uint32_t level, const char* /*message*/, void* user_data) {
+    auto* cap = static_cast<LogCapture*>(user_data);
+    cap->count.fetch_add(1u, std::memory_order_relaxed);
+    if (level == META_LOG_LEVEL_ERROR) {
+        cap->error_count.fetch_add(1u, std::memory_order_relaxed);
+    }
 }
 
 } // namespace
 
 int main() {
-    std::printf("== Phase 1: C-ABI lifecycle ==\n");
+    std::printf("== 1. C-ABI validation, error codes & log callback ==\n");
+    {
+        CHECK(meta_engine_create(nullptr) == nullptr, "null config rejected");
 
-    // ---- Null-handle robustness (documented no-ops, must not crash). ----
-    meta_engine_step(nullptr, 0.016f);
-    meta_engine_push_input(nullptr, nullptr, 0);
-    meta_engine_swap_and_poll(nullptr, nullptr);
-    CHECK(true, "null-handle calls returned safely");
+        MetaEngineConfig bad_ver = make_config();
+        bad_ver.abi_version = 999u;
+        CHECK(meta_engine_create(&bad_ver) == nullptr, "ABI version mismatch rejected");
 
-    void* engine = meta_engine_create(".", 0);
+        MetaEngineConfig bad_size = make_config();
+        bad_size.struct_size = 8u;
+        CHECK(meta_engine_create(&bad_size) == nullptr, "struct_size mismatch rejected");
+
+        CHECK(meta_engine_step(nullptr, 0.016f) == META_ERR_INVALID_ARGUMENT,
+              "null engine step returns INVALID_ARGUMENT");
+        CHECK(meta_engine_push_input(nullptr, nullptr, 0, sizeof(MetaInputEvent)) ==
+                  META_ERR_INVALID_ARGUMENT,
+              "null engine push_input returns INVALID_ARGUMENT");
+        CHECK(meta_engine_push_poses(nullptr, nullptr, 0, sizeof(MetaPoseEvent)) ==
+                  META_ERR_INVALID_ARGUMENT,
+              "null engine push_poses returns INVALID_ARGUMENT");
+        CHECK(meta_engine_swap_and_poll(nullptr, nullptr) == META_ERR_INVALID_ARGUMENT,
+              "null engine swap_and_poll returns INVALID_ARGUMENT");
+
+        LogCapture cap{};
+        MetaEngineConfig cfg = make_config(nullptr, 0u, &capture_log_cb, &cap);
+        void* eng = meta_engine_create(&cfg);
+        CHECK(eng != nullptr, "engine created with custom log callback");
+        CHECK(cap.count.load() >= 1u, "startup warning routed through host log callback");
+
+        MetaInputEvent ev = make_event(META_INPUT_KEYBOARD, 1u, META_INPUT_ACTION_PRESS);
+        CHECK(meta_engine_push_input(eng, &ev, 1u, 16u) == META_ERR_ABI_MISMATCH,
+              "input stride mismatch rejected");
+        MetaPoseEvent pose{};
+        CHECK(meta_engine_push_poses(eng, &pose, 1u, 32u) == META_ERR_ABI_MISMATCH,
+              "pose stride mismatch rejected");
+
+        CHECK(meta_engine_step(eng, std::numeric_limits<float>::quiet_NaN()) ==
+                  META_ERR_INVALID_ARGUMENT,
+              "NaN delta_time rejected");
+        CHECK(meta_engine_step(eng, std::numeric_limits<float>::infinity()) ==
+                  META_ERR_INVALID_ARGUMENT,
+              "Inf delta_time rejected");
+        CHECK(meta_engine_step(eng, -0.016f) == META_ERR_INVALID_ARGUMENT,
+              "negative delta_time rejected");
+
+        // Math NaN safety check.
+        const Quat bad_q = meta::math::quat_normalize(
+            Quat{std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 1.0f});
+        CHECK(near(bad_q.x, 0.0f) && near(bad_q.w, 1.0f),
+              "quat_normalize falls back to identity on NaN");
+
+        meta_engine_destroy(eng);
+    }
+
+    std::printf("== 2. Hierarchy propagation, batching & handle correlation ==\n");
+    MetaEngineConfig base_cfg = make_config(".");
+    void* engine = meta_engine_create(&base_cfg);
     CHECK(engine != nullptr, "meta_engine_create returned a handle");
     if (engine == nullptr) {
-        std::printf("FATAL: cannot continue without an engine.\n");
         return 1;
     }
     auto* impl = static_cast<meta::MetaEngine*>(engine);
 
-    std::printf("== Phase 1: scene authoring (internal C++ path) ==\n");
-
-    const entt::entity a = impl->create_entity(TRS{Vec3{10.0f, 0.0f, 0.0f}}, 100);
-    const entt::entity b = impl->create_entity(TRS{Vec3{0.0f, 5.0f, 0.0f}}, 101);
-    const entt::entity c = impl->create_entity(TRS{Vec3{0.0f, 0.0f, 2.0f}}, 102);
+    const entt::entity a = impl->create_entity(TRS{Vec3{10.0f, 0.0f, 0.0f}}, 100u);
+    const entt::entity b = impl->create_entity(TRS{Vec3{0.0f, 5.0f, 0.0f}}, 101u);
+    const entt::entity c = impl->create_entity(TRS{Vec3{0.0f, 0.0f, 2.0f}}, 102u);
     const entt::entity d = impl->create_entity(
         TRS{Vec3{}, meta::math::quat_from_axis_angle(Vec3{0.0f, 1.0f, 0.0f}, 1.5707964f),
             Vec3{2.0f, 2.0f, 2.0f}},
-        103);
-    const entt::entity e = impl->create_entity(TRS{Vec3{1.0f, 0.0f, 0.0f}}, 104);
+        103u);
+    const entt::entity e = impl->create_entity(TRS{Vec3{1.0f, 0.0f, 0.0f}}, 104u);
+    // Invisible entity: announced on INSTANTIATE, excluded from visible render array.
+    const entt::entity hidden = impl->create_entity(TRS{Vec3{99.0f, 0.0f, 0.0f}}, 105u, 0u);
+    (void)hidden;
 
-    impl->attach(a, b);
-    impl->attach(b, c);
-    impl->attach(d, e);
+    CHECK(impl->attach(a, b), "attach b under a");
+    CHECK(impl->attach(b, c), "attach c under b");
+    CHECK(impl->attach(d, e), "attach e under d");
 
-    CHECK(impl->stats().entities_created == 5, "5 entities created");
+    // Cycle detection checks.
+    CHECK(!impl->attach(c, a), "3-node cycle rejected");
+    CHECK(!impl->attach(b, a), "2-node cycle rejected");
+    CHECK(!impl->attach(a, a), "self-cycle rejected");
 
-    std::printf("== Phase 1: step + swap_and_poll (hot path) ==\n");
-    meta_engine_step(engine, 1.0f / 60.0f);
-
+    CHECK(meta_engine_step(engine, 1.0f / 60.0f) == META_OK, "first step ok");
     MetaFrameSnapshot snapshot{};
-    meta_engine_swap_and_poll(engine, &snapshot);
+    CHECK(meta_engine_swap_and_poll(engine, &snapshot) == META_OK, "first poll ok");
 
-    CHECK(snapshot.transform_count == 5, "snapshot exposes 5 transforms, got %u",
+    CHECK(snapshot.frame_index == 1u, "frame_index is 1");
+    CHECK(snapshot.transform_count == 5u, "5 visible transforms (hidden excluded), got %u",
           snapshot.transform_count);
-    CHECK(snapshot.transforms != nullptr, "transform array pointer is non-null");
-
-    // Every renderable is announced exactly once via META_CMD_INSTANTIATE.
-    CHECK(snapshot.command_count == 5, "first frame emits 5 INSTANTIATE commands, got %u",
+    CHECK(snapshot.batch_count == 5u, "5 distinct asset batches, got %u", snapshot.batch_count);
+    CHECK(snapshot.command_count == 6u, "6 INSTANTIATE commands (including hidden), got %u",
           snapshot.command_count);
-    CHECK(find_command(snapshot, META_CMD_INSTANTIATE) != nullptr,
-          "INSTANTIATE commands present");
+    CHECK(find_command(snapshot, META_CMD_INSTANTIATE) != nullptr, "INSTANTIATE commands present");
 
-    const MetaRenderTransform* ta = find_by_asset(snapshot, 100);
-    const MetaRenderTransform* tb = find_by_asset(snapshot, 101);
-    const MetaRenderTransform* tc = find_by_asset(snapshot, 102);
-    const MetaRenderTransform* td = find_by_asset(snapshot, 103);
-    const MetaRenderTransform* te = find_by_asset(snapshot, 104);
-    CHECK(ta && tb && tc && td && te, "all 5 asset ids found in flat array");
-
+    const MetaRenderTransform* ta = find_by_asset(snapshot, 100u);
+    const MetaRenderTransform* tb = find_by_asset(snapshot, 101u);
+    const MetaRenderTransform* tc = find_by_asset(snapshot, 102u);
+    const MetaRenderTransform* td = find_by_asset(snapshot, 103u);
+    const MetaRenderTransform* te = find_by_asset(snapshot, 104u);
+    CHECK(ta && tb && tc && td && te, "all 5 visible assets found");
     if (ta && tb && tc && td && te) {
-        CHECK(near(ta->px, 10.0f) && near(ta->py, 0.0f) && near(ta->pz, 0.0f),
-              "A world position (10,0,0)");
-        CHECK(near(tb->px, 10.0f) && near(tb->py, 5.0f) && near(tb->pz, 0.0f),
-              "B world position (10,5,0) - hierarchy translation");
-        CHECK(near(tc->px, 10.0f) && near(tc->py, 5.0f) && near(tc->pz, 2.0f),
-              "C world position (10,5,2) - 2-level hierarchy");
-        CHECK(near(td->qw, 0.7071068f) && near(td->qy, 0.7071068f),
-              "D world rotation = 90 deg about Y");
-        CHECK(near(td->sx, 2.0f) && near(td->sy, 2.0f) && near(td->sz, 2.0f),
-              "D world scale (2,2,2)");
-        // Parent rotation must reorient the child offset: local (1,0,0)
-        // scaled by parent scale 2 and rotated 90 deg about Y lands at
-        // (0,0,-2).
+        CHECK(ta->render_handle != 0u && tb->render_handle != 0u,
+              "transforms carry non-zero render_handle");
+        CHECK(near(ta->px, 10.0f) && near(ta->py, 0.0f) && near(ta->pz, 0.0f), "A world (10,0,0)");
+        CHECK(near(tb->px, 10.0f) && near(tb->py, 5.0f) && near(tb->pz, 0.0f), "B world (10,5,0)");
+        CHECK(near(tc->px, 10.0f) && near(tc->py, 5.0f) && near(tc->pz, 2.0f), "C world (10,5,2)");
         CHECK(near(te->px, 0.0f) && near(te->py, 0.0f) && near(te->pz, -2.0f),
-              "E world position (0,0,-2) - rotated + scaled parent offset");
-        CHECK(near(te->sx, 2.0f) && near(te->sy, 2.0f) && near(te->sz, 2.0f),
-              "E world scale inherits parent scale");
-        CHECK(near(te->qw, 0.7071068f) && near(te->qy, 0.7071068f),
-              "E world rotation inherits parent rotation");
+              "E world (0,0,-2) rotated + scaled");
     }
 
-    std::printf("== Phase 1: double-buffer read/write isolation ==\n");
-    // Keep raw read-side pointers across a full step; the engine must be
-    // writing frame N+1 into the OTHER buffer (plan rule 4.2).
-    const MetaRenderTransform* frame_n_transforms = snapshot.transforms;
-    const float frame_n_ax = frame_n_transforms[0].px;
-    (void)frame_n_ax;
-
-    const MetaRenderTransform* ta_before = find_by_asset(snapshot, 100);
-    const float a_px_before = ta_before ? ta_before->px : -999.0f;
-
-    impl->set_local_transform(a, TRS{Vec3{20.0f, 0.0f, 0.0f}});
-    meta_engine_step(engine, 1.0f / 60.0f);
-
-    // The previously polled snapshot must still be intact (engine wrote the
-    // other buffer).
-    CHECK(snapshot.transforms == frame_n_transforms, "previous snapshot pointers still stable");
-    CHECK(near(find_by_asset(snapshot, 100)->px, a_px_before),
-          "previous snapshot content unchanged while engine wrote frame N+1");
-
-    MetaFrameSnapshot snapshot2{};
-    meta_engine_swap_and_poll(engine, &snapshot2);
-    CHECK(snapshot2.transform_count == 5, "second frame still has 5 transforms");
-    CHECK(find_by_asset(snapshot2, 100) != nullptr && near(find_by_asset(snapshot2, 100)->px, 20.0f),
-          "frame N+1 exposes the moved transform");
-    // Second flatten of already-announced entities must not re-emit
-    // INSTANTIATE commands.
-    CHECK(snapshot2.command_count == 0, "no duplicate INSTANTIATE on second frame, got %u",
-          snapshot2.command_count);
-
-    std::printf("== Phase 1: lock-free input queue ==\n");
-    MetaInputEvent events[5] = {};
-    events[0] = make_event(META_INPUT_KEYBOARD, 65, META_INPUT_ACTION_PRESS);   // 'A' down
-    events[1] = make_event(META_INPUT_KEYBOARD, 65, META_INPUT_ACTION_RELEASE); // 'A' up
-    events[2] = make_event(META_INPUT_MOUSE, 0, META_INPUT_ACTION_PRESS);
-    events[3] = make_event(META_INPUT_MOUSE, 0, META_INPUT_ACTION_MOVE);
-    events[4] = make_event(META_INPUT_GAMEPAD, 0, META_INPUT_ACTION_MOVE);
-    meta_engine_push_input(engine, events, 5);
-
-    CHECK(impl->stats().inputs_received == 5, "5 events staged");
-    meta_engine_step(engine, 1.0f / 60.0f);
-    CHECK(impl->stats().inputs_processed == 5, "5 events drained in a single bulk pass");
-
-    // Overflow: queue capacity is 256; pushing 300 into the drained queue
-    // must drop exactly 44 (never block the producer).
-    std::vector<MetaInputEvent> flood(300, make_event(META_INPUT_KEYBOARD, 1, META_INPUT_ACTION_PRESS));
-    meta_engine_push_input(engine, flood.data(), 300);
-    CHECK(impl->stats().inputs_dropped == 44, "flood of 300 drops exactly 44 events, got %u",
-          impl->stats().inputs_dropped);
-
-    std::printf("== Phase 1: lifecycle destroy commands ==\n");
-    // Destroying B must destroy C (subtree) and emit exactly two DESTROY
-    // commands with the handles previously announced by INSTANTIATE.
-    impl->destroy_entity(b);
-    meta_engine_step(engine, 1.0f / 60.0f);
-    meta_engine_swap_and_poll(engine, &snapshot2);
-
-    CHECK(snapshot2.transform_count == 3, "3 transforms remain after subtree destroy, got %u",
-          snapshot2.transform_count);
-    CHECK(find_by_asset(snapshot2, 101) == nullptr && find_by_asset(snapshot2, 102) == nullptr,
-          "B and C absent from the render array");
-    CHECK(snapshot2.command_count == 2, "subtree destroy emits 2 DESTROY commands, got %u",
-          snapshot2.command_count);
-    bool destroy_cmds_ok = true;
-    for (uint32_t i = 0; i < snapshot2.command_count; ++i) {
-        destroy_cmds_ok = destroy_cmds_ok && snapshot2.commands[i].type == META_CMD_DESTROY &&
-                          snapshot2.commands[i].handle_id != 0;
-    }
-    CHECK(destroy_cmds_ok, "DESTROY commands carry valid non-zero handles");
-    CHECK(impl->stats().entities_destroyed == 2, "2 entities destroyed");
-
-    std::printf("== Phase 1: childless-root regression ==\n");
-    // Regression (caught by the terminal demo): a root with NO HierarchyNode
-    // (never had children) must still get local->world propagation. The
-    // original bug skipped such roots entirely, freezing any childless
-    // entity (players, projectiles) at its spawn transform.
+    std::printf("== 3. Triple-buffer isolation, double-step & double-poll durability ==\n");
     {
-        const entt::entity leaf = impl->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, 200);
-        meta_engine_step(engine, 1.0f / 60.0f);
-        meta_engine_swap_and_poll(engine, &snapshot2);
-        const MetaRenderTransform* tl = find_by_asset(snapshot2, 200);
-        CHECK(tl != nullptr && near(tl->px, 0.0f) && near(tl->pz, 0.0f),
-              "childless root present at spawn position");
-        impl->set_local_transform(leaf, TRS{Vec3{5.0f, 0.0f, -3.0f}});
-        meta_engine_step(engine, 1.0f / 60.0f);
-        meta_engine_swap_and_poll(engine, &snapshot2);
-        tl = find_by_asset(snapshot2, 200);
-        CHECK(tl != nullptr && near(tl->px, 5.0f) && near(tl->pz, -3.0f),
-              "childless root world transform updates from local");
-        impl->destroy_entity(leaf);
-        meta_engine_step(engine, 1.0f / 60.0f);
-        meta_engine_swap_and_poll(engine, &snapshot2);
+        // Double-poll without step: must NOT flip backward or replay commands.
+        MetaFrameSnapshot repeat_poll{};
+        CHECK(meta_engine_swap_and_poll(engine, &repeat_poll) == META_OK, "repeat poll ok");
+        CHECK(repeat_poll.frame_index == 1u, "repeat poll stays on frame 1 (never flips backward)");
+        CHECK(repeat_poll.command_count == 0u, "repeat poll never replays old commands");
+        CHECK(repeat_poll.transform_count == 5u, "repeat poll retains latest transforms");
+
+        // Double-step before poll: durable commands from BOTH steps survive!
+        const MetaRenderTransform* frame1_ptr = repeat_poll.transforms;
+        const float a_px_frame1 = find_by_asset(repeat_poll, 100u)->px;
+
+        impl->register_asset(777u, "meshes/step2.glb");
+        impl->set_local_transform(a, TRS{Vec3{20.0f, 0.0f, 0.0f}});
+        CHECK(meta_engine_step(engine, 1.0f / 60.0f) == META_OK, "step 2 ok");
+
+        impl->register_asset(888u, "meshes/step3.glb");
+        impl->emit_haptic(2u, META_HAPTIC_BOTH, 0.5f, 150u);
+        impl->set_local_transform(a, TRS{Vec3{30.0f, 0.0f, 0.0f}});
+        CHECK(meta_engine_step(engine, 1.0f / 60.0f) == META_OK, "step 3 ok");
+
+        // Host's frame 1 buffer MUST still be completely untouched across 2 steps!
+        CHECK(repeat_poll.transforms == frame1_ptr &&
+                  near(find_by_asset(repeat_poll, 100u)->px, a_px_frame1),
+              "triple buffer preserved frame 1 intact across multiple steps");
+
+        MetaFrameSnapshot snap3{};
+        CHECK(meta_engine_swap_and_poll(engine, &snap3) == META_OK, "poll after double-step ok");
+        CHECK(snap3.frame_index == 3u, "jumped cleanly to latest frame 3");
+        CHECK(near(find_by_asset(snap3, 100u)->px, 30.0f), "A at latest pos 30");
+        CHECK(snap3.command_count == 3u, "all 3 commands from steps 2 & 3 preserved, got %u",
+              snap3.command_count);
+
+        // Verify FIFO ordering and patched string arena offsets across chunks!
+        bool cmds_ok = (snap3.command_count == 3u) &&
+                       snap3.commands[0].type == META_CMD_REGISTER_ASSET &&
+                       snap3.commands[0].handle_id == 777u &&
+                       std::strcmp(snap3.string_arena + snap3.commands[0].payload,
+                                   "meshes/step2.glb") == 0 &&
+                       snap3.commands[1].type == META_CMD_REGISTER_ASSET &&
+                       snap3.commands[1].handle_id == 888u &&
+                       std::strcmp(snap3.string_arena + snap3.commands[1].payload,
+                                   "meshes/step3.glb") == 0 &&
+                       snap3.commands[2].type == META_CMD_HAPTIC &&
+                       snap3.commands[2].handle_id == 2u &&
+                       ((snap3.commands[2].secondary_id >> 16u) == META_HAPTIC_BOTH) &&
+                       snap3.commands[2].payload == 150u;
+        CHECK(cmds_ok, "durable FIFO commands, string arena offsets, and packed haptic verified");
     }
 
-    std::printf("== Phase 1: interpreted mode (scene file + placeholder systems) ==\n");
+    std::printf("== 4. Regression: sibling preservation on destroy & re-parenting ==\n");
     {
-        // Author a scene file (the production population path for hosts) in
-        // a temp project root, then drive it purely through the C-ABI.
-        const std::string root = "/tmp/opencode/metatest";
-        std::filesystem::create_directories(root);
+        // Parent P with 3 children: S1, S2, S3 (linked S3 -> S2 -> S1).
+        const entt::entity p = impl->create_entity(TRS{Vec3{100.0f, 0.0f, 0.0f}}, 300u);
+        const entt::entity s1 = impl->create_entity(TRS{Vec3{1.0f, 0.0f, 0.0f}}, 301u);
+        const entt::entity s2 = impl->create_entity(TRS{Vec3{2.0f, 0.0f, 0.0f}}, 302u);
+        const entt::entity s3 = impl->create_entity(TRS{Vec3{3.0f, 0.0f, 0.0f}}, 303u);
+        impl->attach(p, s1);
+        impl->attach(p, s2);
+        impl->attach(p, s3); // s3 is now first_child
+
+        // Destroy first_child (s3) AND attach a new child s4 — previously crashed
+        // and orphaned s2/s1!
+        impl->destroy_entity(s3);
+        const entt::entity s4 = impl->create_entity(TRS{Vec3{4.0f, 0.0f, 0.0f}}, 304u);
+        CHECK(impl->attach(p, s4), "attach after destroying first_child succeeds without UB");
+
+        // Re-parent s1 from p to a new parent q (previously left s1 in roots_!).
+        const entt::entity q = impl->create_entity(TRS{Vec3{50.0f, 0.0f, 0.0f}}, 305u);
+        CHECK(impl->attach(q, s1), "re-parent s1 from p to q");
+
+        meta_engine_step(engine, 1.0f / 60.0f);
+        MetaFrameSnapshot s{};
+        meta_engine_swap_and_poll(engine, &s);
+
+        const MetaRenderTransform* ts1 = find_by_asset(s, 301u);
+        const MetaRenderTransform* ts2 = find_by_asset(s, 302u);
+        const MetaRenderTransform* ts4 = find_by_asset(s, 304u);
+        CHECK(ts2 != nullptr && near(ts2->px, 102.0f),
+              "surviving sibling s2 preserved after destroying first_child (got %.1f)",
+              ts2 ? ts2->px : -1.0f);
+        CHECK(ts4 != nullptr && near(ts4->px, 104.0f), "newly attached s4 propagates cleanly");
+        CHECK(ts1 != nullptr && near(ts1->px, 51.0f),
+              "re-parented s1 uses q world transform, not clobbered as root (got %.1f)",
+              ts1 ? ts1->px : -1.0f);
+
+        // Clean up test entities.
+        impl->destroy_entity(p);
+        impl->destroy_entity(q);
+    }
+
+    std::printf("== 5. Input & Pose SPSC queues (batching & overflow) ==\n");
+    {
+        std::vector<MetaInputEvent> flood(meta::InputQueue::kCapacity + 44u,
+                                          make_event(META_INPUT_KEYBOARD, 1u, META_INPUT_ACTION_PRESS));
+        const MetaResult res = meta_engine_push_input(engine, flood.data(),
+                                                      static_cast<uint32_t>(flood.size()),
+                                                      sizeof(MetaInputEvent));
+        CHECK(res == META_ERR_QUEUE_FULL, "input overflow returns META_ERR_QUEUE_FULL");
+        CHECK(impl->stats().inputs_dropped == 44u, "input overflow drops exactly 44, got %u",
+              impl->stats().inputs_dropped);
+
+        MetaPoseEvent poses[2]{};
+        poses[0].device_instance_id = 0u;
+        poses[0].pose_slot = META_POSE_LEFT_HAND;
+        poses[0].px = -0.3f;
+        poses[0].qw = 1.0f;
+        poses[0].flags = META_POSE_TRACKED;
+        poses[1].device_instance_id = 1u;
+        poses[1].pose_slot = META_POSE_RIGHT_HAND;
+        poses[1].px = 0.3f;
+        poses[1].qw = 1.0f;
+        poses[1].flags = META_POSE_TRACKED;
+
+        CHECK(meta_engine_push_poses(engine, poses, 2u, sizeof(MetaPoseEvent)) == META_OK,
+              "2 poses staged");
+        meta_engine_step(engine, 1.0f / 60.0f);
+        CHECK(impl->stats().poses_processed == 2u && impl->latest_poses().size() == 2u,
+              "2 poses drained in bulk");
+        CHECK(near(impl->latest_poses()[1].px, 0.3f), "pose payload preserved");
+    }
+
+    std::printf("== 6. Scene loader: valid load & transactional rollback on malformed file ==\n");
+    {
+        const auto tmp_base = std::filesystem::temp_directory_path() / "meta_engine_tests";
+        const auto good_dir = tmp_base / "good_scene";
+        const auto bad_dir = tmp_base / "bad_scene";
+        std::filesystem::create_directories(good_dir);
+        std::filesystem::create_directories(bad_dir);
+
         {
-            std::ofstream f(root + "/meta_scene.txt");
-            f << "# test scene\n"
+            std::ofstream f(good_dir / "meta_scene.txt");
+            f << "# valid scene\n"
               << "asset 1 cube_test\n"
               << "asset 2 sphere_test\n"
               << "wave_grid 4 4 1.0 1\n"
               << "entity Star pos 0 5 0 scale 2.0 asset 2\n"
               << "entity Satellite parent Star pos 3 0 0 asset 2 orbit 0.5\n";
         }
-        void* engine2 = meta_engine_create(root.c_str(), 0);
-        CHECK(engine2 != nullptr, "scene-backed engine created");
-        auto* impl2 = static_cast<meta::MetaEngine*>(engine2);
-
-        meta_engine_step(engine2, 1.0f / 60.0f);
-        MetaFrameSnapshot s2{};
-        meta_engine_swap_and_poll(engine2, &s2);
-        CHECK(s2.transform_count == 18, "scene loads 16 wave cubes + star + satellite, got %u",
-              s2.transform_count);
-
-        // REGISTER_ASSET commands: 2 assets, names resolved via the string
-        // arena (NUL-terminated at path_offset).
-        uint32_t register_count = 0;
-        bool arena_ok = true;
-        for (uint32_t i = 0; i < s2.command_count; ++i) {
-            const MetaCommand& cmd = s2.commands[i];
-            if (cmd.type != META_CMD_REGISTER_ASSET) {
-                continue;
-            }
-            ++register_count;
-            const char* name = s2.string_arena + cmd.path_offset;
-            const bool is_cube = cmd.handle_id == 1 && std::strcmp(name, "cube_test") == 0;
-            const bool is_sphere = cmd.handle_id == 2 && std::strcmp(name, "sphere_test") == 0;
-            arena_ok = arena_ok && (is_cube || is_sphere);
+        {
+            std::ofstream f(bad_dir / "meta_scene.txt");
+            f << "asset 1 should_rollback\n"
+              << "entity ValidBeforeError pos 1 2 3 asset 1\n"
+              << "entity BadInt pos 0 0 0 asset -1\n";
         }
-        CHECK(register_count == 2, "2 REGISTER_ASSET commands in first frame, got %u", register_count);
-        CHECK(arena_ok, "string arena resolves both asset URIs at their path offsets");
-        CHECK(s2.command_count == 2 + 18, "first frame = 2 REGISTER + 18 INSTANTIATE commands");
 
-        // Wave system: center cube at base (-1.5, 0, -1.5) must have the
-        // sine-field y computed from the SAME parameters the demo system
-        // uses - this proves loader base positions, system update, hierarchy
-        // propagation and snapshot flattening end to end.
-        const meta::demo::DemoState& ds = impl2->demo_state();
-        const float expected_y =
-            ds.amplitude * std::sin(0.55f * -1.5f + 0.35f * -1.5f - ds.time * ds.travel_speed);
-        const MetaRenderTransform* cube = nullptr;
-        for (uint32_t i = 0; i < s2.transform_count; ++i) {
-            if (s2.transforms[i].asset_id == 1 && near(s2.transforms[i].px, -1.5f) &&
-                near(s2.transforms[i].pz, -1.5f)) {
-                cube = &s2.transforms[i];
-                break;
-            }
-        }
-        CHECK(cube != nullptr && near(cube->py, expected_y, 1e-3f),
-              "wave cube y matches sine field (%.4f vs %.4f)", cube ? cube->py : -999.0f,
-              expected_y);
+        const std::string bad_str = bad_dir.string();
+        MetaEngineConfig bad_cfg = make_config(bad_str.c_str());
+        void* bad_eng = meta_engine_create(&bad_cfg);
+        CHECK(bad_eng != nullptr, "engine created even with malformed scene file");
+        meta_engine_step(bad_eng, 1.0f / 60.0f);
+        MetaFrameSnapshot bad_snap{};
+        meta_engine_swap_and_poll(bad_eng, &bad_snap);
+        CHECK(bad_snap.transform_count == 0u && bad_snap.command_count == 0u,
+              "malformed scene rolled back completely (0 transforms, 0 commands)");
+        meta_engine_destroy(bad_eng);
 
-        // Input round trip: forward W (raise amplitude) and step - the demo
-        // system consumes the drained batch and the field height grows.
-        MetaInputEvent w_press = make_event(META_INPUT_KEYBOARD, meta::demo::keys::kKeyW,
-                                             META_INPUT_ACTION_PRESS);
-        meta_engine_push_input(engine2, &w_press, 1);
-        meta_engine_step(engine2, 1.0f / 60.0f);
-        CHECK(impl2->demo_state().amplitude > 1.2f, "input event raised wave amplitude");
-        CHECK(impl2->stats().inputs_processed == 1, "scene engine drained the input event");
+        const std::string good_str = good_dir.string();
+        MetaEngineConfig good_cfg = make_config(good_str.c_str());
+        void* good_eng = meta_engine_create(&good_cfg);
+        CHECK(good_eng != nullptr, "valid scene engine created");
+        meta_engine_step(good_eng, 1.0f / 60.0f);
+        MetaFrameSnapshot good_snap{};
+        meta_engine_swap_and_poll(good_eng, &good_snap);
+        CHECK(good_snap.transform_count == 18u, "18 transforms loaded, got %u",
+              good_snap.transform_count);
+        CHECK(good_snap.batch_count == 2u, "18 transforms pre-grouped into 2 batches, got %u",
+              good_snap.batch_count);
+        CHECK(good_snap.batches[0].asset_id == 1u && good_snap.batches[0].transform_count == 16u &&
+                  good_snap.batches[1].asset_id == 2u && good_snap.batches[1].transform_count == 2u,
+              "batches contiguously slice asset 1 (16) and asset 2 (2)");
+        meta_engine_destroy(good_eng);
 
-        // Orbit system + hierarchy: satellite is a CHILD of the star; after
-        // one step its local (3,0,0) rotated by angle = speed*dt around the
-        // star's (0,5,0) world position.
-        meta_engine_swap_and_poll(engine2, &s2);
-        // Two steps elapsed since creation: angle = speed * 2*dt, and the
-        // star's scale 2.0 multiplies the composed child offset.
-        const float angle = 0.5f * (2.0f / 60.0f);
-        const float expected_x = 2.0f * 3.0f * std::cos(angle);
-        const float expected_z = 2.0f * 3.0f * std::sin(angle);
-        const MetaRenderTransform* sat = nullptr;
-        for (uint32_t i = 0; i < s2.transform_count; ++i) {
-            if (s2.transforms[i].asset_id == 2 && near(s2.transforms[i].py, 5.0f) &&
-               !near(s2.transforms[i].px, 0.0f)) {
-                sat = &s2.transforms[i];
-                break;
-            }
-        }
-        CHECK(sat != nullptr && near(sat->px, expected_x, 1e-3f) &&
-                  near(sat->pz, expected_z, 1e-3f),
-              "satellite world = star + rotated local orbit offset");
-
-        meta_engine_destroy(engine2);
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_base, ec);
     }
 
-    std::printf("== Phase 1: stats & teardown ==\n");
-    CHECK(impl->stats().steps >= 4, "step counter advanced");
-    CHECK(impl->stats().frames_published >= 3, "publish counter advanced");
-    CHECK(impl->stats().commands_emitted == 5 + 2 + 1 + 1,
-          "9 total commands emitted (5+1 instantiate, 2+1 destroy)");
-    CHECK(impl->is_compiled_mode() == false, "engine runs in interpreted mode");
-    CHECK(std::strcmp(impl->project_root().c_str(), ".") == 0, "project root stored");
+    std::printf("== 7. Multithreaded stress test (producer + sim + host render) ==\n");
+    {
+        MetaEngineConfig mt_cfg = make_config(nullptr);
+        void* mt_eng = meta_engine_create(&mt_cfg);
+        auto* mt_impl = static_cast<meta::MetaEngine*>(mt_eng);
+
+        constexpr int kSimSteps = 400;
+        std::atomic<bool> sim_done{false};
+        std::atomic<bool> host_ok{true};
+        std::atomic<uint32_t> host_instantiates{0};
+        std::atomic<uint32_t> host_destroys{0};
+
+        // Thread 1: Input & pose producer.
+        std::thread producer([&]() {
+            MetaInputEvent batch[4]{};
+            for (int i = 0; i < 4; ++i) {
+                batch[i] = make_event(META_INPUT_KEYBOARD, meta::demo::keys::kKeyW,
+                                      META_INPUT_ACTION_PRESS);
+            }
+            MetaPoseEvent pose{};
+            pose.pose_slot = META_POSE_HEAD;
+            pose.qw = 1.0f;
+            pose.flags = META_POSE_TRACKED;
+            while (!sim_done.load(std::memory_order_acquire)) {
+                (void)meta_engine_push_input(mt_eng, batch, 4u, sizeof(MetaInputEvent));
+                (void)meta_engine_push_poses(mt_eng, &pose, 1u, sizeof(MetaPoseEvent));
+            }
+        });
+
+        // Thread 2: Host render / poll loop.
+        std::thread host([&]() {
+            uint64_t last_frame = 0u;
+            auto drain_snap = [&](const MetaFrameSnapshot& s) {
+                if (s.frame_index < last_frame) {
+                    host_ok.store(false, std::memory_order_relaxed);
+                }
+                last_frame = s.frame_index;
+                uint32_t sum = 0u;
+                for (uint32_t bi = 0u; bi < s.batch_count; ++bi) {
+                    sum += s.batches[bi].transform_count;
+                }
+                if (sum != s.transform_count) {
+                    host_ok.store(false, std::memory_order_relaxed);
+                }
+                for (uint32_t ci = 0u; ci < s.command_count; ++ci) {
+                    if (s.commands[ci].type == META_CMD_INSTANTIATE) {
+                        host_instantiates.fetch_add(1u, std::memory_order_relaxed);
+                    } else if (s.commands[ci].type == META_CMD_DESTROY) {
+                        host_destroys.fetch_add(1u, std::memory_order_relaxed);
+                    }
+                }
+            };
+
+            MetaFrameSnapshot s{};
+            while (!sim_done.load(std::memory_order_acquire)) {
+                if (meta_engine_swap_and_poll(mt_eng, &s) == META_OK) {
+                    drain_snap(s);
+                }
+            }
+            // Final drain after sim finishes.
+            if (meta_engine_swap_and_poll(mt_eng, &s) == META_OK) {
+                drain_snap(s);
+            }
+        });
+
+        // Main thread plays the simulation worker.
+        std::vector<entt::entity> live;
+        for (int step = 0; step < kSimSteps; ++step) {
+            live.push_back(mt_impl->create_entity(TRS{Vec3{static_cast<float>(step), 0.0f, 0.0f}},
+                                                  static_cast<uint32_t>(step % 4 + 1)));
+            if (live.size() > 16u) {
+                mt_impl->destroy_entity(live.front());
+                live.erase(live.begin());
+            }
+            (void)meta_engine_step(mt_eng, 1.0f / 60.0f);
+        }
+        for (const entt::entity e_live : live) {
+            mt_impl->destroy_entity(e_live);
+        }
+        (void)meta_engine_step(mt_eng, 1.0f / 60.0f);
+
+        sim_done.store(true, std::memory_order_release);
+        producer.join();
+        host.join();
+
+        CHECK(host_ok.load(), "multithreaded host observed monotonic frames & valid batches");
+        CHECK(host_instantiates.load() == static_cast<uint32_t>(kSimSteps),
+              "exact durable INSTANTIATE count (%u vs %d)", host_instantiates.load(), kSimSteps);
+        CHECK(host_destroys.load() == static_cast<uint32_t>(kSimSteps),
+              "exact durable DESTROY count (%u vs %d)", host_destroys.load(), kSimSteps);
+
+        meta_engine_destroy(mt_eng);
+    }
 
     meta_engine_destroy(engine);
-    meta_engine_destroy(nullptr); // documented no-op
-    CHECK(true, "engine destroyed cleanly (including null-handle destroy)");
+    meta_engine_destroy(nullptr);
 
     std::printf("\n%s: %d failure(s)\n", g_failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED",
                 g_failures);

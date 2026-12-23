@@ -26,6 +26,18 @@ test: build
 test-all: build
     ctest --test-dir {{build_dir}} --output-on-failure
 
+# Build & test with AddressSanitizer + UndefinedBehaviorSanitizer.
+test-asan:
+    cmake -B build-asan -DCMAKE_BUILD_TYPE=Debug -DMETA_ENABLE_ASAN=ON
+    cmake --build build-asan -j
+    ctest --test-dir build-asan --output-on-failure
+
+# Build & test with ThreadSanitizer.
+test-tsan:
+    cmake -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DMETA_ENABLE_TSAN=ON
+    cmake --build build-tsan -j
+    ctest --test-dir build-tsan --output-on-failure
+
 # Run the interactive terminal demo.
 demo: build
     {{build_dir}}/meta_demo
@@ -36,7 +48,7 @@ demo-auto n="260": build
 
 # Remove all build directories.
 clean:
-    rm -rf {{build_dir}} build-release
+    rm -rf {{build_dir}} build-release build-asan build-tsan
 
 # Regenerate the build dir from scratch (fetch deps again).
 rebuild: clean

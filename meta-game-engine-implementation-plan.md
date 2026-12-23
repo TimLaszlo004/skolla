@@ -1,237 +1,152 @@
 # Meta-Game Engine: Architecture & Implementation Plan
 
-> **Document Purpose:** This is a strict technical specification and step-by-step implementation plan designed to be executed by an AI coding agent and reviewed by a senior human engineer. Every architectural boundary, memory layout, and performance constraint is explicitly defined. Do not deviate from these constraints without explicit human approval.
+> **Document Purpose:** This is the authoritative technical specification and phased implementation plan for the Meta-Game Engine (C-ABI v2). Every architectural boundary, coordinate convention, memory layout, and concurrency constraint is explicitly defined here.
 
 ---
 
 ## 1. Project Overview & Core Philosophy
 
-The **Meta-Game Engine** is a headless, data-oriented C++20 simulation library that decouples game logic, physics, UI layout, animation evaluation, and state management from rendering engines. It exposes a **strict, flat C-ABI boundary** so that any host game engine (Unity, Godot, Unreal) acts purely as a high-speed GPU rasterizer, asset streamer, and raw input forwarder.
+The **Meta-Game Engine** is a headless, data-oriented C++20 simulation library that decouples game logic, physics, UI layout, animation evaluation, and state management from rendering engines. It exposes a **strict, flat, versioned C-ABI boundary** so that any host game engine (Unity, Godot, Unreal) owns the OS process/window/camera and acts purely as a high-speed GPU rasterizer, async asset streamer, and thin raw input/pose forwarder.
 
 ### Key Architectural Pillars
 
-1. **Strict One-Way Data Flow:** `Raw Player Input + WASM Systems -> Meta-Engine (Headless Simulation) -> Host Game Engine (Render Only)`. The Meta-Engine must **never** query scene state back from the host game engine.
+1. **Host-Owned Lifecycle & Strict One-Way Data Flow:** The host engine boots the process, owns the window/camera/frame loop, and wakes the Meta-Engine via `meta_engine_create()`. Data flows strictly one way: `Raw Input + 6DOF Poses + WASM Systems -> Meta-Engine (Headless Simulation) -> Host Game Engine (Render & Haptics)`. The Meta-Engine must **never** query scene state back from the host.
 2. **Dual Execution Modes:**
-   * **Interpreted Mode:** Dynamic loading of `.wasm` gameplay systems, hierarchy tree files, `.rml`/`.rcss` UI files, and `.glb` 3D asset references placed next to a generic host engine runner.
-   * **Compiled Mode:** Pre-compiled/AOT WASM modules (or natively compiled C++ systems) and precalculated archetype optimization files baked directly into the final build.
-3. **Engine-Agnostic Consistency:** Physics (Jolt), UI layout (RmlUi), and skeletal animation evaluation (ozz-animation) are executed entirely inside the Meta-Engine to guarantee identical behavior across Unity, Godot, and Unreal.
+   * **Interpreted Mode:** Dynamic loading of `.wasm` gameplay systems, hierarchy scene files, `.rml`/`.rcss` UI files, and `.glb` 3D asset references placed next to a generic host engine runner.
+   * **Compiled Mode:** Pre-compiled/AOT WASM modules (or natively compiled C++ systems) and precalculated component-access optimization tables baked directly into the final build.
+3. **Engine-Agnostic Determinism & Canonical Space:** Physics (Jolt), UI layout (RmlUi), and skeletal animation (ozz-animation) execute entirely inside the Meta-Engine in **Canonical Right-Handed, Y-Up, Meter space** (forward `-Z`, CCW positive rotation — matching Jolt, glTF 2.0, ozz, and Godot). Left-handed hosts (Unity, Unreal) perform the trivial Z-mirror conversion at their render/pose boundary.
 
 ---
 
 ## 2. Technology Stack & Dependencies
 
-**Language:** C++20 (strictly enforced).\
-**Build System:** CMake 3.24+ using `FetchContent` (declarative, zero manual Makefile editing, cross-platform builds for Windows `.dll`, Linux `.so`, macOS `.dylib`).
+**Language:** C++20 (strictly enforced); public headers strictly ISO C11 compatible.\
+**Build System:** CMake 3.24+ using `FetchContent`, `-fvisibility=hidden`, explicit `META_API` exports (only the 6 C-ABI symbols exported), and `PRIVATE` third-party dependencies so hosts never inherit internal C++ headers.
 
 | Subsystem | Library | Rationale |
 | :--- | :--- | :--- |
-| **ECS Core** | `EnTT` | Header-only, cache-friendly sparse-set/archetype storage, zero overhead. |
-| **Physics** | `Jolt Physics` | High-performance, deterministic-capable, headless C++ physics engine. |
-| **UI Layout** | `RmlUi` | HTML/CSS3 Flexbox-like UI that outputs raw 2D vertices, indices, and scissor rects (no browser/CEF). |
-| **Animation** | `ozz-animation` | Lightweight C++ runtime for skeletal pose evaluation, blending, and bone matrix generation. |
-| **Scripting** | `WAMR` or `Wasmtime` | Embeddable C/C++ WebAssembly runtime supporting both JIT (Interpreted) and AOT (Compiled) modes. |
-| **Asset Format** | `glTF 2.0 / .glb` | Standard interchange format for meshes, PBR materials, rigs, and animations (loaded asynchronously by host). |
+| **ECS Core** | `EnTT` | Header-only, cache-friendly sparse-set storage, O(1) tag/component operations. |
+| **Physics** | `Jolt Physics` | High-performance, deterministic-capable, headless C++ physics engine (RH Y-up). |
+| **UI Layout** | `RmlUi` | HTML/CSS3 Flexbox-like UI outputting raw 2D vertices, indices, and scissor rects. |
+| **Animation** | `ozz-animation` | Lightweight C++ runtime for skeletal pose evaluation, blending, and bone matrices. |
+| **Scripting** | `WAMR` or `Wasmtime` | Embeddable WebAssembly runtime supporting JIT (Interpreted) and AOT (Compiled) modes. |
+| **Asset Format** | `glTF 2.0 / .glb` | Standard interchange format for meshes, PBR materials, rigs, and animations (async host load). |
 
 ---
 
 ## 3. Repository & Directory Structure
 
-The AI agent must organize the repository cleanly to separate internal C++ implementation from the public C-ABI boundary:
-
 ```text
-meta-engine/
-├── CMakeLists.txt                  # Root declarative build (FetchContent)
+meta_game_engine/
+├── CMakeLists.txt                  # Root declarative build (FetchContent, hidden visibility)
 ├── include/
 │   └── meta_engine/
-│       └── meta_engine_c_api.h     # PUBLIC C-ABI header (extern "C", POD structs only)
+│       ├── meta_engine_c_api.h     # PUBLIC C-ABI v2 header (6 exported symbols, POD structs)
+│       ├── meta_input_event.h      # Canonical 32-byte input schema (KB/Mouse/Gamepad/Touch/VR/Text)
+│       └── meta_pose_event.h       # Canonical 48-byte 6DOF XR/tracker pose schema
 ├── src/
-│   ├── core/                       # Engine lifecycle, double-buffer manager, threading
-│   ├── ecs/                        # EnTT wrapper, Hierarchy tree, Archetype optimizer
-│   ├── physics/                    # Jolt Physics integration & fixed-timestep sync
-│   ├── animation/                  # ozz-animation evaluation & bone matrix flattening
-│   ├── ui/                         # RmlUi backend generating flat vertex/index buffers
-│   ├── wasm/                       # WASM runtime host, linear-memory batch sync
-│   └── api/                        # Implementation of meta_engine_c_api.h
+│   ├── core/                       # MetaEngine, triple-buffer snapshots, durable cmd channel, SPSC rings, logger, math, scene loader
+│   ├── ecs/                        # EnTT components (RootTag), cycle-safe O(1) hierarchy propagation
+│   ├── physics/                    # Phase 2: Jolt Physics + fixed-timestep interpolation
+│   ├── animation/                  # Phase 4: ozz-animation evaluation & bone matrix flattening
+│   ├── ui/                         # Phase 4: RmlUi backend generating flat vertex/index buffers
+│   ├── wasm/                       # Phase 3: WASM runtime host, bulk linear-memory sync
+│   └── api/                        # Implementation of the 6 exported C-ABI functions
 ├── bindings/
-│   └── unity/                      # Reference C# wrapper (unsafe pointers + Burst/Instanced rendering)
+│   └── unity/                      # Reference C# wrapper (zero-GC NativeArray + Burst parallel RH->LH packer)
+├── tests/                          # Pure ISO C11 ABI check + unit, regression & TSan concurrency suite
+├── demo/                           # Cross-platform mock-host terminal demo
 └── docs/
-    └── architecture.md             # High-level diagrams & memory alignment reference
+    ├── architecture.md             # Diagrams, ownership, input/pose contract, memory alignment
+    └── function_reference.md       # File-by-file symbol walkthrough
 ```
 
 ---
 
-## 4. Critical Performance Points (Zero-Mistake Zones)
+## 4. Critical Performance & Safety Points (Zero-Mistake Zones)
 
-> **WARNING FOR AI AGENT:** Violating any rule in this section will break the engine's performance targets.
+### 4.1. No Per-Entity FFI Calls & Pre-Batched Transforms
 
-### 4.1. No Per-Entity FFI Calls (Host <-> Meta-Engine)
+* **NEVER** expose per-entity getters/setters across the C-ABI.
+* **MUST** expose a single per-frame read sync point: `meta_engine_swap_and_poll(engine, &out_snapshot)`.
+* The engine groups visible `MetaRenderTransform` records contiguously by `(asset_id, cast_shadows)` and emits `MetaRenderBatch` slice descriptors so hosts render directly with zero per-entity hashing, zero intermediate copies, and zero per-frame GC allocations.
 
-* **NEVER** expose functions like `get_entity_transform(id)` or `set_position(id, x, y, z)` across the C-ABI.
-* **MUST** expose a single per-frame sync function: `meta_swap_and_poll(MetaFrameSnapshot* out_snapshot)`.
-* All transforms, bone matrices, and UI draw data must be passed as **flat, contiguous, read-only pointers** inside `MetaFrameSnapshot`.
+### 4.2. Triple-Buffered Wait-Free Snapshots & Durable Command Channel
 
-### 4.2. Double-Buffered Lock-Free Frame Snapshots
+* **State snapshots** (`transforms`, `batches`, `bone_matrices`, `ui_*`) use **3 buffers** (`Read`, `Mailbox`, `Write`) with atomic exchange on `Mailbox`. The simulation exclusively owns `Write` (safe to mutate/reallocate concurrently) while the host exclusively owns `Read`. Repeated polls without a step retain `Read` (never flip backward).
+* **Lifecycle, asset, and haptic commands** travel on a **separate wait-free durable channel** (atomic single-producer chunk chain reversed to FIFO on host poll + SPSC chunk recycler). Commands are **never dropped** if `step()` runs multiple times before polling and **never replayed** if `swap_and_poll()` runs multiple times without a step.
+* **Input and 6DOF pose queues** use cache-line-padded (`alignas(64)`) lock-free SPSC rings with bulk `memcpy` push/drain (one release store per batch).
 
-* Maintain two complete snapshot buffers: `BufferA` and `BufferB`.
-* While the host engine reads `ReadBuffer` to render frame $N$, the Meta-Engine worker thread writes frame $N+1$ into `WriteBuffer`.
-* Swap pointers atomically at the frame boundary. Zero mutex stalls on the host render thread.
+### 4.3. Strict ABI Versioning, Alignment, and Error Codes
 
-### 4.3. Strict Struct Alignment (`alignas(16)`)
+* Every struct crossing the C-ABI is POD with fixed-width types only (`uint32_t`, `uint64_t`, `int32_t`, `float`).
+* `MetaRenderTransform` is **64 bytes** (1 full CPU cache line, `alignas(16)`), carrying `render_handle`, `bone_offset`, and `bone_count`.
+* `MetaFrameSnapshot` groups all pointers before scalars for **zero implicit padding** on both 32-bit and 64-bit platforms.
+* `meta_engine_create` validates `abi_version` and `struct_size` via `MetaEngineConfig` (which also accepts an optional thread-safe `MetaLogCallback`). `push_input` and `push_poses` validate `event_stride`.
+* All mutating C-ABI functions are `noexcept` and return explicit `MetaResult` codes.
 
-* Every struct crossing the C-ABI must be Plain Old Data (POD), packed predictably, and aligned to 16 bytes for SIMD and Unity Burst compatibility.
-* Use fixed-width integer types (`uint32_t`, `uint64_t`, `int32_t`, `float`). **Never** use `size_t`, `bool`, `std::string`, or `std::vector` in the C-ABI header.
-
-### 4.4. WASM Linear-Memory Batch Sync (No Per-Entity WASM Calls)
+### 4.4. WASM Linear-Memory Batch Sync (Phase 3)
 
 * **NEVER** invoke a WASM host function inside a per-entity loop.
-* Before executing a WASM system:
-  1. Copy only the system's declared component arrays (determined by the archetype graph) into a contiguous slice of the WASM module's linear memory.
-  2. Call `wasm_system_update(float dt, uint32_t entity_count)` **exactly once**.
-  3. Read back mutated component slices and any emitted lifecycle commands (spawn/destroy) in a single bulk pass.
+* Because EnTT is a sparse-set ECS (not an archetype chunk ECS), Phase 3 will use a fast C++ gather/scatter scratch buffer (respecting each system's declared read-only vs read-write component masks to halve copy traffic) — or dedicated archetype storage if profiling warrants — to copy slices into WASM linear memory, invoke `wasm_system_update(dt, entity_count)` **once**, and bulk-read mutated slices + emitted commands.
 
 ### 4.5. Zero Main-Thread Asset Stalls
 
 * Asset loading (`.glb`, textures) is asynchronous on the host side.
-* The Meta-Engine emits `CMD_REGISTER_ASSET(asset_id, uri_hash_or_path)` and immediately continues simulating. It must never block waiting for the host to finish loading a mesh.
+* The Meta-Engine emits `META_CMD_REGISTER_ASSET(asset_id, utf8_uri_offset)` and continues simulating without ever blocking.
 
 ---
 
-## 5. Exact C-ABI Data Contracts (`meta_engine_c_api.h`)
+## 5. Exact C-ABI v2 Data Contracts
 
-The AI agent must implement the following core structs in `include/meta_engine/meta_engine_c_api.h`:
-
-```c
-#ifndef META_ENGINE_C_API_H
-#define META_ENGINE_C_API_H
-
-#include <stdint.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-// Hot Path: Dense array of world-space transforms for GPU instancing
-typedef struct alignas(16) MetaRenderTransform {
-    float px, py, pz;       // World Position
-    float qx, qy, qz, qw;   // World Rotation (Quaternion)
-    float sx, sy, sz;       // World Scale
-    uint32_t asset_id;      // Index into host engine's asset cache
-    uint32_t flags;         // Bitmask: visible, dirty, cast_shadows, etc.
-} MetaRenderTransform;
-
-// Animation Path: Flat mat4 bone transforms (column-major, 64 bytes)
-typedef struct alignas(16) MetaBoneMatrix {
-    float m[16];
-} MetaBoneMatrix;
-
-// UI Path: Generated directly from RmlUi (screen-space overlay)
-typedef struct MetaUIVertex {
-    float x, y;
-    uint32_t rgba;          // Packed 32-bit color
-    float u, v;
-} MetaUIVertex;
-
-typedef struct MetaUIDrawCommand {
-    uint32_t index_offset;
-    uint32_t index_count;
-    uint32_t texture_id;
-    int32_t scissor_x, scissor_y, scissor_w, scissor_h;
-} MetaUIDrawCommand;
-
-// Cold Path: Lifecycle & Asset Streaming Command Queue
-typedef enum MetaCommandType {
-    META_CMD_REGISTER_ASSET   = 1,
-    META_CMD_UNREGISTER_ASSET = 2,
-    META_CMD_INSTANTIATE      = 3,
-    META_CMD_DESTROY          = 4
-} MetaCommandType;
-
-typedef struct MetaCommand {
-    uint32_t type;          // MetaCommandType
-    uint32_t handle_id;     // RenderHandle or AssetID
-    uint32_t secondary_id;  // AssetID for INSTANTIATE
-    uint32_t path_offset;   // Offset into snapshot's string arena (for URIs/paths)
-} MetaCommand;
-
-// Single Frame Snapshot returned once per frame
-typedef struct MetaFrameSnapshot {
-    const MetaRenderTransform* transforms;
-    uint32_t transform_count;
-
-    const MetaBoneMatrix* bone_matrices;
-    uint32_t bone_matrix_count;
-
-    const MetaUIVertex* ui_vertices;
-    uint32_t ui_vertex_count;
-    const uint32_t* ui_indices;
-    uint32_t ui_index_count;
-    const MetaUIDrawCommand* ui_commands;
-    uint32_t ui_command_count;
-
-    const MetaCommand* commands;
-    uint32_t command_count;
-    const char* string_arena;
-    uint32_t string_arena_size;
-} MetaFrameSnapshot;
-
-// Core C-ABI Lifecycle & Sync Functions
-void* meta_engine_create(const char* project_root_path, uint32_t is_compiled_mode);
-void  meta_engine_destroy(void* engine);
-void  meta_engine_push_input(void* engine, const void* input_events, uint32_t count);
-void  meta_engine_step(void* engine, float delta_time);
-void  meta_engine_swap_and_poll(void* engine, MetaFrameSnapshot* out_snapshot);
-
-#ifdef __cplusplus
-}
-#endif
-
-#endif // META_ENGINE_C_API_H
-```
+Authoritative headers live in `include/meta_engine/`:
+* `meta_engine_c_api.h` — `META_ENGINE_ABI_VERSION` (`2u`), `MetaResult`, `MetaLogLevel`, `MetaLogCallback`, `MetaEngineConfig`, `MetaRenderFlags`, `MetaRenderTransform` (64 B), `MetaRenderBatch` (16 B), `MetaBoneMatrix` (64 B), `MetaUIVertex` (20 B), `MetaUIDrawCommand` (28 B), `MetaCommandType` (`REGISTER_ASSET`, `UNREGISTER_ASSET`, `INSTANTIATE`, `DESTROY`, `HAPTIC`), `MetaHapticSlot`, `MetaCommand` (16 B), `MetaFrameSnapshot` (`8 * sizeof(void*) + 40`, zero padding), and the 6 exported entry points:
+  * `META_API void*      meta_engine_create(const MetaEngineConfig* config)`
+  * `META_API void       meta_engine_destroy(void* engine)`
+  * `META_API MetaResult meta_engine_push_input(void* engine, const void* input_events, uint32_t count, uint32_t event_stride)`
+  * `META_API MetaResult meta_engine_push_poses(void* engine, const void* pose_events, uint32_t count, uint32_t event_stride)`
+  * `META_API MetaResult meta_engine_step(void* engine, float delta_time)`
+  * `META_API MetaResult meta_engine_swap_and_poll(void* engine, MetaFrameSnapshot* out_snapshot)`
+* `meta_input_event.h` — `MetaInputEvent` (32 B, 16 B aligned) with `device_instance_id`, canonical W3C-aligned gamepad/mouse/VR enums, multi-touch (`META_INPUT_TOUCH`), and UTF-32 text (`META_INPUT_TEXT`).
+* `meta_pose_event.h` — `MetaPoseEvent` (48 B, 16 B aligned) with `device_instance_id`, `MetaPoseSlot`, RH Y-up position/quaternion, and `MetaPoseFlags`.
 
 ---
 
 ## 6. Code Documentation & Reviewability Standards
 
-Because this codebase is foundational and will undergo thorough human review, the AI agent must adhere strictly to these documentation rules:
-
-1. **Doxygen-Style Docblocks:** Every public class, struct, function, and C-ABI entry point must have a Doxygen comment (`/** ... */`) detailing:
-   * Purpose and responsibility.
-   * Thread-safety guarantees (e.g., *Main thread only*, *Lock-free worker safe*).
-   * Memory ownership (who allocates and who frees).
-2. **Inline "Why" Comments:** Complex data-oriented patterns (pointer swaps, SIMD alignment, archetype bitmask sorting, Jolt-to-EnTT syncing) must include concise inline comments explaining *why* the approach was chosen over a naive alternative.
-3. **Static Assertions:** Include `static_assert(sizeof(MetaRenderTransform) == 48, ...)` and alignment checks next to all C-ABI structs to catch ABI regressions immediately at compile time.
-4. **No Silent Failures:** Log clear, contextual error messages for missing `.glb`/`.wasm` files or malformed hierarchy trees. Do not swallow exceptions across the C-ABI boundary (`noexcept` + error codes).
+1. **Doxygen-Style Docblocks:** Every public struct, enum, class, and C-ABI entry point documents purpose, thread-safety guarantees, and memory ownership.
+2. **Inline "Why" Comments:** Complex data-oriented patterns (triple-buffer mailbox exchange, durable command LIFO->FIFO reversal, cache-line padding, O(1) `RootTag` hierarchy) explain *why* the pattern was chosen.
+3. **Static Assertions:** Compile-time `META_STATIC_ASSERT` guards pin sizes and alignments across C++20 and ISO C11.
+4. **No Silent Failures:** All errors route through `MetaLogCallback` (or stderr) and return explicit `MetaResult` error codes; exceptions never cross the C-ABI. Scene loading is transactional (full rollback on malformed input).
 
 ---
 
 ## 7. Phased Implementation Roadmap
 
-### Phase 1: Foundation & C-ABI Bridge (MVP)
+### Phase 1: Foundation, C-ABI v2 & Concurrency Core (Done)
 
-* Set up `CMakeLists.txt` with `FetchContent` for `EnTT`.
-* Implement `meta_engine_c_api.h`, double-buffered `MetaFrameSnapshot`, and hierarchy-to-world-transform flattening.
-* Build a minimal console test harness verifying `meta_swap_and_poll` outputs valid `MetaRenderTransform` arrays.
+* Declarative CMake build with `FetchContent` for EnTT (`PRIVATE`), `-fvisibility=hidden`, and `META_API` exports.
+* Versioned C-ABI v2 (`meta_engine_c_api.h`, `meta_input_event.h`, `meta_pose_event.h`), triple-buffered snapshots, durable command channel, cache-line-padded batched SPSC input & pose rings, cycle-safe O(1) `RootTag` hierarchy propagation, pre-batched `MetaRenderBatch` flattening, transactional scene loader, and ASan/UBSan/TSan-verified test suite.
 
 ### Phase 2: Physics Integration (Jolt Physics)
 
-* Integrate Jolt Physics via `FetchContent`.
-* Implement fixed-timestep accumulator (`60 Hz` default).
-* Implement two-way internal sync: `EnTT (Kinematic/Spawn) -> Jolt -> Step -> EnTT (Dynamic Transforms)`.
+* Integrate Jolt Physics via `FetchContent` (keeping it `PRIVATE`).
+* Implement fixed-timestep accumulator (`60 Hz` default) with `PrevWorldTransform` -> `WorldTransform` TRS interpolation by accumulator `alpha` during flattening so 120/144/240 Hz host displays render smoothly without judder.
+* Two-way internal sync: `EnTT (Kinematic/Spawn) -> Jolt -> Fixed Step -> EnTT (Dynamic Transforms)`.
+* Optional dedicated simulation worker thread driving `step()` concurrently with host `swap_and_poll()`.
 
 ### Phase 3: WASM System Execution
 
 * Embed `WAMR` or `Wasmtime`.
-* Implement the precalculated archetype/component graph loader (with runtime fallback if the optimization file is absent).
-* Implement bulk linear-memory copy, single-call `wasm_system_update`, and command buffer read-back.
+* Implement component-dependency graph loader (with runtime fallback when baked optimization metadata is absent).
+* Implement bulk linear-memory gather/scatter sync (respecting read-only vs read-write slices), single-call `wasm_system_update`, and command read-back.
 
 ### Phase 4: UI & Skeletal Animation
 
-* Integrate `RmlUi` with a custom `RenderInterface` that writes straight into the snapshot's `MetaUIVertex`, `ui_indices`, and `MetaUIDrawCommand` buffers.
-* Forward raw mouse/keyboard events from `meta_engine_push_input` to RmlUi.
-* Integrate `ozz-animation` to evaluate rigs and append flattened `MetaBoneMatrix` arrays.
+* Integrate `RmlUi` with a custom `RenderInterface` writing straight into `FrameBuffer::ui_vertices`, `ui_indices`, and `ui_commands`, driven by canonical mouse/keyboard/scroll/`META_INPUT_TEXT` events.
+* Integrate `ozz-animation` to evaluate rigs, append flattened `MetaBoneMatrix` arrays, and populate `MetaRenderTransform::bone_offset` / `bone_count` / `META_RENDER_SKINNED`.
 
-### Phase 5: Reference Host Binding (Unity)
+### Phase 5: Reference Host Binding (Unity — Reference Done)
 
-* Write a lightweight C# wrapper using `unsafe` pointers and `NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray`.
-* Render `MetaRenderTransform` batches via `Graphics.RenderMeshInstanced` using a Burst-compiled job to pack `Matrix4x4` arrays.
-* Implement async `.glb` loading (e.g., via `glTFast`) triggered by `META_CMD_REGISTER_ASSET`.
+* Zero-GC C# wrapper (`MetaNative.cs`, `MetaHost.cs`, `MetaInstancedRenderer.cs`, `MetaUnityDemo.cs`) validating ABI sizes, routing native logs to Unity console, converting canonical RH Y-Up -> Unity LH Y-Up inside a Burst `IJobParallelFor` writing to persistent 16-byte-aligned `NativeArray<Matrix4x4>`, and submitting pre-grouped `MetaRenderBatch` slices via `Graphics.RenderMeshInstanced`.
+* Future: async `.glb` loading via `glTFast` triggered by `META_CMD_REGISTER_ASSET`, plus gamepad/XR pose & haptic forwarding.
