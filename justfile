@@ -1,6 +1,9 @@
 # Build directory used for all targets.
 build_dir := "build"
 
+# Path to the existing Unity reference demo project.
+unity_project := "../../Unity/DemoEngine"
+
 # Default: show available recipes.
 default:
     @just --list
@@ -45,6 +48,13 @@ demo: build
 # Run the demo in scripted (CI-safe) auto mode.
 demo-auto n="260": build
     {{build_dir}}/meta_demo --auto {{n}}
+
+# Build Release and deploy the native plugin and C# bindings into the Unity demo.
+sync-unity: build-release
+    test -d {{unity_project}}/Assets
+    cp build-release/libmeta_engine.so {{unity_project}}/Assets/Plugins/x86_64/meta_engine.so
+    cp bindings/unity/MetaHost.cs bindings/unity/MetaInstancedRenderer.cs bindings/unity/MetaNative.cs bindings/unity/MetaUnityDemo.cs {{unity_project}}/Assets/MetaEngine/Scripts/
+    cp bindings/unity/meta_scene.txt {{unity_project}}/Assets/StreamingAssets/meta_scene.txt
 
 # Remove all build directories.
 clean:
