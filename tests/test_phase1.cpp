@@ -713,6 +713,84 @@ int main() {
     }
 #endif
 
+#if META_TEST_TRACK_ALLOCS
+    std::printf("== 9b. Allocation failure during step & poll: nothing lost or corrupted ==\n");
+    {
+        LogCapture cap;
+        const MetaEngineConfig cfg = make_config(nullptr, 0u, &capture_log_cb, &cap);
+
+        // poll(): every command must survive a failed poll.
+        uint32_t lossy_polls = 0u;
+        for (int64_t n = 0;; ++n) {
+            void* eng = meta_engine_create(&cfg);
+            auto* im = static_cast<meta::MetaEngine*>(eng);
+            im->register_asset(1u, "meshes/first_asset.glb");
+            meta_engine_step(eng, 1.0f / 60.0f);
+            im->register_asset(2u, "meshes/second_asset.glb");
+            meta_engine_step(eng, 1.0f / 60.0f);
+
+            MetaFrameSnapshot s{};
+            g_alloc_fail_after.store(n);
+            const MetaResult res = meta_engine_swap_and_poll(eng, &s);
+            const bool injected = g_alloc_fail_after.exchange(-1) < 0;
+            bool ok = true;
+            if (injected) {
+                ok = res == META_ERR_OUT_OF_MEMORY && s.frame_index == 2u && s.command_count == 0u;
+                meta_engine_swap_and_poll(eng, &s);
+            }
+            ok = ok && s.command_count == 2u && s.commands[0].handle_id == 1u &&
+                 std::strcmp(s.string_arena + s.commands[1].payload,
+                             "meshes/second_asset.glb") == 0;
+            lossy_polls += ok ? 0u : 1u;
+            meta_engine_destroy(eng);
+            if (!injected) {
+                break;
+            }
+        }
+        CHECK(lossy_polls == 0u, "commands lost at %u poll() failure points", lossy_polls);
+
+        // step(): 8 new entities (grows the command list) over 2 asset ids, one
+        // of them new (grows the batch bucket table).
+        uint32_t bad_frames = 0u;
+        for (int64_t n = 0;; ++n) {
+            void* eng = meta_engine_create(&cfg);
+            auto* im = static_cast<meta::MetaEngine*>(eng);
+            std::unordered_set<uint32_t> announced;
+            MetaFrameSnapshot s{};
+            auto poll = [&] {
+                meta_engine_swap_and_poll(eng, &s);
+                for (uint32_t i = 0; i < s.command_count; ++i) {
+                    if (s.commands[i].type == META_CMD_INSTANTIATE) {
+                        announced.insert(s.commands[i].handle_id);
+                    }
+                }
+            };
+            im->create_entity(TRS{}, 1u);
+            meta_engine_step(eng, 1.0f / 60.0f);
+            poll();
+            for (uint32_t i = 0; i < 8u; ++i) {
+                im->create_entity(TRS{}, 1u + i % 2u);
+            }
+            g_alloc_fail_after.store(n);
+            meta_engine_step(eng, 1.0f / 60.0f);
+            const bool injected = g_alloc_fail_after.exchange(-1) < 0;
+            meta_engine_step(eng, 1.0f / 60.0f); // the host carries on
+            poll();
+
+            bool ok = s.transform_count == 9u && s.batch_count == 2u;
+            for (uint32_t i = 0; ok && i < s.transform_count; ++i) {
+                ok = announced.count(s.transforms[i].render_handle) != 0u;
+            }
+            bad_frames += ok ? 0u : 1u;
+            meta_engine_destroy(eng);
+            if (!injected) {
+                break;
+            }
+        }
+        CHECK(bad_frames == 0u, "bad frame after %u step() failure points", bad_frames);
+    }
+#endif
+
     std::printf("== 10. Held keys: paired keys are independent; overflow releases them ==\n");
     {
         const MetaEngineConfig cfg = make_config(nullptr);
@@ -775,6 +853,48 @@ int main() {
         meta_engine_swap_and_poll(eng, &s);
         CHECK(s.command_count == 0u && s.transform_count == 0u, "duplicate asset id rejects scene");
         meta_engine_destroy(eng);
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    std::printf("== 11b. Scene loader: accepted and rejected float spellings ==\n");
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_tests_float";
+        std::filesystem::create_directories(dir);
+        const std::string root = dir.string();
+        LogCapture cap;
+        const MetaEngineConfig cfg = make_config(root.c_str(), 0u, &capture_log_cb, &cap);
+        // Loads one entity at x = `token`; false if the scene was rejected.
+        auto load_x = [&](const char* token, float& x) {
+            std::ofstream(dir / "meta_scene.txt") << "entity A pos " << token << " 0 0 asset 1\n";
+            void* eng = meta_engine_create(&cfg);
+            meta_engine_step(eng, 1.0f / 60.0f);
+            MetaFrameSnapshot s{};
+            meta_engine_swap_and_poll(eng, &s);
+            const bool loaded = s.transform_count == 1u;
+            if (loaded) {
+                x = s.transforms[0].px;
+            }
+            meta_engine_destroy(eng);
+            return loaded;
+        };
+
+        const struct {
+            const char* token;
+            float value;
+        } accepted[] = {{"7", 7.0f},       {"-2.5", -2.5f},     {".5", 0.5f},    {"5.", 5.0f},
+                        {"1e3", 1000.0f},  {"1.5E+2", 150.0f},  {"25e-1", 2.5f},
+                        {"0e-50", 0.0f}};
+        for (const auto& spelling : accepted) {
+            float x = 0.0f;
+            CHECK(load_x(spelling.token, x) && near(x, spelling.value), "'%s' misread",
+                  spelling.token);
+        }
+        for (const char* token : {"+1", "1,5", "1.5f", "1e", "1.2.3", "--1", ".", "0x10", "inf",
+                                  "nan", "1e39", "1e-40", "1e-50"}) {
+            float x = 0.0f;
+            CHECK(!load_x(token, x), "'%s' should be rejected", token);
+        }
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
     }

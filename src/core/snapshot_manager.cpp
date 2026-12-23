@@ -160,6 +160,22 @@ void SnapshotManager::poll(MetaFrameSnapshot* out) {
     host_commands_.clear();
     host_string_arena_.clear();
 
+    // Publish the state view before anything below can throw: a failed poll
+    // must still leave the host pointing at the buffer it now owns.
+    *out = buffers_[read_idx_].snapshot;
+
+    // Reserve for every releasable chunk before consuming any of them, so an
+    // allocation failure leaves all commands queued for the next poll.
+    size_t command_total = 0u;
+    size_t arena_total = 0u;
+    for (const CommandChunk* c = host_pending_head_;
+         c != nullptr && c->frame_index <= read_frame; c = c->next) {
+        command_total += c->commands.size();
+        arena_total += c->string_arena.size();
+    }
+    host_commands_.reserve(command_total);
+    host_string_arena_.reserve(arena_total);
+
     while (host_pending_head_ != nullptr && host_pending_head_->frame_index <= read_frame) {
         CommandChunk* chunk = host_pending_head_;
         host_pending_head_ = chunk->next;
@@ -185,8 +201,7 @@ void SnapshotManager::poll(MetaFrameSnapshot* out) {
         }
     }
 
-    // 4) Assemble host snapshot view (all pointers valid until next poll).
-    *out = buffers_[read_idx_].snapshot;
+    // 4) Attach the drained commands (all pointers valid until next poll).
     out->commands = host_commands_.empty() ? nullptr : host_commands_.data();
     out->command_count = static_cast<uint32_t>(host_commands_.size());
     out->string_arena = host_string_arena_.empty() ? nullptr : host_string_arena_.data();

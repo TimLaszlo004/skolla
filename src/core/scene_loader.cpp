@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <locale>
 #include <sstream>
 #include <string_view>
 #include <unordered_map>
@@ -79,17 +80,33 @@ std::string asset_uri(const std::string& line) {
     return line.substr(begin, line.find_last_not_of(kSpace, end - 1u) - begin + 1u);
 }
 
-/** @brief Strictly parses a locale-independent finite float via std::from_chars. */
+/**
+ * @brief Strictly parses a locale-independent finite float.
+ *
+ * Uses a classic-locale stream because floating-point std::from_chars is
+ * missing from older libc++ (Android NDK r28 and earlier, older Apple
+ * deployment targets). The character filter rejects what a stream would
+ * otherwise allow: a leading '+' and, on some libraries, hex and inf/nan.
+ */
 bool parse_float(const std::string& tok, float& out, const std::string& path, size_t line_no) {
     if (tok.empty()) {
         META_LOG_ERROR("scene %s:%zu: empty float token", path.c_str(), line_no);
         return false;
     }
     float value = 0.0f;
-    const char* begin = tok.data();
-    const char* end = tok.data() + tok.size();
-    const auto [ptr, ec] = std::from_chars(begin, end, value);
-    if (ec != std::errc{} || ptr != end || !std::isfinite(value)) {
+    bool valid = tok[0] != '+' && tok.find_first_not_of("0123456789.eE+-") == std::string::npos;
+    if (valid) {
+        std::istringstream iss(tok);
+        iss.imbue(std::locale::classic());
+        iss >> value;
+        // eof() means the whole token was consumed.
+        valid = !iss.fail() && iss.eof() && std::isfinite(value);
+        // Libraries disagree on values too small for a normal float, so reject
+        // them all: a scene must load the same way on every platform.
+        const bool nonzero = tok.find_first_of("123456789") < tok.find_first_of("eE");
+        valid = valid && (!nonzero || std::isnormal(value));
+    }
+    if (!valid) {
         META_LOG_ERROR("scene %s:%zu: '%s' is not a valid finite number", path.c_str(), line_no,
                        tok.c_str());
         return false;

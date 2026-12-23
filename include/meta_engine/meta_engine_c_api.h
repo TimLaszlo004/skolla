@@ -427,7 +427,9 @@ META_API MetaResult meta_engine_step(void* engine, float delta_time) META_NOEXCE
  *
  * @param engine        Handle from meta_engine_create().
  * @param out_snapshot  Non-NULL destination for the snapshot view.
- * @return META_OK on success, or an explicit MetaResult error code.
+ * @return META_OK on success, or an explicit MetaResult error code. On
+ *         META_ERR_OUT_OF_MEMORY, `out_snapshot` holds the current state with
+ *         no commands; they stay queued for a later poll.
  *
  * @note Thread-safety: host frame-boundary / render thread only; safe
  *       concurrently with meta_engine_step(), push_input(), and push_poses().

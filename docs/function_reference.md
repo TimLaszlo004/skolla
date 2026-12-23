@@ -115,9 +115,11 @@ internal C++ symbols hidden).
 
 ### `scene_loader.h` / `scene_loader.cpp` — Transactional Scene Loader
 
-* `parse_u32` and `parse_float` use locale-independent `std::from_chars` +
-  `std::isfinite` (immune to comma-decimal host locales, negatives, overflow,
-  `NaN`/`Inf`, and trailing garbage).
+* `parse_u32` uses `std::from_chars`; `parse_float` uses a classic-locale
+  stream plus a character filter and `std::isfinite` (floating-point
+  `std::from_chars` is missing from older libc++). Both are immune to
+  comma-decimal host locales and reject overflow and trailing garbage.
+  `parse_float` also rejects nonzero values below the normal float range.
 * `load_scene_file(engine, path)` — opens paths via UTF-8
   `std::filesystem::path`, strips UTF-8 BOM (`EF BB BF`) on line 1, parses and
   validates the entire file into staging vectors first, and commits only if

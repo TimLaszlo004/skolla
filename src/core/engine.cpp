@@ -249,7 +249,14 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         cmd.type = static_cast<uint32_t>(META_CMD_INSTANTIATE);
         cmd.handle_id = handle;
         cmd.secondary_id = uninitialized.get<const Renderable>(e).asset_id;
-        snapshots_.push_command(cmd);
+        try {
+            snapshots_.push_command(cmd);
+        } catch (...) {
+            // Otherwise the entity would be drawn under a handle the host was
+            // never told about. Without the component the next step retries.
+            registry_.remove<RenderHandle>(e);
+            throw;
+        }
         ++instantiated;
     }
     if (instantiated > 0u) {
@@ -286,23 +293,24 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         uint32_t bucket_idx = 0u;
         const auto it = batch_lookup_.find(batch_key);
         if (it == batch_lookup_.end()) {
+            // Bucket before lookup entry: if either allocation throws, the
+            // lookup never holds an index past the end of batch_buckets_.
             bucket_idx = static_cast<uint32_t>(batch_buckets_.size());
-            batch_lookup_.emplace(batch_key, bucket_idx);
             batch_buckets_.push_back(BatchBucket{
                 batch_key,
                 renderable.asset_id,
                 renderable.flags & render_flags::kCastShadows,
-                1u,
+                0u,
                 0u,
             });
-            active_buckets_.push_back(bucket_idx);
+            batch_lookup_.emplace(batch_key, bucket_idx);
         } else {
             bucket_idx = it->second;
-            if (batch_buckets_[bucket_idx].count == 0u) {
-                active_buckets_.push_back(bucket_idx);
-            }
-            ++batch_buckets_[bucket_idx].count;
         }
+        if (batch_buckets_[bucket_idx].count == 0u) {
+            active_buckets_.push_back(bucket_idx);
+        }
+        ++batch_buckets_[bucket_idx].count;
 
         MetaRenderTransform& out = flatten_scratch_.emplace_back();
         out.px = world.position.x;
