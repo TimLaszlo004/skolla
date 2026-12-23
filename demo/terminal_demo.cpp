@@ -126,6 +126,7 @@ private:
     double sim_time_ = 0.0;
     uint32_t frame_index_ = 0;
     float hold_[26]{};
+    bool sent_down_[26]{}; // key state last reported to the engine
 
     entt::entity star_{entt::null};
     entt::entity planet_{entt::null};
@@ -262,21 +263,27 @@ void Demo::spawn_meteor() {
 }
 
 void Demo::forward_input() {
+    // Report edges only: one PRESS when a key goes down, one RELEASE when it
+    // goes up, as the input contract expects.
     MetaInputEvent events[4]{};
     uint32_t count = 0;
     const struct {
-        uint32_t key;
+        char key;
         uint32_t code;
     } keys[] = {
         {'w', META_KEY_W}, {'a', META_KEY_A}, {'s', META_KEY_S}, {'d', META_KEY_D},
     };
     for (const auto& k : keys) {
-        if (hold_[k.key - 'a'] > 0.0f) {
-            MetaInputEvent& ev = events[count++];
-            ev.device_type = META_INPUT_KEYBOARD;
-            ev.code = k.code;
-            ev.action = META_INPUT_ACTION_PRESS;
+        const int slot = k.key - 'a';
+        const bool down = hold_[slot] > 0.0f;
+        if (down == sent_down_[slot]) {
+            continue;
         }
+        sent_down_[slot] = down;
+        MetaInputEvent& ev = events[count++];
+        ev.device_type = META_INPUT_KEYBOARD;
+        ev.code = k.code;
+        ev.action = down ? META_INPUT_ACTION_PRESS : META_INPUT_ACTION_RELEASE;
     }
     if (count > 0u) {
         (void)meta_engine_push_input(engine_, events, count,

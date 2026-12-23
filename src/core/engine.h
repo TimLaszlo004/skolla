@@ -27,6 +27,7 @@
 
 #include "core/demo_systems.h"
 #include "core/input_queue.h"
+#include "core/log.h"
 #include "core/snapshot_manager.h"
 #include "ecs/components.h"
 #include "meta_engine/meta_engine_c_api.h"
@@ -57,7 +58,7 @@ public:
      */
     explicit MetaEngine(const MetaEngineConfig& config);
 
-    ~MetaEngine();
+    ~MetaEngine() = default;
     MetaEngine(const MetaEngine&) = delete;
     MetaEngine& operator=(const MetaEngine&) = delete;
 
@@ -144,6 +145,9 @@ private:
     void try_load_project_scene_();
     uint32_t allocate_render_handle_() noexcept;
 
+    // Declared first: released last, and also when the constructor throws.
+    log::ScopedSink log_sink_;
+
     entt::registry registry_;
     std::vector<entt::entity> traversal_scratch_;
     std::vector<entt::entity> destroy_scratch_;
@@ -163,6 +167,7 @@ private:
 
     SnapshotManager snapshots_;
     InputQueue      input_queue_;
+    uint32_t        seen_input_drops_{0};
     PoseQueue       pose_queue_;
 
     AtomicStats stats_;
@@ -171,8 +176,6 @@ private:
 
     std::string     project_root_;
     bool            compiled_mode_{false};
-    MetaLogCallback log_callback_{nullptr};
-    void*           log_user_data_{nullptr};
 };
 
 } // namespace meta

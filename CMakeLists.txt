@@ -160,6 +160,7 @@ add_executable(meta_phase1_tests tests/test_phase1.cpp)
 target_link_libraries(meta_phase1_tests PRIVATE meta_engine_internal Threads::Threads)
 meta_apply_compile_flags(meta_phase1_tests)
 add_test(NAME phase1 COMMAND meta_phase1_tests)
+set_tests_properties(phase1 PROPERTIES TIMEOUT 60) # a deadlock regression fails, not hangs
 
 # ---------------------------------------------------------------------------
 # Interactive terminal demo: mock host driving the engine through the C-ABI.

@@ -64,14 +64,15 @@ internal C++ symbols hidden).
 
 ## Internal Core (`src/core/`)
 
-### `log.h` / `log.cpp` — Process-Global Reference-Counted Logger
+### `log.h` / `log.cpp` — Process-Global Logger
 
-* `register_sink(cb, user_data)` / `unregister_sink(cb, user_data)` —
-  reference-counted registration so sibling engine instances sharing a host
-  callback do not tear down each other's logging on destroy.
-* `emit(...)` / `emit_to(cb, user_data, ...)` — stack-buffered `vsnprintf`
-  formatting (zero heap allocations); `emit_to` routes create-time ABI errors
-  directly to `config->log_callback` when `struct_size` is valid.
+* `ScopedSink(callback, user_data)` — RAII, reference-counted registration.
+  `MetaEngine` holds one, so a throwing constructor cannot leak it. Removing the
+  last reference waits for calls running on other threads.
+* `emit(...)` / `emit_to(cb, user_data, ...)` — stack-buffered formatting.
+  Callbacks run without the logger mutex; a message logged from inside a
+  callback goes to `stderr`. `emit_to` reports create-time ABI errors to
+  `config->log_callback`.
 
 ### `math.h` — Dependency-Free RH Y-Up TRS Math
 

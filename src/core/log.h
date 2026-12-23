@@ -1,27 +1,42 @@
 /**
  * @file log.h
- * @brief Process-global, reference-counted thread-safe diagnostic logger with
- *        host callback routing (plan rule 6.4: no silent failures).
+ * @brief Process-global diagnostic logger with host callback routing
+ *        (plan rule 6.4: no silent failures).
  *
- * Multiple engine instances may register the same or different callbacks; each
- * (callback, user_data) pair is reference-counted so destroying one instance
- * never tears down logging for a sibling instance sharing the same sink.
+ * Callbacks run WITHOUT the logger mutex held, so they may call back into the
+ * engine and may take host locks. A message logged from inside a callback goes
+ * to stderr instead of recursing into it. Each (callback, user_data) pair is
+ * reference-counted; dropping the last reference waits for calls still running
+ * on other threads, after which user_data is safe to free.
  */
 
 #ifndef META_ENGINE_CORE_LOG_H
 #define META_ENGINE_CORE_LOG_H
 
+#include <memory>
+
 #include "meta_engine/meta_engine_c_api.h"
 
 namespace meta::log {
 
-/** @brief Registers (or increments refcount of) a host log sink. Thread-safe. */
-void register_sink(MetaLogCallback callback, void* user_data) noexcept;
+struct Sink;
 
-/** @brief Decrements refcount and removes a host log sink when it reaches 0. */
-void unregister_sink(MetaLogCallback callback, void* user_data) noexcept;
+/**
+ * @brief Keeps a host log callback registered for this object's lifetime.
+ *        RAII so that a throwing owner constructor cannot leak the sink.
+ */
+class ScopedSink {
+public:
+    ScopedSink(MetaLogCallback callback, void* user_data) noexcept;
+    ~ScopedSink();
+    ScopedSink(const ScopedSink&) = delete;
+    ScopedSink& operator=(const ScopedSink&) = delete;
 
-/** @brief Emits a formatted diagnostic message to the active sink (or stderr). */
+private:
+    std::shared_ptr<Sink> sink_; // null: no callback, or registration failed
+};
+
+/** @brief Emits a formatted diagnostic message to the newest sink (or stderr). */
 void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) noexcept
 #if defined(__GNUC__) || defined(__clang__)
     __attribute__((format(printf, 4, 5)))
@@ -30,7 +45,7 @@ void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) 
 
 /**
  * @brief Emits a formatted diagnostic message directly to an explicit callback
- *        (falling back to the active sink / stderr if `callback == nullptr`).
+ *        (falling back to the newest sink / stderr if `callback == nullptr`).
  *        Used for meta_engine_create() errors before engine construction.
  */
 void emit_to(MetaLogCallback callback, void* user_data, MetaLogLevel level,

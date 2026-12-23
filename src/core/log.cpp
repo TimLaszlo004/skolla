@@ -1,10 +1,12 @@
 /**
  * @file log.cpp
- * @brief Reference-counted, thread-safe diagnostic logger with host callback routing.
+ * @brief Thread-safe diagnostic logger with host callback routing.
  */
 
 #include "core/log.h"
 
+#include <algorithm>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -13,16 +15,66 @@
 
 namespace meta::log {
 
-namespace {
-
-struct SinkEntry {
+struct Sink {
     MetaLogCallback callback = nullptr;
     void*           user_data = nullptr;
-    uint32_t        refcount = 0;
+    uint32_t        refcount = 0; // ScopedSinks sharing this pair
+    uint32_t        running = 0;  // callback invocations in progress
 };
 
-std::mutex g_sink_mutex;
-std::vector<SinkEntry> g_sinks;
+namespace {
+
+std::mutex g_sink_mutex; // guards g_sinks and the Sink counters, never held during a callback
+std::condition_variable g_call_finished;
+std::vector<std::shared_ptr<Sink>> g_sinks;
+
+// The callbacks the current thread is inside, linked through stack frames.
+struct ActiveCall {
+    MetaLogCallback   callback;
+    void*             user_data;
+    const Sink*       sink; // null for emit_to() with an explicit callback
+    const ActiveCall* outer;
+};
+thread_local const ActiveCall* t_active_call = nullptr;
+
+bool inside_callback(MetaLogCallback callback, void* user_data) noexcept {
+    for (const ActiveCall* call = t_active_call; call != nullptr; call = call->outer) {
+        if (call->callback == callback && call->user_data == user_data) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void invoke(MetaLogCallback callback, void* user_data, const Sink* sink, MetaLogLevel level,
+            const char* message) noexcept {
+    const ActiveCall call{callback, user_data, sink, t_active_call};
+    t_active_call = &call;
+    callback(static_cast<uint32_t>(level), message, user_data);
+    t_active_call = call.outer;
+}
+
+void dispatch(MetaLogLevel level, const char* message) noexcept {
+    std::shared_ptr<Sink> sink;
+    {
+        std::lock_guard<std::mutex> lock(g_sink_mutex);
+        if (!g_sinks.empty() &&
+            !inside_callback(g_sinks.back()->callback, g_sinks.back()->user_data)) {
+            sink = g_sinks.back();
+            ++sink->running;
+        }
+    }
+    if (!sink) {
+        std::fprintf(stderr, "%s\n", message);
+        return;
+    }
+    invoke(sink->callback, sink->user_data, sink.get(), level, message);
+    {
+        std::lock_guard<std::mutex> lock(g_sink_mutex);
+        --sink->running;
+    }
+    g_call_finished.notify_all();
+}
 
 const char* level_tag(MetaLogLevel level) noexcept {
     switch (level) {
@@ -43,39 +95,44 @@ void format_message(char* out, size_t out_size, MetaLogLevel level, const char* 
 
 } // namespace
 
-void register_sink(MetaLogCallback callback, void* user_data) noexcept {
+ScopedSink::ScopedSink(MetaLogCallback callback, void* user_data) noexcept {
     if (callback == nullptr) {
         return;
     }
     try {
         std::lock_guard<std::mutex> lock(g_sink_mutex);
-        for (SinkEntry& entry : g_sinks) {
-            if (entry.callback == callback && entry.user_data == user_data) {
-                ++entry.refcount;
+        for (const std::shared_ptr<Sink>& existing : g_sinks) {
+            if (existing->callback == callback && existing->user_data == user_data) {
+                sink_ = existing;
+                ++sink_->refcount;
                 return;
             }
         }
-        g_sinks.push_back(SinkEntry{callback, user_data, 1u});
+        auto created = std::make_shared<Sink>(Sink{callback, user_data, 1u, 0u});
+        g_sinks.push_back(created);
+        sink_ = std::move(created);
     } catch (...) {
-        // Never throw from logger registration; fall back to stderr.
+        // Out of memory: stay unregistered and keep logging to stderr.
     }
 }
 
-void unregister_sink(MetaLogCallback callback, void* user_data) noexcept {
-    if (callback == nullptr) {
+ScopedSink::~ScopedSink() {
+    if (!sink_) {
         return;
     }
-    std::lock_guard<std::mutex> lock(g_sink_mutex);
-    for (auto it = g_sinks.begin(); it != g_sinks.end(); ++it) {
-        if (it->callback == callback && it->user_data == user_data) {
-            if (it->refcount > 1u) {
-                --it->refcount;
-            } else {
-                g_sinks.erase(it);
-            }
-            return;
-        }
+    std::unique_lock<std::mutex> lock(g_sink_mutex);
+    if (--sink_->refcount > 0u) {
+        return;
     }
+    g_sinks.erase(std::find(g_sinks.begin(), g_sinks.end(), sink_)); // no new calls start
+
+    // Calls on this thread's own stack (engine destroyed inside its callback)
+    // cannot finish while we wait, so only wait for the other threads.
+    uint32_t own_calls = 0u;
+    for (const ActiveCall* call = t_active_call; call != nullptr; call = call->outer) {
+        own_calls += (call->sink == sink_.get()) ? 1u : 0u;
+    }
+    g_call_finished.wait(lock, [&] { return sink_->running == own_calls; });
 }
 
 void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) noexcept {
@@ -84,14 +141,7 @@ void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) 
     va_start(args, fmt);
     format_message(formatted, sizeof(formatted), level, file, line, fmt, args);
     va_end(args);
-
-    std::lock_guard<std::mutex> lock(g_sink_mutex);
-    if (!g_sinks.empty()) {
-        const SinkEntry& active = g_sinks.back();
-        active.callback(static_cast<uint32_t>(level), formatted, active.user_data);
-    } else {
-        std::fprintf(stderr, "%s\n", formatted);
-    }
+    dispatch(level, formatted);
 }
 
 void emit_to(MetaLogCallback callback, void* user_data, MetaLogLevel level,
@@ -102,14 +152,12 @@ void emit_to(MetaLogCallback callback, void* user_data, MetaLogLevel level,
     format_message(formatted, sizeof(formatted), level, file, line, fmt, args);
     va_end(args);
 
-    std::lock_guard<std::mutex> lock(g_sink_mutex);
-    if (callback != nullptr) {
-        callback(static_cast<uint32_t>(level), formatted, user_data);
-    } else if (!g_sinks.empty()) {
-        const SinkEntry& active = g_sinks.back();
-        active.callback(static_cast<uint32_t>(level), formatted, active.user_data);
-    } else {
+    if (callback == nullptr) {
+        dispatch(level, formatted);
+    } else if (inside_callback(callback, user_data)) {
         std::fprintf(stderr, "%s\n", formatted);
+    } else {
+        invoke(callback, user_data, nullptr, level, formatted);
     }
 }
 

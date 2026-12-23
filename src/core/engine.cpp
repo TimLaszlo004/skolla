@@ -21,23 +21,15 @@ constexpr float kMaxDeltaTimeSeconds = 0.25f;
 } // namespace
 
 MetaEngine::MetaEngine(const MetaEngineConfig& config)
-    : project_root_(config.project_root_path != nullptr ? config.project_root_path : ""),
-      compiled_mode_(config.is_compiled_mode != 0u),
-      log_callback_(config.log_callback),
-      log_user_data_(config.log_user_data) {
-    if (log_callback_ != nullptr) {
-        log::register_sink(log_callback_, log_user_data_);
-    }
+    : log_sink_(config.log_callback, config.log_user_data),
+      project_root_(config.project_root_path != nullptr ? config.project_root_path : ""),
+      compiled_mode_(config.is_compiled_mode != 0u) {
     if (project_root_.empty()) {
         META_LOG_WARN("engine created without a project root; "
                       "content-driven features (wasm/hierarchy/UI files) will be unavailable");
     } else {
         try_load_project_scene_();
     }
-}
-
-MetaEngine::~MetaEngine() {
-    log::unregister_sink(log_callback_, log_user_data_);
 }
 
 void MetaEngine::try_load_project_scene_() {
@@ -206,6 +198,9 @@ MetaResult MetaEngine::step(float delta_time) {
     stats_.last_delta_time.store(delta_time, std::memory_order_relaxed);
 
     // 1) Drain staged input and 6DOF pose queues in one bulk pass each.
+    //    Read the drop count BEFORE draining, so that everything staged ahead
+    //    of an observed drop has been processed by the end of this step.
+    const uint32_t input_drops = input_queue_.dropped();
     const uint32_t drained_in = input_queue_.drain_batch(drained_events_);
     if (drained_in > 0u) {
         stats_.inputs_processed.fetch_add(drained_in, std::memory_order_relaxed);
@@ -218,6 +213,14 @@ MetaResult MetaEngine::step(float delta_time) {
     // 2) Placeholder gameplay systems (WASM batch runtime in Phase 3).
     demo::update_wave_system(registry_, demo_state_, delta_time, drained_events_);
     demo::update_orbit_system(registry_, delta_time);
+    if (input_drops != seen_input_drops_) {
+        // A dropped RELEASE would leave its key held forever. Release all
+        // keys AFTER the batch, so a queued PRESS cannot set them again.
+        META_LOG_WARN("input queue overflow: %u events dropped, releasing held keys",
+                      input_drops - seen_input_drops_);
+        demo_state_.held_mask = 0u;
+        seen_input_drops_ = input_drops;
+    }
 
     // 3) Hierarchy propagation: local -> world transforms.
     hierarchy::update_world_transforms(registry_, traversal_scratch_);

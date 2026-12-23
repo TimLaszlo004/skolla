@@ -137,6 +137,12 @@ typedef enum MetaLogLevel {
  *
  * @note Thread-safety: may be invoked from the main, simulation, or input
  *       producer thread; the callback must be thread-safe and must not throw.
+ * @note Routing is process-global: with several engines, messages go to the
+ *       most recently registered callback, whichever engine produced them.
+ * @note No engine lock is held during the call. A message logged from inside
+ *       the callback goes to stderr instead of re-entering it.
+ * @note meta_engine_destroy() waits for calls running on other threads, so do
+ *       not call it while holding a lock that the callback acquires.
  */
 typedef void (*MetaLogCallback)(uint32_t level, const char* message, void* user_data);
 
@@ -145,6 +151,9 @@ typedef void (*MetaLogCallback)(uint32_t level, const char* message, void* user_
  *
  * Always zero-initialize, then set `abi_version = META_ENGINE_ABI_VERSION`
  * and `struct_size = (uint32_t)sizeof(MetaEngineConfig)`.
+ *
+ * Fields are only ever appended, never reordered: meta_engine_create reads
+ * log_callback from a config of another ABI version to report the mismatch.
  */
 typedef struct MetaEngineConfig {
     uint32_t        abi_version;        /**< Must equal META_ENGINE_ABI_VERSION. */

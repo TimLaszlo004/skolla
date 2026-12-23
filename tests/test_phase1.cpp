@@ -5,6 +5,7 @@
  */
 
 #include <atomic>
+#include <chrono>
 #include <clocale>
 #include <cmath>
 #include <cstdio>
@@ -13,7 +14,9 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <new>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -30,11 +33,17 @@
 namespace {
 std::atomic<bool> g_track_allocs{false};
 std::atomic<uint64_t> g_alloc_count{0};
+// >= 0: that many allocations succeed, then exactly one throws bad_alloc.
+std::atomic<int64_t> g_alloc_fail_after{-1};
 } // namespace
 
 void* operator new(std::size_t size) {
     if (g_track_allocs.load(std::memory_order_relaxed)) {
         g_alloc_count.fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (g_alloc_fail_after.load(std::memory_order_relaxed) >= 0 &&
+        g_alloc_fail_after.fetch_sub(1, std::memory_order_relaxed) == 0) {
+        throw std::bad_alloc();
     }
     if (size == 0u) {
         size = 1u;
@@ -46,8 +55,14 @@ void* operator new(std::size_t size) {
     return p;
 }
 
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+// noinline: otherwise GCC pairs an inlined free() with operator new and warns.
+#if defined(__GNUC__)
+#define META_TEST_NOINLINE __attribute__((noinline))
+#else
+#define META_TEST_NOINLINE
+#endif
+META_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
+META_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 #else
 #define META_TEST_TRACK_ALLOCS 0
 #endif
@@ -122,6 +137,40 @@ void capture_log_cb(uint32_t level, const char* /*message*/, void* user_data) {
     cap->count.fetch_add(1u, std::memory_order_relaxed);
     if (level == META_LOG_LEVEL_ERROR) {
         cap->error_count.fetch_add(1u, std::memory_order_relaxed);
+    }
+}
+
+// Log callback that calls back into the engine from inside the callback.
+struct ReentrantSink {
+    std::atomic<uint32_t> calls{0};
+    void* destroy_on_next_call = nullptr;
+};
+
+void reentrant_log_cb(uint32_t /*level*/, const char* /*message*/, void* user_data) {
+    auto* sink = static_cast<ReentrantSink*>(user_data);
+    sink->calls.fetch_add(1u);
+    meta_engine_step(nullptr, 0.0f); // logs from inside the callback
+    const MetaEngineConfig inner = make_config(".");
+    meta_engine_destroy(meta_engine_create(&inner));
+    if (sink->destroy_on_next_call != nullptr) {
+        void* engine = sink->destroy_on_next_call;
+        sink->destroy_on_next_call = nullptr;
+        meta_engine_destroy(engine);
+    }
+}
+
+// Log callback that takes a host lock, but only on one designated thread.
+struct HostLockSink {
+    std::mutex host_lock;
+    std::atomic<std::thread::id> locking_thread{};
+    std::atomic<bool> inside{false};
+};
+
+void host_lock_log_cb(uint32_t /*level*/, const char* /*message*/, void* user_data) {
+    auto* sink = static_cast<HostLockSink*>(user_data);
+    if (std::this_thread::get_id() == sink->locking_thread.load()) {
+        sink->inside.store(true);
+        std::lock_guard<std::mutex> lock(sink->host_lock);
     }
 }
 
@@ -619,6 +668,179 @@ int main() {
               "exact durable DESTROY count (%u vs %d)", host_destroys.load(), kSimSteps);
 
         meta_engine_destroy(mt_eng);
+    }
+
+    std::printf("== 9. Allocation failure during create: no leaked sink, no partial scene ==\n");
+#if META_TEST_TRACK_ALLOCS
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_tests_oom";
+        std::filesystem::create_directories(dir);
+        {
+            std::ofstream f(dir / "meta_scene.txt");
+            f << "asset 1 first\n"
+              << "entity A asset 1\n"
+              << "asset 2 " << std::string(600, 'x') << "\n" // grows the line buffer mid-file
+              << "entity B asset 1\n";
+        }
+        const std::string root = dir.string();
+        static LogCapture cap; // static: a leaked sink must not dangle
+        const MetaEngineConfig cfg = make_config(root.c_str(), 0u, &capture_log_cb, &cap);
+        uint32_t leaked_sinks = 0u;
+        uint32_t partial_scenes = 0u;
+        for (int64_t n = 0;; ++n) {
+            g_alloc_fail_after.store(n);
+            void* eng = meta_engine_create(&cfg);
+            const bool injected = g_alloc_fail_after.exchange(-1) < 0;
+            if (eng != nullptr) {
+                meta_engine_step(eng, 1.0f / 60.0f);
+                MetaFrameSnapshot s{};
+                meta_engine_swap_and_poll(eng, &s);
+                partial_scenes += (s.transform_count != 0u && s.transform_count != 2u) ? 1u : 0u;
+                meta_engine_destroy(eng);
+            }
+            // With every engine gone, nothing may still be routed to the callback.
+            const uint32_t before = cap.count.load();
+            meta_engine_step(nullptr, 0.0f);
+            leaked_sinks += (cap.count.load() != before) ? 1u : 0u;
+            if (!injected) {
+                break;
+            }
+        }
+        CHECK(leaked_sinks == 0u, "log sink left registered after %u failure points", leaked_sinks);
+        CHECK(partial_scenes == 0u, "partial scene committed at %u failure points", partial_scenes);
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+#endif
+
+    std::printf("== 10. Held keys: paired keys are independent; overflow releases them ==\n");
+    {
+        const MetaEngineConfig cfg = make_config(nullptr);
+        void* eng = meta_engine_create(&cfg);
+        auto* im = static_cast<meta::MetaEngine*>(eng);
+        auto key = [&](uint32_t code, uint32_t action) {
+            const MetaInputEvent ev = make_event(META_INPUT_KEYBOARD, code, action);
+            return meta_engine_push_input(eng, &ev, 1u, sizeof(MetaInputEvent));
+        };
+
+        key(META_KEY_W, META_INPUT_ACTION_PRESS);
+        key(META_KEY_UP, META_INPUT_ACTION_PRESS);
+        meta_engine_step(eng, 0.1f);
+        key(META_KEY_UP, META_INPUT_ACTION_RELEASE);
+        meta_engine_step(eng, 0.1f);
+        const float amplitude = im->demo_state().amplitude;
+        meta_engine_step(eng, 0.1f);
+        CHECK(im->demo_state().amplitude > amplitude, "releasing Up keeps the held W active");
+        key(META_KEY_W, META_INPUT_ACTION_RELEASE);
+        meta_engine_step(eng, 0.1f);
+
+        // Fill the queue behind a PRESS so that the matching RELEASE is dropped.
+        key(META_KEY_W, META_INPUT_ACTION_PRESS);
+        const std::vector<MetaInputEvent> filler(
+            meta::InputQueue::kCapacity - 1u,
+            make_event(META_INPUT_MOUSE, 0u, META_INPUT_ACTION_MOVE));
+        meta_engine_push_input(eng, filler.data(), static_cast<uint32_t>(filler.size()),
+                               sizeof(MetaInputEvent));
+        CHECK(key(META_KEY_W, META_INPUT_ACTION_RELEASE) == META_ERR_QUEUE_FULL, "RELEASE dropped");
+        meta_engine_step(eng, 0.1f);
+        CHECK(im->demo_state().held_mask == 0u, "held keys released after an overflow");
+        meta_engine_destroy(eng);
+    }
+
+    std::printf("== 11. Scene loader: URI whitespace and duplicate asset ids ==\n");
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_tests_uri";
+        std::filesystem::create_directories(dir);
+        const std::string root = dir.string();
+        const MetaEngineConfig cfg = make_config(root.c_str());
+        auto write_scene = [&](const char* text) {
+            std::ofstream f(dir / "meta_scene.txt", std::ios::binary);
+            f << text;
+        };
+
+        write_scene("asset 1 models/My  Big\tRock#2.glb   # comment\r\nentity A asset 1\r\n");
+        void* eng = meta_engine_create(&cfg);
+        meta_engine_step(eng, 1.0f / 60.0f);
+        MetaFrameSnapshot s{};
+        meta_engine_swap_and_poll(eng, &s);
+        const MetaCommand* reg = find_command(s, META_CMD_REGISTER_ASSET);
+        CHECK(reg != nullptr &&
+                  std::strcmp(s.string_arena + reg->payload, "models/My  Big\tRock#2.glb") == 0,
+              "URI kept verbatim; trailing comment and CRLF removed");
+        meta_engine_destroy(eng);
+
+        write_scene("asset 1 a.glb\nasset 1 b.glb\nentity A asset 1\n");
+        eng = meta_engine_create(&cfg);
+        meta_engine_step(eng, 1.0f / 60.0f);
+        meta_engine_swap_and_poll(eng, &s);
+        CHECK(s.command_count == 0u && s.transform_count == 0u, "duplicate asset id rejects scene");
+        meta_engine_destroy(eng);
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    // Last on purpose: a regression here deadlocks (CTest TIMEOUT catches it).
+    std::printf("== 12. Log callback: runs unlocked, may re-enter, destroy waits for it ==\n");
+    {
+        static ReentrantSink reentrant;
+        const MetaEngineConfig cfg = make_config(nullptr, 0u, &reentrant_log_cb, &reentrant);
+        void* eng = meta_engine_create(&cfg);
+        CHECK(reentrant.calls.load() == 1u, "nested messages do not recurse into the callback");
+
+        // The stride error is logged and returns without touching the engine again.
+        reentrant.destroy_on_next_call = eng;
+        const MetaInputEvent ev{};
+        meta_engine_push_input(eng, &ev, 1u, 16u);
+        CHECK(reentrant.destroy_on_next_call == nullptr, "engine destroyed inside its own callback");
+        const uint32_t calls = reentrant.calls.load();
+        meta_engine_step(nullptr, 0.0f);
+        CHECK(reentrant.calls.load() == calls, "no calls after the engine is destroyed");
+    }
+    {
+        // Thread A: inside the callback, waiting for the host lock.
+        // This thread: holds the host lock and calls something that logs.
+        static HostLockSink sink;
+        const MetaEngineConfig cfg = make_config(nullptr, 0u, &host_lock_log_cb, &sink);
+        void* eng = meta_engine_create(&cfg);
+        std::thread logger;
+        {
+            std::lock_guard<std::mutex> lock(sink.host_lock);
+            logger = std::thread([] {
+                sink.locking_thread.store(std::this_thread::get_id());
+                meta_engine_step(nullptr, 0.0f);
+            });
+            while (!sink.inside.load()) {
+                std::this_thread::yield();
+            }
+            meta_engine_step(nullptr, 0.0f);
+        }
+        logger.join();
+        CHECK(true, "no deadlock between a host lock and the logger");
+
+        // destroy() must not return while another thread is inside the callback.
+        sink.inside.store(false);
+        std::atomic<bool> destroyed{false};
+        std::thread blocked;
+        std::thread destroyer;
+        {
+            std::lock_guard<std::mutex> lock(sink.host_lock);
+            blocked = std::thread([] {
+                sink.locking_thread.store(std::this_thread::get_id());
+                meta_engine_step(nullptr, 0.0f);
+            });
+            while (!sink.inside.load()) {
+                std::this_thread::yield();
+            }
+            destroyer = std::thread([&] {
+                meta_engine_destroy(eng);
+                destroyed.store(true);
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            CHECK(!destroyed.load(), "destroy waits for the running callback");
+        }
+        blocked.join();
+        destroyer.join();
+        CHECK(destroyed.load(), "destroy completes once the callback returns");
     }
 
     meta_engine_destroy(engine);

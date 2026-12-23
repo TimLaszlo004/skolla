@@ -10,7 +10,9 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/engine.h"
@@ -56,6 +58,25 @@ std::vector<std::string> tokenize(const std::string& line) {
         out.push_back(std::move(tok));
     }
     return out;
+}
+
+/**
+ * @brief The asset line from its third token on: inner whitespace kept verbatim,
+ *        trailing comment and whitespace removed. Requires at least 3 tokens.
+ */
+std::string asset_uri(const std::string& line) {
+    constexpr std::string_view kSpace = " \t\r\n\v\f";
+    size_t begin = line.find_first_not_of(kSpace);
+    for (int skipped = 0; skipped < 2; ++skipped) {
+        begin = line.find_first_not_of(kSpace, line.find_first_of(kSpace, begin));
+    }
+    // As in tokenize(), only a '#' that starts a token begins a comment.
+    size_t end = begin + 1u;
+    while (end < line.size() &&
+           !(line[end] == '#' && kSpace.find(line[end - 1u]) != std::string_view::npos)) {
+        ++end;
+    }
+    return line.substr(begin, line.find_last_not_of(kSpace, end - 1u) - begin + 1u);
 }
 
 /** @brief Strictly parses a locale-independent finite float via std::from_chars. */
@@ -112,6 +133,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     // Phase 1: Parse and validate the ENTIRE file into staging vectors.
     // Nothing in `engine` is mutated until the whole file is verified clean.
     std::vector<ParsedAsset> parsed_assets;
+    std::unordered_set<uint32_t> asset_ids;
     std::vector<ParsedWaveGrid> parsed_grids;
     std::vector<ParsedEntity> parsed_entities;
     std::unordered_map<std::string, int32_t> name_to_index;
@@ -141,12 +163,12 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 failed = true;
                 break;
             }
-            std::string uri = t[2];
-            for (size_t i = 3; i < t.size(); ++i) {
-                uri += ' ';
-                uri += t[i];
+            if (!asset_ids.insert(id).second) {
+                META_LOG_ERROR("scene %s:%zu: duplicate asset id %u", path.c_str(), line_no, id);
+                failed = true;
+                break;
             }
-            parsed_assets.push_back(ParsedAsset{id, std::move(uri)});
+            parsed_assets.push_back(ParsedAsset{id, asset_uri(line)});
             continue;
         }
 
@@ -254,8 +276,15 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         break;
     }
 
+    // getline() swallows allocation and I/O errors into badbit; without this
+    // check a half-read scene would be committed.
+    if (!failed && file.bad()) {
+        META_LOG_ERROR("scene %s: read failed after line %zu", path.c_str(), line_no);
+        failed = true;
+    }
+
     if (failed) {
-        META_LOG_ERROR("scene load aborted (rolled back): %s is malformed", path.c_str());
+        META_LOG_ERROR("scene load aborted (rolled back): %s", path.c_str());
         return 0u;
     }
 

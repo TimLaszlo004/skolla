@@ -15,27 +15,23 @@ namespace {
 constexpr double kTwoPi = 6.28318530717958647692;
 constexpr float  kTwoPiF = 6.2831853f;
 
-constexpr uint32_t kBitRaise = 1u << 0;
-constexpr uint32_t kBitLower = 1u << 1;
-constexpr uint32_t kBitSlow  = 1u << 2;
-constexpr uint32_t kBitFast  = 1u << 3;
+// One bit per physical key, so releasing Up does not cancel a still-held W.
+constexpr uint32_t kRaiseKeys = 0x03u; // W, Up
+constexpr uint32_t kLowerKeys = 0x0Cu; // S, Down
+constexpr uint32_t kSlowKeys  = 0x30u; // A, Left
+constexpr uint32_t kFastKeys  = 0xC0u; // D, Right
 
 uint32_t key_to_bit(uint32_t code) noexcept {
     switch (code) {
-    case META_KEY_W:
-    case META_KEY_UP:
-        return kBitRaise;
-    case META_KEY_S:
-    case META_KEY_DOWN:
-        return kBitLower;
-    case META_KEY_A:
-    case META_KEY_LEFT:
-        return kBitSlow;
-    case META_KEY_D:
-    case META_KEY_RIGHT:
-        return kBitFast;
-    default:
-        return 0u;
+    case META_KEY_W:     return 1u << 0;
+    case META_KEY_UP:    return 1u << 1;
+    case META_KEY_S:     return 1u << 2;
+    case META_KEY_DOWN:  return 1u << 3;
+    case META_KEY_A:     return 1u << 4;
+    case META_KEY_LEFT:  return 1u << 5;
+    case META_KEY_D:     return 1u << 6;
+    case META_KEY_RIGHT: return 1u << 7;
+    default:             return 0u;
     }
 }
 } // namespace
@@ -64,16 +60,16 @@ void update_wave_system(entt::registry& registry, DemoState& state, float dt,
     }
 
     const uint32_t active = state.held_mask | pressed_this_frame;
-    if ((active & kBitRaise) != 0u) {
+    if ((active & kRaiseKeys) != 0u) {
         state.amplitude += 0.8f * dt;
     }
-    if ((active & kBitLower) != 0u) {
+    if ((active & kLowerKeys) != 0u) {
         state.amplitude -= 0.8f * dt;
     }
-    if ((active & kBitSlow) != 0u) {
+    if ((active & kSlowKeys) != 0u) {
         state.travel_speed -= 1.0f * dt;
     }
-    if ((active & kBitFast) != 0u) {
+    if ((active & kFastKeys) != 0u) {
         state.travel_speed += 1.0f * dt;
     }
 

@@ -46,7 +46,7 @@ public:
         if (tail - head_cache_ >= kCapacity) {
             head_cache_ = head_.load(std::memory_order_acquire);
             if (tail - head_cache_ >= kCapacity) {
-                dropped_.fetch_add(1u, std::memory_order_relaxed);
+                dropped_.fetch_add(1u, std::memory_order_release);
                 return false;
             }
         }
@@ -86,7 +86,7 @@ public:
         }
         const uint32_t overflow = count - to_push;
         if (overflow > 0u) {
-            dropped_.fetch_add(overflow, std::memory_order_relaxed);
+            dropped_.fetch_add(overflow, std::memory_order_release);
         }
         return to_push;
     }
@@ -140,9 +140,10 @@ public:
         return available;
     }
 
-    /** @brief Monotonic count of dropped items due to full ring. */
+    /** @brief Count of items dropped due to a full ring. Acquire: items staged
+     *         before an observed drop are visible to a following drain. */
     [[nodiscard]] uint32_t dropped() const noexcept {
-        return dropped_.load(std::memory_order_relaxed);
+        return dropped_.load(std::memory_order_acquire);
     }
 
 private:

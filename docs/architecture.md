@@ -91,6 +91,9 @@ meta_engine_swap_and_poll(): atomic exchange mailbox_ -> read_idx_ (if newer)
   parameters packed directly into integer fields (`handle_id = device_instance_id`,
   `secondary_id = (MetaHapticSlot << 16) | amplitude_u16`, `payload = duration_ms`)
   so binary data is never read unaligned from `string_arena`.
+* **Overflow:** a full `InputQueue` drops events (`META_ERR_QUEUE_FULL`). The
+  next `step()` logs it and releases all held keys, so a lost `RELEASE` cannot
+  leave a key stuck.
 * **ABI Versioning & Evolution:** `meta_engine_create` checks `abi_version` and
   `struct_size`; `push_input` / `push_poses` check `event_stride`. Reserved
   fields are consumed before growing structs; host bindings ship in lockstep
