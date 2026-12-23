@@ -77,6 +77,83 @@ typedef enum MetaInputModifier {
     META_MOD_NUMLOCK  = 1u << 4
 } MetaInputModifier;
 
+/**
+ * @brief Canonical physical keyboard key codes (USB HID Usage Page 0x07
+ *        aligned; MetaInputEvent::code for META_INPUT_KEYBOARD).
+ *
+ * Hosts translate their native key enums (Unity Key, Godot Key, SDL_Scancode,
+ * Win32/X11) into these canonical values so gameplay systems behave identically
+ * across every host engine and keyboard layout.
+ */
+typedef enum MetaKeyCode {
+    META_KEY_UNKNOWN     = 0,
+    META_KEY_A           = 4,
+    META_KEY_B           = 5,
+    META_KEY_C           = 6,
+    META_KEY_D           = 7,
+    META_KEY_E           = 8,
+    META_KEY_F           = 9,
+    META_KEY_G           = 10,
+    META_KEY_H           = 11,
+    META_KEY_I           = 12,
+    META_KEY_J           = 13,
+    META_KEY_K           = 14,
+    META_KEY_L           = 15,
+    META_KEY_M           = 16,
+    META_KEY_N           = 17,
+    META_KEY_O           = 18,
+    META_KEY_P           = 19,
+    META_KEY_Q           = 20,
+    META_KEY_R           = 21,
+    META_KEY_S           = 22,
+    META_KEY_T           = 23,
+    META_KEY_U           = 24,
+    META_KEY_V           = 25,
+    META_KEY_W           = 26,
+    META_KEY_X           = 27,
+    META_KEY_Y           = 28,
+    META_KEY_Z           = 29,
+    META_KEY_1           = 30,
+    META_KEY_2           = 31,
+    META_KEY_3           = 32,
+    META_KEY_4           = 33,
+    META_KEY_5           = 34,
+    META_KEY_6           = 35,
+    META_KEY_7           = 36,
+    META_KEY_8           = 37,
+    META_KEY_9           = 38,
+    META_KEY_0           = 39,
+    META_KEY_ENTER       = 40,
+    META_KEY_ESCAPE      = 41,
+    META_KEY_BACKSPACE   = 42,
+    META_KEY_TAB         = 43,
+    META_KEY_SPACE       = 44,
+    META_KEY_F1          = 58,
+    META_KEY_F2          = 59,
+    META_KEY_F3          = 60,
+    META_KEY_F4          = 61,
+    META_KEY_F5          = 62,
+    META_KEY_F6          = 63,
+    META_KEY_F7          = 64,
+    META_KEY_F8          = 65,
+    META_KEY_F9          = 66,
+    META_KEY_F10         = 67,
+    META_KEY_F11         = 68,
+    META_KEY_F12         = 69,
+    META_KEY_RIGHT       = 79,
+    META_KEY_LEFT        = 80,
+    META_KEY_DOWN        = 81,
+    META_KEY_UP          = 82,
+    META_KEY_LEFT_CTRL   = 224,
+    META_KEY_LEFT_SHIFT  = 225,
+    META_KEY_LEFT_ALT    = 226,
+    META_KEY_LEFT_META   = 227,
+    META_KEY_RIGHT_CTRL  = 228,
+    META_KEY_RIGHT_SHIFT = 229,
+    META_KEY_RIGHT_ALT   = 230,
+    META_KEY_RIGHT_META  = 231
+} MetaKeyCode;
+
 /** @brief Canonical mouse buttons (MetaInputEvent::code for META_INPUT_MOUSE). */
 typedef enum MetaMouseButton {
     META_MOUSE_PRIMARY   = 0, /**< Left button. */

@@ -47,8 +47,9 @@ internal C++ symbols hidden).
 
 * `MetaInputDeviceType` (`KEYBOARD`, `MOUSE`, `GAMEPAD`, `TOUCH`, `VR`, `TEXT`),
   `MetaInputAction` (`RELEASE`, `PRESS`, `REPEAT`, `MOVE`, `SCROLL`),
-  `MetaInputModifier`, and canonical enums (`MetaMouseButton`, W3C-aligned
-  `MetaGamepadButton`/`MetaGamepadAxis`, `MetaVRButton`/`MetaVRAxis`).
+  `MetaInputModifier`, and canonical enums (`MetaKeyCode` USB-HID aligned,
+  `MetaMouseButton`, W3C-aligned `MetaGamepadButton`/`MetaGamepadAxis`,
+  `MetaVRButton`/`MetaVRAxis`).
 * `MetaInputEvent` (32 B, 16 B aligned) — includes `device_instance_id` for
   multi-gamepad, VR hand, and multi-touch finger separation.
 
@@ -63,12 +64,14 @@ internal C++ symbols hidden).
 
 ## Internal Core (`src/core/`)
 
-### `log.h` / `log.cpp` — Thread-Safe Host-Routable Logger
+### `log.h` / `log.cpp` — Process-Global Reference-Counted Logger
 
-* `set_sink(cb, user_data)` / `clear_sink_if_matches(cb, user_data)` — safely
-  installs/removes the host `MetaLogCallback` (reverts to `stderr` when NULL).
-* `emit(level, file, line, fmt, ...)` — stack-buffered `vsnprintf` formatting
-  (zero heap allocations) dispatched under a cold-path mutex.
+* `register_sink(cb, user_data)` / `unregister_sink(cb, user_data)` —
+  reference-counted registration so sibling engine instances sharing a host
+  callback do not tear down each other's logging on destroy.
+* `emit(...)` / `emit_to(cb, user_data, ...)` — stack-buffered `vsnprintf`
+  formatting (zero heap allocations); `emit_to` routes create-time ABI errors
+  directly to `config->log_callback` when `struct_size` is valid.
 
 ### `math.h` — Dependency-Free RH Y-Up TRS Math
 
@@ -92,28 +95,32 @@ internal C++ symbols hidden).
 * `begin_write()` — returns simulation-owned `buffers_[write_idx_]` cleared.
 * `push_command(cmd)` / `push_register_asset(id, uri)` — appends to a lazily
   acquired/recycled `CommandChunk` (zero allocations on command-free frames).
-* `commit_write(frame_index)` — populates snapshot pointers, pushes any
-  non-empty `CommandChunk` onto atomic `pending_cmd_head_` (ABA-free single
-  producer), and atomically exchanges `write_idx_ | kDirtyBit` into `mailbox_`.
+* `commit_write(frame_index)` — populates snapshot pointers, stamps
+  `frame_index` on any non-empty `CommandChunk` and pushes it onto atomic
+  `pending_cmd_head_` (ABA-free single producer), then atomically exchanges
+  `write_idx_ | kDirtyBit` into `mailbox_`.
 * `poll(out)` — swaps `read_idx_` with `mailbox_` only when `kDirtyBit` is set
-  (never flips backward), steals `pending_cmd_head_` in one atomic exchange,
-  reverses LIFO->FIFO, patches `REGISTER_ASSET` arena offsets into host-owned
-  storage, recycles chunks via an SPSC ring, and fills `*out`.
+  (never flips backward), steals `pending_cmd_head_`, reverses LIFO->FIFO into
+  a host-owned pending queue, releases only chunks with
+  `chunk->frame_index <= read_frame`, patches `REGISTER_ASSET` arena offsets,
+  recycles chunks via an SPSC ring, and fills `*out`.
 
 ### `demo_systems.h` / `demo_systems.cpp` — Phase 1 Placeholder Gameplay
 
-* `update_wave_system` — double-precision simulation clock with `fmod` phase
-  wrapping, filters strictly for `META_INPUT_KEYBOARD`, updates `DemoWave` Y.
+* `update_wave_system` — tracks held canonical `MetaKeyCode` keys from
+  `PRESS`/`RELEASE` edge events, integrates wave `phase += travel_speed * dt`
+  incrementally (continuous across speed changes), updates `DemoWave` Y.
 * `update_orbit_system` — advances wrapped `DemoOrbit` angles in local space.
 
 ### `scene_loader.h` / `scene_loader.cpp` — Transactional Scene Loader
 
-* `parse_u32` (`std::from_chars`) and `parse_float` (`std::strtof` + full-token
-  check + `std::isfinite`) reject negatives, overflow, `NaN`/`Inf`, and
-  trailing garbage.
-* `load_scene_file(engine, path)` — parses and validates the entire file into
-  staging vectors first; commits assets and entities only if every line is
-  valid (clean rollback with zero leaked state on any error).
+* `parse_u32` and `parse_float` use locale-independent `std::from_chars` +
+  `std::isfinite` (immune to comma-decimal host locales, negatives, overflow,
+  `NaN`/`Inf`, and trailing garbage).
+* `load_scene_file(engine, path)` — opens paths via UTF-8
+  `std::filesystem::path`, strips UTF-8 BOM (`EF BB BF`) on line 1, parses and
+  validates the entire file into staging vectors first, and commits only if
+  every line is valid (clean rollback on any error).
 
 ### `engine.h` / `engine.cpp` — `MetaEngine` Simulation Core
 

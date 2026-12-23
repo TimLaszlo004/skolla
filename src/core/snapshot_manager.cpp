@@ -27,6 +27,13 @@ SnapshotManager::~SnapshotManager() {
         head = next;
     }
 
+    while (host_pending_head_ != nullptr) {
+        CommandChunk* next = host_pending_head_->next;
+        delete host_pending_head_;
+        host_pending_head_ = next;
+    }
+    host_pending_tail_ = nullptr;
+
     CommandChunk* recycled = nullptr;
     while (recycle_chunks_.try_pop(recycled)) {
         delete recycled;
@@ -91,13 +98,15 @@ void SnapshotManager::commit_write(uint64_t frame_index) noexcept {
     fb.snapshot.command_count = 0u;
     fb.snapshot.string_arena_size = 0u;
 
-    // Publish durable commands BEFORE flipping the state mailbox so any
-    // REGISTER_ASSET or INSTANTIATE command is visible no later than the
-    // frame that references it. Single producer pushes onto atomic stack;
-    // host only exchanges to nullptr, so ABA is impossible.
+    // Publish durable commands BEFORE flipping the state mailbox so every
+    // chunk with frame_index <= N is visible once poll() acquires frame N.
+    // Stamping frame_index allows poll() to hold back any N+1 chunk that
+    // raced in after mailbox acquisition, preventing DESTROY from arriving
+    // ahead of the state frame that removes the entity.
     if (staging_chunk_ != nullptr && !staging_chunk_->commands.empty()) {
         CommandChunk* chunk = staging_chunk_;
         staging_chunk_ = nullptr;
+        chunk->frame_index = frame_index;
         CommandChunk* old_head = pending_cmd_head_.load(std::memory_order_relaxed);
         do {
             chunk->next = old_head;
@@ -120,44 +129,63 @@ void SnapshotManager::poll(MetaFrameSnapshot* out) {
         read_idx_ = prev & kSlotMask;
     }
 
-    // 2) Drain durable commands in exact chronological (FIFO) order.
-    host_commands_.clear();
-    host_string_arena_.clear();
+    const uint64_t read_frame = buffers_[read_idx_].snapshot.frame_index;
 
+    // 2) Steal newly published chunks, reverse LIFO -> chronological FIFO, and
+    //    append to the host-owned FIFO.
     CommandChunk* head = pending_cmd_head_.exchange(nullptr, std::memory_order_acq_rel);
     if (head != nullptr) {
-        // Reverse LIFO chain into chronological FIFO order.
-        CommandChunk* ordered = nullptr;
+        CommandChunk* ordered_head = nullptr;
+        CommandChunk* ordered_tail = head;
         while (head != nullptr) {
             CommandChunk* next = head->next;
-            head->next = ordered;
-            ordered = head;
+            head->next = ordered_head;
+            ordered_head = head;
             head = next;
         }
+        ordered_tail->next = nullptr;
 
-        while (ordered != nullptr) {
-            CommandChunk* next = ordered->next;
-            const uint32_t arena_base = static_cast<uint32_t>(host_string_arena_.size());
-            if (!ordered->string_arena.empty()) {
-                host_string_arena_.insert(host_string_arena_.end(),
-                                          ordered->string_arena.begin(),
-                                          ordered->string_arena.end());
-            }
-            for (MetaCommand cmd : ordered->commands) {
-                if (cmd.type == static_cast<uint32_t>(META_CMD_REGISTER_ASSET)) {
-                    cmd.payload += arena_base;
-                }
-                host_commands_.push_back(cmd);
-            }
-            ordered->clear();
-            if (!recycle_chunks_.try_push(ordered)) {
-                delete ordered;
-            }
-            ordered = next;
+        if (host_pending_tail_ != nullptr) {
+            host_pending_tail_->next = ordered_head;
+            host_pending_tail_ = ordered_tail;
+        } else {
+            host_pending_head_ = ordered_head;
+            host_pending_tail_ = ordered_tail;
         }
     }
 
-    // 3) Assemble host snapshot view (all pointers valid until next poll).
+    // 3) Release only chunks whose frame_index <= read_frame. Any chunk
+    //    belonging to a future frame stays buffered until a subsequent poll()
+    //    acquires that state frame.
+    host_commands_.clear();
+    host_string_arena_.clear();
+
+    while (host_pending_head_ != nullptr && host_pending_head_->frame_index <= read_frame) {
+        CommandChunk* chunk = host_pending_head_;
+        host_pending_head_ = chunk->next;
+        if (host_pending_head_ == nullptr) {
+            host_pending_tail_ = nullptr;
+        }
+
+        const uint32_t arena_base = static_cast<uint32_t>(host_string_arena_.size());
+        if (!chunk->string_arena.empty()) {
+            host_string_arena_.insert(host_string_arena_.end(),
+                                      chunk->string_arena.begin(),
+                                      chunk->string_arena.end());
+        }
+        for (MetaCommand cmd : chunk->commands) {
+            if (cmd.type == static_cast<uint32_t>(META_CMD_REGISTER_ASSET)) {
+                cmd.payload += arena_base;
+            }
+            host_commands_.push_back(cmd);
+        }
+        chunk->clear();
+        if (!recycle_chunks_.try_push(chunk)) {
+            delete chunk;
+        }
+    }
+
+    // 4) Assemble host snapshot view (all pointers valid until next poll).
     *out = buffers_[read_idx_].snapshot;
     out->commands = host_commands_.empty() ? nullptr : host_commands_.data();
     out->command_count = static_cast<uint32_t>(host_commands_.size());

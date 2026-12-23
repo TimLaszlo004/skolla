@@ -97,6 +97,20 @@ target_include_directories(meta_engine
 target_link_libraries(meta_engine PRIVATE EnTT::EnTT)
 meta_apply_compile_flags(meta_engine)
 
+# Enforce the strict 6-symbol C-ABI export table (hides weak std:: templates
+# and typeinfo that -fvisibility=hidden alone does not suppress).
+if(APPLE)
+    target_link_options(meta_engine PRIVATE
+        "-Wl,-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/src/api/meta_engine.exp")
+    set_target_properties(meta_engine PROPERTIES
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/api/meta_engine.exp")
+elseif(UNIX)
+    target_link_options(meta_engine PRIVATE
+        "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/api/meta_engine.map")
+    set_target_properties(meta_engine PROPERTIES
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/api/meta_engine.map")
+endif()
+
 # ---------------------------------------------------------------------------
 # Internal static library for white-box tests and the mock-host demo that
 # author scenes via internal C++ headers while driving the public C-ABI.
@@ -130,6 +144,16 @@ if(NOT MSVC)
     endif()
 endif()
 add_test(NAME c_abi_check COMMAND meta_c_abi_compile_check)
+
+# 1b. Verify the shared library exports strictly the 6 public C-ABI symbols.
+if(UNIX AND NOT META_ENABLE_ASAN AND NOT META_ENABLE_TSAN)
+    add_test(
+        NAME exported_symbols
+        COMMAND ${CMAKE_COMMAND}
+            -DLIB_PATH=$<TARGET_FILE:meta_engine>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_exported_symbols.cmake
+    )
+endif()
 
 # 2. Comprehensive Phase 1 unit, regression, and multithreaded concurrency suite.
 add_executable(meta_phase1_tests tests/test_phase1.cpp)

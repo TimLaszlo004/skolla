@@ -268,7 +268,7 @@ void Demo::forward_input() {
         uint32_t key;
         uint32_t code;
     } keys[] = {
-        {'w', 17u}, {'a', 30u}, {'s', 31u}, {'d', 32u},
+        {'w', META_KEY_W}, {'a', META_KEY_A}, {'s', META_KEY_S}, {'d', META_KEY_D},
     };
     for (const auto& k : keys) {
         if (hold_[k.key - 'a'] > 0.0f) {

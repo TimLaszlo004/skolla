@@ -3,7 +3,8 @@
  * @brief Phase 1 placeholder gameplay systems (wave field + orbits).
  *
  * Replaced in Phase 3 by .wasm gameplay modules driven by the batched
- * linear-memory runtime.
+ * linear-memory runtime. Uses canonical MetaKeyCode values from
+ * include/meta_engine/meta_input_event.h.
  */
 
 #ifndef META_ENGINE_CORE_DEMO_SYSTEMS_H
@@ -18,26 +19,16 @@
 
 namespace meta::demo {
 
-/** @brief Demo key codes shared with the Unity demo host. */
-namespace keys {
-constexpr uint32_t kKeyW = 1;      /**< Raise wave amplitude. */
-constexpr uint32_t kKeyS = 2;      /**< Lower wave amplitude. */
-constexpr uint32_t kKeyA = 3;      /**< Slow wave travel. */
-constexpr uint32_t kKeyD = 4;      /**< Speed up wave travel. */
-constexpr uint32_t kKeyUp = 5;     /**< Alias of W. */
-constexpr uint32_t kKeyDown = 6;   /**< Alias of S. */
-constexpr uint32_t kKeyLeft = 7;   /**< Alias of A. */
-constexpr uint32_t kKeyRight = 8;  /**< Alias of D. */
-} // namespace keys
-
 /** @brief Mutable wave field parameters (owned by MetaEngine). */
 struct DemoState {
-    float  amplitude = 1.2f;    /**< Peak wave height in world units. */
-    float  travel_speed = 2.4f; /**< Wave propagation speed. */
-    double time = 0.0;          /**< High-precision simulation clock (seconds). */
+    float    amplitude = 1.2f;    /**< Peak wave height in world units. */
+    float    travel_speed = 2.4f; /**< Wave propagation speed (rad/s). */
+    double   time = 0.0;          /**< High-precision simulation clock (seconds). */
+    double   phase = 0.0;         /**< Integrated wave phase (rad, wrapped in [0, 2*pi)). */
+    uint32_t held_mask = 0u;      /**< Bitmask of currently held wave control keys. */
 };
 
-/** @brief Updates DemoWave entities and applies keyboard input events. */
+/** @brief Updates DemoWave entities and applies canonical keyboard edge events. */
 void update_wave_system(entt::registry& registry, DemoState& state, float dt,
                         const std::vector<MetaInputEvent>& input_events);
 

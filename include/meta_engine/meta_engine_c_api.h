@@ -161,7 +161,7 @@ typedef struct MetaEngineConfig {
  */
 typedef enum MetaRenderFlags {
     META_RENDER_VISIBLE      = 1u << 0, /**< Entity is visible (only visible entities are flattened). */
-    META_RENDER_DIRTY        = 1u << 1, /**< Transform changed since the previous step. */
+    META_RENDER_DIRTY        = 1u << 1, /**< Reserved for future dirty-transform tracking; currently always 0. */
     META_RENDER_CAST_SHADOWS = 1u << 2, /**< Participate in host shadow passes. */
     META_RENDER_SKINNED      = 1u << 3  /**< Has valid bone_offset/bone_count in snapshot->bone_matrices. */
 } MetaRenderFlags;

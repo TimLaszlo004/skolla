@@ -5,10 +5,9 @@
 
 #include "core/scene_loader.h"
 
-#include <cerrno>
 #include <charconv>
 #include <cmath>
-#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
@@ -59,16 +58,17 @@ std::vector<std::string> tokenize(const std::string& line) {
     return out;
 }
 
-/** @brief Strictly parses a finite float (rejects NaN, Inf, overflow, trailing junk). */
+/** @brief Strictly parses a locale-independent finite float via std::from_chars. */
 bool parse_float(const std::string& tok, float& out, const std::string& path, size_t line_no) {
     if (tok.empty()) {
         META_LOG_ERROR("scene %s:%zu: empty float token", path.c_str(), line_no);
         return false;
     }
-    errno = 0;
-    char* end = nullptr;
-    const float value = std::strtof(tok.c_str(), &end);
-    if (end != tok.c_str() + tok.size() || errno == ERANGE || !std::isfinite(value)) {
+    float value = 0.0f;
+    const char* begin = tok.data();
+    const char* end = tok.data() + tok.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value);
+    if (ec != std::errc{} || ptr != end || !std::isfinite(value)) {
         META_LOG_ERROR("scene %s:%zu: '%s' is not a valid finite number", path.c_str(), line_no,
                        tok.c_str());
         return false;
@@ -99,7 +99,11 @@ bool parse_u32(const std::string& tok, uint32_t& out, const std::string& path, s
 } // namespace
 
 uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
-    std::ifstream file(path);
+    // Interpret `path` explicitly as UTF-8 so non-ASCII project roots work on
+    // Windows as well as POSIX (narrow std::ifstream uses the ANSI code page
+    // on Windows).
+    const std::u8string u8_path(reinterpret_cast<const char8_t*>(path.data()), path.size());
+    std::ifstream file{std::filesystem::path{u8_path}};
     if (!file.is_open()) {
         META_LOG_WARN("scene file not found (API-driven mode assumed): %s", path.c_str());
         return 0u;
@@ -118,6 +122,14 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
 
     while (std::getline(file, line)) {
         ++line_no;
+        // Strip UTF-8 BOM (EF BB BF) on the first line so files saved by
+        // editors like Notepad/Visual Studio parse cleanly.
+        if (line_no == 1u && line.size() >= 3u &&
+            static_cast<unsigned char>(line[0]) == 0xEFu &&
+            static_cast<unsigned char>(line[1]) == 0xBBu &&
+            static_cast<unsigned char>(line[2]) == 0xBFu) {
+            line.erase(0u, 3u);
+        }
         const std::vector<std::string> t = tokenize(line);
         if (t.empty()) {
             continue;

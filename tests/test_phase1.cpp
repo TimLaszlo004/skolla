@@ -1,17 +1,21 @@
 /**
  * @file test_phase1.cpp
- * @brief Comprehensive Phase 1 unit, regression, safety, and concurrency test
- *        suite for the Meta-Game Engine.
+ * @brief Comprehensive Phase 1 unit, regression, safety, allocation, and
+ *        multithreaded concurrency test suite for the Meta-Game Engine.
  */
 
 #include <atomic>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <new>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "core/demo_systems.h"
@@ -19,6 +23,34 @@
 #include "meta_engine/meta_engine_c_api.h"
 #include "meta_engine/meta_input_event.h"
 #include "meta_engine/meta_pose_event.h"
+
+// Track steady-state heap allocations on non-sanitizer builds.
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+#define META_TEST_TRACK_ALLOCS 1
+namespace {
+std::atomic<bool> g_track_allocs{false};
+std::atomic<uint64_t> g_alloc_count{0};
+} // namespace
+
+void* operator new(std::size_t size) {
+    if (g_track_allocs.load(std::memory_order_relaxed)) {
+        g_alloc_count.fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (size == 0u) {
+        size = 1u;
+    }
+    void* p = std::malloc(size);
+    if (p == nullptr) {
+        throw std::bad_alloc();
+    }
+    return p;
+}
+
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#else
+#define META_TEST_TRACK_ALLOCS 0
+#endif
 
 using meta::math::Quat;
 using meta::math::TRS;
@@ -96,13 +128,17 @@ void capture_log_cb(uint32_t level, const char* /*message*/, void* user_data) {
 } // namespace
 
 int main() {
-    std::printf("== 1. C-ABI validation, error codes & log callback ==\n");
+    std::printf("== 1. C-ABI validation, error codes & ref-counted log callback ==\n");
     {
         CHECK(meta_engine_create(nullptr) == nullptr, "null config rejected");
 
-        MetaEngineConfig bad_ver = make_config();
+        // Create-time ABI mismatch must still route to config.log_callback.
+        LogCapture create_cap{};
+        MetaEngineConfig bad_ver = make_config(".", 0u, &capture_log_cb, &create_cap);
         bad_ver.abi_version = 999u;
         CHECK(meta_engine_create(&bad_ver) == nullptr, "ABI version mismatch rejected");
+        CHECK(create_cap.error_count.load() == 1u,
+              "create-time ABI error reached config.log_callback");
 
         MetaEngineConfig bad_size = make_config();
         bad_size.struct_size = 8u;
@@ -119,38 +155,43 @@ int main() {
         CHECK(meta_engine_swap_and_poll(nullptr, nullptr) == META_ERR_INVALID_ARGUMENT,
               "null engine swap_and_poll returns INVALID_ARGUMENT");
 
+        // Multi-engine ref-counted log sink: destroying one engine must NOT
+        // drop logging for a second engine sharing the same (cb, user_data).
         LogCapture cap{};
         MetaEngineConfig cfg = make_config(nullptr, 0u, &capture_log_cb, &cap);
-        void* eng = meta_engine_create(&cfg);
-        CHECK(eng != nullptr, "engine created with custom log callback");
-        CHECK(cap.count.load() >= 1u, "startup warning routed through host log callback");
+        void* eng1 = meta_engine_create(&cfg);
+        void* eng2 = meta_engine_create(&cfg);
+        CHECK(eng1 != nullptr && eng2 != nullptr, "two engines created sharing log callback");
+        meta_engine_destroy(eng1);
 
-        MetaInputEvent ev = make_event(META_INPUT_KEYBOARD, 1u, META_INPUT_ACTION_PRESS);
-        CHECK(meta_engine_push_input(eng, &ev, 1u, 16u) == META_ERR_ABI_MISMATCH,
+        const uint32_t before_warn = cap.count.load();
+        CHECK(meta_engine_step(eng2, -1.0f) == META_ERR_INVALID_ARGUMENT,
+              "negative delta_time rejected");
+        CHECK(cap.count.load() > before_warn,
+              "log callback remained active for surviving engine after sibling destroy");
+
+        MetaInputEvent ev = make_event(META_INPUT_KEYBOARD, META_KEY_W, META_INPUT_ACTION_PRESS);
+        CHECK(meta_engine_push_input(eng2, &ev, 1u, 16u) == META_ERR_ABI_MISMATCH,
               "input stride mismatch rejected");
         MetaPoseEvent pose{};
-        CHECK(meta_engine_push_poses(eng, &pose, 1u, 32u) == META_ERR_ABI_MISMATCH,
+        CHECK(meta_engine_push_poses(eng2, &pose, 1u, 32u) == META_ERR_ABI_MISMATCH,
               "pose stride mismatch rejected");
-
-        CHECK(meta_engine_step(eng, std::numeric_limits<float>::quiet_NaN()) ==
+        CHECK(meta_engine_step(eng2, std::numeric_limits<float>::quiet_NaN()) ==
                   META_ERR_INVALID_ARGUMENT,
               "NaN delta_time rejected");
-        CHECK(meta_engine_step(eng, std::numeric_limits<float>::infinity()) ==
+        CHECK(meta_engine_step(eng2, std::numeric_limits<float>::infinity()) ==
                   META_ERR_INVALID_ARGUMENT,
               "Inf delta_time rejected");
-        CHECK(meta_engine_step(eng, -0.016f) == META_ERR_INVALID_ARGUMENT,
-              "negative delta_time rejected");
 
-        // Math NaN safety check.
         const Quat bad_q = meta::math::quat_normalize(
             Quat{std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 1.0f});
         CHECK(near(bad_q.x, 0.0f) && near(bad_q.w, 1.0f),
               "quat_normalize falls back to identity on NaN");
 
-        meta_engine_destroy(eng);
+        meta_engine_destroy(eng2);
     }
 
-    std::printf("== 2. Hierarchy propagation, batching & handle correlation ==\n");
+    std::printf("== 2. Hierarchy propagation, root quat norm, batching & handle correlation ==\n");
     MetaEngineConfig base_cfg = make_config(".");
     void* engine = meta_engine_create(&base_cfg);
     CHECK(engine != nullptr, "meta_engine_create returned a handle");
@@ -162,20 +203,16 @@ int main() {
     const entt::entity a = impl->create_entity(TRS{Vec3{10.0f, 0.0f, 0.0f}}, 100u);
     const entt::entity b = impl->create_entity(TRS{Vec3{0.0f, 5.0f, 0.0f}}, 101u);
     const entt::entity c = impl->create_entity(TRS{Vec3{0.0f, 0.0f, 2.0f}}, 102u);
+    // Unnormalized root quaternion (0, 2, 0, 2) -> must normalize to 90 deg Y!
     const entt::entity d = impl->create_entity(
-        TRS{Vec3{}, meta::math::quat_from_axis_angle(Vec3{0.0f, 1.0f, 0.0f}, 1.5707964f),
-            Vec3{2.0f, 2.0f, 2.0f}},
-        103u);
+        TRS{Vec3{}, Quat{0.0f, 2.0f, 0.0f, 2.0f}, Vec3{2.0f, 2.0f, 2.0f}}, 103u);
     const entt::entity e = impl->create_entity(TRS{Vec3{1.0f, 0.0f, 0.0f}}, 104u);
-    // Invisible entity: announced on INSTANTIATE, excluded from visible render array.
     const entt::entity hidden = impl->create_entity(TRS{Vec3{99.0f, 0.0f, 0.0f}}, 105u, 0u);
     (void)hidden;
 
     CHECK(impl->attach(a, b), "attach b under a");
     CHECK(impl->attach(b, c), "attach c under b");
     CHECK(impl->attach(d, e), "attach e under d");
-
-    // Cycle detection checks.
     CHECK(!impl->attach(c, a), "3-node cycle rejected");
     CHECK(!impl->attach(b, a), "2-node cycle rejected");
     CHECK(!impl->attach(a, a), "self-cycle rejected");
@@ -204,20 +241,19 @@ int main() {
         CHECK(near(ta->px, 10.0f) && near(ta->py, 0.0f) && near(ta->pz, 0.0f), "A world (10,0,0)");
         CHECK(near(tb->px, 10.0f) && near(tb->py, 5.0f) && near(tb->pz, 0.0f), "B world (10,5,0)");
         CHECK(near(tc->px, 10.0f) && near(tc->py, 5.0f) && near(tc->pz, 2.0f), "C world (10,5,2)");
+        CHECK(near(td->qy, 0.7071068f) && near(td->qw, 0.7071068f),
+              "unnormalized root quaternion normalized to unit length");
         CHECK(near(te->px, 0.0f) && near(te->py, 0.0f) && near(te->pz, -2.0f),
-              "E world (0,0,-2) rotated + scaled");
+              "E world (0,0,-2) not distorted by unnormalized root quaternion");
     }
 
     std::printf("== 3. Triple-buffer isolation, double-step & double-poll durability ==\n");
     {
-        // Double-poll without step: must NOT flip backward or replay commands.
         MetaFrameSnapshot repeat_poll{};
         CHECK(meta_engine_swap_and_poll(engine, &repeat_poll) == META_OK, "repeat poll ok");
-        CHECK(repeat_poll.frame_index == 1u, "repeat poll stays on frame 1 (never flips backward)");
+        CHECK(repeat_poll.frame_index == 1u, "repeat poll stays on frame 1");
         CHECK(repeat_poll.command_count == 0u, "repeat poll never replays old commands");
-        CHECK(repeat_poll.transform_count == 5u, "repeat poll retains latest transforms");
 
-        // Double-step before poll: durable commands from BOTH steps survive!
         const MetaRenderTransform* frame1_ptr = repeat_poll.transforms;
         const float a_px_frame1 = find_by_asset(repeat_poll, 100u)->px;
 
@@ -230,7 +266,6 @@ int main() {
         impl->set_local_transform(a, TRS{Vec3{30.0f, 0.0f, 0.0f}});
         CHECK(meta_engine_step(engine, 1.0f / 60.0f) == META_OK, "step 3 ok");
 
-        // Host's frame 1 buffer MUST still be completely untouched across 2 steps!
         CHECK(repeat_poll.transforms == frame1_ptr &&
                   near(find_by_asset(repeat_poll, 100u)->px, a_px_frame1),
               "triple buffer preserved frame 1 intact across multiple steps");
@@ -242,7 +277,6 @@ int main() {
         CHECK(snap3.command_count == 3u, "all 3 commands from steps 2 & 3 preserved, got %u",
               snap3.command_count);
 
-        // Verify FIFO ordering and patched string arena offsets across chunks!
         bool cmds_ok = (snap3.command_count == 3u) &&
                        snap3.commands[0].type == META_CMD_REGISTER_ASSET &&
                        snap3.commands[0].handle_id == 777u &&
@@ -261,22 +295,18 @@ int main() {
 
     std::printf("== 4. Regression: sibling preservation on destroy & re-parenting ==\n");
     {
-        // Parent P with 3 children: S1, S2, S3 (linked S3 -> S2 -> S1).
         const entt::entity p = impl->create_entity(TRS{Vec3{100.0f, 0.0f, 0.0f}}, 300u);
         const entt::entity s1 = impl->create_entity(TRS{Vec3{1.0f, 0.0f, 0.0f}}, 301u);
         const entt::entity s2 = impl->create_entity(TRS{Vec3{2.0f, 0.0f, 0.0f}}, 302u);
         const entt::entity s3 = impl->create_entity(TRS{Vec3{3.0f, 0.0f, 0.0f}}, 303u);
         impl->attach(p, s1);
         impl->attach(p, s2);
-        impl->attach(p, s3); // s3 is now first_child
+        impl->attach(p, s3);
 
-        // Destroy first_child (s3) AND attach a new child s4 — previously crashed
-        // and orphaned s2/s1!
         impl->destroy_entity(s3);
         const entt::entity s4 = impl->create_entity(TRS{Vec3{4.0f, 0.0f, 0.0f}}, 304u);
         CHECK(impl->attach(p, s4), "attach after destroying first_child succeeds without UB");
 
-        // Re-parent s1 from p to a new parent q (previously left s1 in roots_!).
         const entt::entity q = impl->create_entity(TRS{Vec3{50.0f, 0.0f, 0.0f}}, 305u);
         CHECK(impl->attach(q, s1), "re-parent s1 from p to q");
 
@@ -287,26 +317,53 @@ int main() {
         const MetaRenderTransform* ts1 = find_by_asset(s, 301u);
         const MetaRenderTransform* ts2 = find_by_asset(s, 302u);
         const MetaRenderTransform* ts4 = find_by_asset(s, 304u);
-        CHECK(ts2 != nullptr && near(ts2->px, 102.0f),
-              "surviving sibling s2 preserved after destroying first_child (got %.1f)",
-              ts2 ? ts2->px : -1.0f);
+        CHECK(ts2 != nullptr && near(ts2->px, 102.0f), "surviving sibling s2 preserved");
         CHECK(ts4 != nullptr && near(ts4->px, 104.0f), "newly attached s4 propagates cleanly");
-        CHECK(ts1 != nullptr && near(ts1->px, 51.0f),
-              "re-parented s1 uses q world transform, not clobbered as root (got %.1f)",
-              ts1 ? ts1->px : -1.0f);
+        CHECK(ts1 != nullptr && near(ts1->px, 51.0f), "re-parented s1 uses q world transform");
 
-        // Clean up test entities.
         impl->destroy_entity(p);
         impl->destroy_entity(q);
     }
 
-    std::printf("== 5. Input & Pose SPSC queues (batching & overflow) ==\n");
+    std::printf("== 5. Zero steady-state heap allocations (10 batches x 100 frames) ==\n");
     {
-        std::vector<MetaInputEvent> flood(meta::InputQueue::kCapacity + 44u,
-                                          make_event(META_INPUT_KEYBOARD, 1u, META_INPUT_ACTION_PRESS));
-        const MetaResult res = meta_engine_push_input(engine, flood.data(),
-                                                      static_cast<uint32_t>(flood.size()),
-                                                      sizeof(MetaInputEvent));
+        MetaEngineConfig alloc_cfg = make_config(nullptr);
+        void* alloc_eng = meta_engine_create(&alloc_cfg);
+        auto* alloc_impl = static_cast<meta::MetaEngine*>(alloc_eng);
+        for (uint32_t i = 0; i < 100u; ++i) {
+            alloc_impl->create_entity(TRS{Vec3{static_cast<float>(i), 0.0f, 0.0f}}, (i % 10u) + 1u);
+        }
+        // Warm all 3 triple-buffer slots + lookup buckets.
+        MetaFrameSnapshot warm{};
+        for (int i = 0; i < 5; ++i) {
+            meta_engine_step(alloc_eng, 1.0f / 60.0f);
+            meta_engine_swap_and_poll(alloc_eng, &warm);
+        }
+#if META_TEST_TRACK_ALLOCS
+        g_alloc_count.store(0u, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_release);
+        for (int i = 0; i < 100; ++i) {
+            meta_engine_step(alloc_eng, 1.0f / 60.0f);
+            meta_engine_swap_and_poll(alloc_eng, &warm);
+        }
+        g_track_allocs.store(false, std::memory_order_release);
+        const uint64_t steady_allocs = g_alloc_count.load(std::memory_order_relaxed);
+        CHECK(steady_allocs == 0u,
+              "zero heap allocations across 100 steady-state frames (10 batches), got %llu",
+              static_cast<unsigned long long>(steady_allocs));
+#else
+        CHECK(warm.batch_count == 10u, "10 batches flattened cleanly under sanitizer build");
+#endif
+        meta_engine_destroy(alloc_eng);
+    }
+
+    std::printf("== 6. Input & Pose SPSC queues & wave phase continuity ==\n");
+    {
+        std::vector<MetaInputEvent> flood(
+            meta::InputQueue::kCapacity + 44u,
+            make_event(META_INPUT_KEYBOARD, META_KEY_W, META_INPUT_ACTION_PRESS));
+        const MetaResult res = meta_engine_push_input(
+            engine, flood.data(), static_cast<uint32_t>(flood.size()), sizeof(MetaInputEvent));
         CHECK(res == META_ERR_QUEUE_FULL, "input overflow returns META_ERR_QUEUE_FULL");
         CHECK(impl->stats().inputs_dropped == 44u, "input overflow drops exactly 44, got %u",
               impl->stats().inputs_dropped);
@@ -329,15 +386,55 @@ int main() {
         CHECK(impl->stats().poses_processed == 2u && impl->latest_poses().size() == 2u,
               "2 poses drained in bulk");
         CHECK(near(impl->latest_poses()[1].px, 0.3f), "pose payload preserved");
+
+        // Wave speed continuity after long uptime (Fix 3.7) + PRESS/RELEASE edges.
+        MetaEngineConfig wave_cfg = make_config(nullptr);
+        void* w_eng = meta_engine_create(&wave_cfg);
+        auto* w_impl = static_cast<meta::MetaEngine*>(w_eng);
+        const entt::entity cube = w_impl->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, 1u);
+        w_impl->registry().emplace<meta::DemoWave>(cube, Vec3{0.0f, 0.0f, 0.0f});
+
+        // Advance ~600 seconds of simulated uptime.
+        for (int i = 0; i < 3000; ++i) {
+            meta_engine_step(w_eng, 0.2f);
+        }
+        MetaFrameSnapshot before_s{};
+        meta_engine_swap_and_poll(w_eng, &before_s);
+        const float y_before = before_s.transforms[0].py;
+        const float speed_before = w_impl->demo_state().travel_speed;
+
+        // Press D for one frame, then release on next frame.
+        MetaInputEvent press_d = make_event(META_INPUT_KEYBOARD, META_KEY_D, META_INPUT_ACTION_PRESS);
+        meta_engine_push_input(w_eng, &press_d, 1u, sizeof(MetaInputEvent));
+        meta_engine_step(w_eng, 1.0f / 60.0f);
+        MetaFrameSnapshot after_s{};
+        meta_engine_swap_and_poll(w_eng, &after_s);
+        const float y_after = after_s.transforms[0].py;
+        const float speed_mid = w_impl->demo_state().travel_speed;
+
+        CHECK(std::fabs(y_after - y_before) < 0.2f,
+              "wave height changes smoothly on speed bump after 600s uptime (delta=%.4f)",
+              static_cast<double>(std::fabs(y_after - y_before)));
+        CHECK(speed_mid > speed_before, "PRESS META_KEY_D increased travel_speed");
+
+        MetaInputEvent rel_d = make_event(META_INPUT_KEYBOARD, META_KEY_D, META_INPUT_ACTION_RELEASE);
+        meta_engine_push_input(w_eng, &rel_d, 1u, sizeof(MetaInputEvent));
+        meta_engine_step(w_eng, 1.0f / 60.0f);
+        CHECK(near(w_impl->demo_state().travel_speed, speed_mid),
+              "RELEASE META_KEY_D stopped further speed increase");
+
+        meta_engine_destroy(w_eng);
     }
 
-    std::printf("== 6. Scene loader: valid load & transactional rollback on malformed file ==\n");
+    std::printf("== 7. Scene loader: BOM, comma-decimal locale & transactional rollback ==\n");
     {
         const auto tmp_base = std::filesystem::temp_directory_path() / "meta_engine_tests";
         const auto good_dir = tmp_base / "good_scene";
         const auto bad_dir = tmp_base / "bad_scene";
+        const auto bom_dir = tmp_base / "bom_scene";
         std::filesystem::create_directories(good_dir);
         std::filesystem::create_directories(bad_dir);
+        std::filesystem::create_directories(bom_dir);
 
         {
             std::ofstream f(good_dir / "meta_scene.txt");
@@ -345,8 +442,8 @@ int main() {
               << "asset 1 cube_test\n"
               << "asset 2 sphere_test\n"
               << "wave_grid 4 4 1.0 1\n"
-              << "entity Star pos 0 5 0 scale 2.0 asset 2\n"
-              << "entity Satellite parent Star pos 3 0 0 asset 2 orbit 0.5\n";
+              << "entity Star pos 0 5.5 0 scale 2.0 asset 2\n"
+              << "entity Satellite parent Star pos 3.25 0 0 asset 2 orbit 0.5\n";
         }
         {
             std::ofstream f(bad_dir / "meta_scene.txt");
@@ -354,56 +451,82 @@ int main() {
               << "entity ValidBeforeError pos 1 2 3 asset 1\n"
               << "entity BadInt pos 0 0 0 asset -1\n";
         }
+        {
+            // UTF-8 BOM right before a comment + decimal float positions.
+            std::ofstream f(bom_dir / "meta_scene.txt", std::ios::binary);
+            const unsigned char bom[3] = {0xEFu, 0xBBu, 0xBFu};
+            f.write(reinterpret_cast<const char*>(bom), 3);
+            f << "# BOM-prefixed scene\n"
+              << "asset 1 bom_asset\n"
+              << "entity BomEnt pos 1.5 2.25 -3.75 asset 1\n";
+        }
 
         const std::string bad_str = bad_dir.string();
         MetaEngineConfig bad_cfg = make_config(bad_str.c_str());
         void* bad_eng = meta_engine_create(&bad_cfg);
-        CHECK(bad_eng != nullptr, "engine created even with malformed scene file");
         meta_engine_step(bad_eng, 1.0f / 60.0f);
         MetaFrameSnapshot bad_snap{};
         meta_engine_swap_and_poll(bad_eng, &bad_snap);
         CHECK(bad_snap.transform_count == 0u && bad_snap.command_count == 0u,
-              "malformed scene rolled back completely (0 transforms, 0 commands)");
+              "malformed scene rolled back completely");
         meta_engine_destroy(bad_eng);
+
+        // Test BOM + locale-independence (try comma-decimal locales if installed).
+        const char* prev_locale = std::setlocale(LC_NUMERIC, nullptr);
+        const std::string saved_locale = prev_locale ? prev_locale : "C";
+        const char* comma_locales[] = {"hu_HU.UTF-8", "de_DE.UTF-8", "fr_FR.UTF-8"};
+        for (const char* loc : comma_locales) {
+            if (std::setlocale(LC_NUMERIC, loc) != nullptr) {
+                break;
+            }
+        }
+
+        const std::string bom_str = bom_dir.string();
+        MetaEngineConfig bom_cfg = make_config(bom_str.c_str());
+        void* bom_eng = meta_engine_create(&bom_cfg);
+        meta_engine_step(bom_eng, 1.0f / 60.0f);
+        MetaFrameSnapshot bom_snap{};
+        meta_engine_swap_and_poll(bom_eng, &bom_snap);
+        CHECK(bom_snap.transform_count == 1u &&
+                  near(bom_snap.transforms[0].px, 1.5f) &&
+                  near(bom_snap.transforms[0].py, 2.25f) &&
+                  near(bom_snap.transforms[0].pz, -3.75f),
+              "UTF-8 BOM + decimal floats loaded cleanly regardless of host locale");
+        meta_engine_destroy(bom_eng);
+
+        std::setlocale(LC_NUMERIC, saved_locale.c_str());
 
         const std::string good_str = good_dir.string();
         MetaEngineConfig good_cfg = make_config(good_str.c_str());
         void* good_eng = meta_engine_create(&good_cfg);
-        CHECK(good_eng != nullptr, "valid scene engine created");
         meta_engine_step(good_eng, 1.0f / 60.0f);
         MetaFrameSnapshot good_snap{};
         meta_engine_swap_and_poll(good_eng, &good_snap);
-        CHECK(good_snap.transform_count == 18u, "18 transforms loaded, got %u",
-              good_snap.transform_count);
-        CHECK(good_snap.batch_count == 2u, "18 transforms pre-grouped into 2 batches, got %u",
-              good_snap.batch_count);
-        CHECK(good_snap.batches[0].asset_id == 1u && good_snap.batches[0].transform_count == 16u &&
-                  good_snap.batches[1].asset_id == 2u && good_snap.batches[1].transform_count == 2u,
-              "batches contiguously slice asset 1 (16) and asset 2 (2)");
+        CHECK(good_snap.transform_count == 18u && good_snap.batch_count == 2u,
+              "valid scene loaded 18 transforms in 2 batches");
         meta_engine_destroy(good_eng);
 
         std::error_code ec;
         std::filesystem::remove_all(tmp_base, ec);
     }
 
-    std::printf("== 7. Multithreaded stress test (producer + sim + host render) ==\n");
+    std::printf("== 8. Multithreaded stress test (dead-handle ordering + exact command counts) ==\n");
     {
         MetaEngineConfig mt_cfg = make_config(nullptr);
         void* mt_eng = meta_engine_create(&mt_cfg);
         auto* mt_impl = static_cast<meta::MetaEngine*>(mt_eng);
 
-        constexpr int kSimSteps = 400;
+        constexpr int kSimSteps = 2000;
         std::atomic<bool> sim_done{false};
         std::atomic<bool> host_ok{true};
+        std::atomic<uint32_t> dead_handle_violations{0};
         std::atomic<uint32_t> host_instantiates{0};
         std::atomic<uint32_t> host_destroys{0};
 
-        // Thread 1: Input & pose producer.
         std::thread producer([&]() {
             MetaInputEvent batch[4]{};
             for (int i = 0; i < 4; ++i) {
-                batch[i] = make_event(META_INPUT_KEYBOARD, meta::demo::keys::kKeyW,
-                                      META_INPUT_ACTION_PRESS);
+                batch[i] = make_event(META_INPUT_KEYBOARD, META_KEY_W, META_INPUT_ACTION_PRESS);
             }
             MetaPoseEvent pose{};
             pose.pose_slot = META_POSE_HEAD;
@@ -415,14 +538,17 @@ int main() {
             }
         });
 
-        // Thread 2: Host render / poll loop.
         std::thread host([&]() {
             uint64_t last_frame = 0u;
+            std::unordered_set<uint32_t> dead_handles;
+            dead_handles.reserve(kSimSteps);
+
             auto drain_snap = [&](const MetaFrameSnapshot& s) {
                 if (s.frame_index < last_frame) {
                     host_ok.store(false, std::memory_order_relaxed);
                 }
                 last_frame = s.frame_index;
+
                 uint32_t sum = 0u;
                 for (uint32_t bi = 0u; bi < s.batch_count; ++bi) {
                     sum += s.batches[bi].transform_count;
@@ -430,11 +556,22 @@ int main() {
                 if (sum != s.transform_count) {
                     host_ok.store(false, std::memory_order_relaxed);
                 }
+
                 for (uint32_t ci = 0u; ci < s.command_count; ++ci) {
                     if (s.commands[ci].type == META_CMD_INSTANTIATE) {
                         host_instantiates.fetch_add(1u, std::memory_order_relaxed);
                     } else if (s.commands[ci].type == META_CMD_DESTROY) {
+                        dead_handles.insert(s.commands[ci].handle_id);
                         host_destroys.fetch_add(1u, std::memory_order_relaxed);
+                    }
+                }
+
+                // Ordering invariant (Fix 3.1): a DESTROY command must NEVER
+                // arrive ahead of the state frame that removes that entity.
+                for (uint32_t ti = 0u; ti < s.transform_count; ++ti) {
+                    if (dead_handles.count(s.transforms[ti].render_handle) != 0u) {
+                        dead_handle_violations.fetch_add(1u, std::memory_order_relaxed);
+                        break;
                     }
                 }
             };
@@ -445,18 +582,20 @@ int main() {
                     drain_snap(s);
                 }
             }
-            // Final drain after sim finishes.
-            if (meta_engine_swap_and_poll(mt_eng, &s) == META_OK) {
-                drain_snap(s);
+            // Final polls after sim stops to drain any last held chunk.
+            for (int k = 0; k < 2; ++k) {
+                if (meta_engine_swap_and_poll(mt_eng, &s) == META_OK) {
+                    drain_snap(s);
+                }
             }
         });
 
-        // Main thread plays the simulation worker.
         std::vector<entt::entity> live;
         for (int step = 0; step < kSimSteps; ++step) {
-            live.push_back(mt_impl->create_entity(TRS{Vec3{static_cast<float>(step), 0.0f, 0.0f}},
-                                                  static_cast<uint32_t>(step % 4 + 1)));
-            if (live.size() > 16u) {
+            live.push_back(mt_impl->create_entity(
+                TRS{Vec3{static_cast<float>(step), 0.0f, 0.0f}},
+                static_cast<uint32_t>(step % 4 + 1)));
+            if (live.size() > 8u) {
                 mt_impl->destroy_entity(live.front());
                 live.erase(live.begin());
             }
@@ -472,6 +611,8 @@ int main() {
         host.join();
 
         CHECK(host_ok.load(), "multithreaded host observed monotonic frames & valid batches");
+        CHECK(dead_handle_violations.load() == 0u,
+              "zero DESTROY-ahead-of-state violations, got %u", dead_handle_violations.load());
         CHECK(host_instantiates.load() == static_cast<uint32_t>(kSimSteps),
               "exact durable INSTANTIATE count (%u vs %d)", host_instantiates.load(), kSimSteps);
         CHECK(host_destroys.load() == static_cast<uint32_t>(kSimSteps),

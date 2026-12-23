@@ -150,8 +150,16 @@ void update_world_transforms(entt::registry& registry,
     // Contiguous pass over all root entities (O(roots), zero stale entries).
     auto roots = registry.view<const RootTag, const LocalTransform, WorldTransform>();
     for (const entt::entity root : roots) {
-        const math::TRS& local = roots.get<const LocalTransform>(root).trs;
-        roots.get<WorldTransform>(root).trs = local;
+        math::TRS world_trs = roots.get<const LocalTransform>(root).trs;
+        // Defensive fast-path normalization: already-unit quaternions skip
+        // sqrt(), while non-unit or NaN rotations (e.g. from WASM systems)
+        // are normalized before reaching children or the host renderer.
+        const math::Quat& q = world_trs.rotation;
+        const float len_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+        if (!(std::fabs(len_sq - 1.0f) <= 1e-5f)) {
+            world_trs.rotation = math::quat_normalize(q);
+        }
+        roots.get<WorldTransform>(root).trs = world_trs;
 
         // Fast path: childless roots (e.g. instanced props, projectiles, wave
         // cubes) finish in a single struct copy without touching the DFS stack.

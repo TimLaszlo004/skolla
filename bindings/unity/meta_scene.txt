@@ -1,0 +1,14 @@
+# Sample Interpreted-Mode scene for the Unity reference demo.
+# Copy this file to <UnityProject>/Assets/StreamingAssets/meta_scene.txt.
+
+asset 1 cube
+asset 2 star
+asset 3 planet
+
+# 40x40 instanced wave field (1,600 cubes in a single pre-grouped batch)
+wave_grid 40 40 1.25 1
+
+# Multi-level hierarchy chain (star -> planet -> moon)
+entity Star   pos 0 6 0 scale 2.4 asset 2
+entity Planet parent Star   pos 5.0 0 0 scale 0.55 asset 3 orbit 0.65
+entity Moon   parent Planet pos 2.6 0 0 scale 0.45 asset 3 orbit 2.1

@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 
 #include "core/log.h"
 #include "core/scene_loader.h"
@@ -27,7 +26,7 @@ MetaEngine::MetaEngine(const MetaEngineConfig& config)
       log_callback_(config.log_callback),
       log_user_data_(config.log_user_data) {
     if (log_callback_ != nullptr) {
-        log::set_sink(log_callback_, log_user_data_);
+        log::register_sink(log_callback_, log_user_data_);
     }
     if (project_root_.empty()) {
         META_LOG_WARN("engine created without a project root; "
@@ -38,7 +37,7 @@ MetaEngine::MetaEngine(const MetaEngineConfig& config)
 }
 
 MetaEngine::~MetaEngine() {
-    log::clear_sink_if_matches(log_callback_, log_user_data_);
+    log::unregister_sink(log_callback_, log_user_data_);
 }
 
 void MetaEngine::try_load_project_scene_() {
@@ -256,11 +255,14 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
 
     // Pass 1 (hot path): read all visible renderables once, build flattened
     // 64-byte MetaRenderTransform records, and tally per-(asset_id, shadows)
-    // batch buckets so hosts render with zero per-entity hashing or copies.
+    // batch buckets. batch_lookup_ and batch_buckets_ stay warm across frames
+    // so steady-state steps perform zero heap allocations.
     flatten_scratch_.clear();
     flatten_bucket_indices_.clear();
-    batch_buckets_.clear();
-    batch_lookup_.clear();
+    active_buckets_.clear();
+    for (BatchBucket& bucket : batch_buckets_) {
+        bucket.count = 0u;
+    }
 
     auto view = registry_.view<const WorldTransform, const Renderable, const RenderHandle>();
     const size_t hint = view.size_hint();
@@ -290,8 +292,12 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
                 1u,
                 0u,
             });
+            active_buckets_.push_back(bucket_idx);
         } else {
             bucket_idx = it->second;
+            if (batch_buckets_[bucket_idx].count == 0u) {
+                active_buckets_.push_back(bucket_idx);
+            }
             ++batch_buckets_[bucket_idx].count;
         }
 
@@ -321,28 +327,27 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         return;
     }
 
-    // Fast path: single batch requires zero scatter copy.
-    if (batch_buckets_.size() == 1u) {
+    // Fast path: single active batch requires zero scatter copy.
+    if (active_buckets_.size() == 1u) {
+        const BatchBucket& only = batch_buckets_[active_buckets_[0]];
         buffer.transforms.swap(flatten_scratch_);
         buffer.batches.push_back(MetaRenderBatch{
-            batch_buckets_[0].asset_id,
+            only.asset_id,
             0u,
             static_cast<uint32_t>(total),
-            batch_buckets_[0].flags,
+            only.flags,
         });
         return;
     }
 
     // Deterministic batch order sorted by (asset_id, shadow_bit).
-    batch_order_.resize(batch_buckets_.size());
-    std::iota(batch_order_.begin(), batch_order_.end(), 0u);
-    std::sort(batch_order_.begin(), batch_order_.end(), [this](uint32_t a, uint32_t b) {
+    std::sort(active_buckets_.begin(), active_buckets_.end(), [this](uint32_t a, uint32_t b) {
         return batch_buckets_[a].key < batch_buckets_[b].key;
     });
 
     uint32_t offset = 0u;
-    buffer.batches.reserve(batch_order_.size());
-    for (const uint32_t b : batch_order_) {
+    buffer.batches.reserve(active_buckets_.size());
+    for (const uint32_t b : active_buckets_) {
         BatchBucket& bucket = batch_buckets_[b];
         bucket.cursor = offset;
         buffer.batches.push_back(MetaRenderBatch{

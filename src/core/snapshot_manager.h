@@ -105,11 +105,13 @@ private:
     struct CommandChunk {
         std::vector<MetaCommand> commands;
         std::vector<char>        string_arena;
+        uint64_t                 frame_index = 0;
         CommandChunk*            next = nullptr;
 
         void clear() noexcept {
             commands.clear();
             string_arena.clear();
+            frame_index = 0;
             next = nullptr;
         }
     };
@@ -131,6 +133,8 @@ private:
 
     // Host-owned state (only touched inside poll() and ~SnapshotManager).
     alignas(64) uint32_t read_idx_{0};
+    CommandChunk*            host_pending_head_{nullptr};
+    CommandChunk*            host_pending_tail_{nullptr};
     std::vector<MetaCommand> host_commands_;
     std::vector<char>        host_string_arena_;
 

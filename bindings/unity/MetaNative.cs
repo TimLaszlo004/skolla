@@ -198,17 +198,23 @@ namespace MetaEngine
         public const uint Lost = 1u << 2;
     }
 
-    /// <summary>Demo key codes shared with src/core/demo_systems.h.</summary>
-    public static class MetaKey
+    /// <summary>Canonical USB-HID-aligned keyboard key codes (meta_input_event.h).</summary>
+    public static class MetaKeyCode
     {
-        public const uint W = 1;
-        public const uint S = 2;
-        public const uint A = 3;
-        public const uint D = 4;
-        public const uint Up = 5;
-        public const uint Down = 6;
-        public const uint Left = 7;
-        public const uint Right = 8;
+        public const uint Unknown = 0;
+        public const uint A = 4;
+        public const uint D = 7;
+        public const uint S = 22;
+        public const uint W = 26;
+        public const uint Enter = 40;
+        public const uint Escape = 41;
+        public const uint Backspace = 42;
+        public const uint Tab = 43;
+        public const uint Space = 44;
+        public const uint Right = 79;
+        public const uint Left = 80;
+        public const uint Down = 81;
+        public const uint Up = 82;
     }
 
     /// <summary>Per-frame snapshot (pointer-grouped, zero implicit padding).</summary>

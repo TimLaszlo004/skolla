@@ -15,6 +15,7 @@
 #include "meta_engine/meta_input_event.h"
 #include "meta_engine/meta_pose_event.h"
 
+#include <cstddef>
 #include <new>
 
 #include "core/engine.h"
@@ -27,26 +28,42 @@ META_API void* meta_engine_create(const MetaEngineConfig* config) noexcept {
         META_LOG_ERROR("meta_engine_create: null config pointer");
         return nullptr;
     }
+
+    // Only read log_callback/log_user_data if struct_size is at least large
+    // enough to contain them (guards against truncated host structs while
+    // ensuring ABI-version mismatch errors still reach the host log callback).
+    MetaLogCallback cb = nullptr;
+    void* cb_ud = nullptr;
+    if (config->struct_size >= static_cast<uint32_t>(sizeof(MetaEngineConfig))) {
+        cb = config->log_callback;
+        cb_ud = config->log_user_data;
+    }
+
     if (config->abi_version != META_ENGINE_ABI_VERSION) {
-        META_LOG_ERROR("meta_engine_create: ABI version mismatch (host=%u, library=%u)",
-                       config->abi_version, META_ENGINE_ABI_VERSION);
+        meta::log::emit_to(cb, cb_ud, META_LOG_LEVEL_ERROR, __FILE__, __LINE__,
+                           "meta_engine_create: ABI version mismatch (host=%u, library=%u)",
+                           config->abi_version, META_ENGINE_ABI_VERSION);
         return nullptr;
     }
     if (config->struct_size != static_cast<uint32_t>(sizeof(MetaEngineConfig))) {
-        META_LOG_ERROR("meta_engine_create: MetaEngineConfig size mismatch (host=%u, library=%zu)",
-                       config->struct_size, sizeof(MetaEngineConfig));
+        meta::log::emit_to(cb, cb_ud, META_LOG_LEVEL_ERROR, __FILE__, __LINE__,
+                           "meta_engine_create: MetaEngineConfig size mismatch (host=%u, library=%zu)",
+                           config->struct_size, sizeof(MetaEngineConfig));
         return nullptr;
     }
     try {
         return new MetaEngine(*config);
     } catch (const std::bad_alloc&) {
-        META_LOG_ERROR("meta_engine_create: out of memory");
+        meta::log::emit_to(cb, cb_ud, META_LOG_LEVEL_ERROR, __FILE__, __LINE__,
+                           "meta_engine_create: out of memory");
         return nullptr;
     } catch (const std::exception& e) {
-        META_LOG_ERROR("meta_engine_create: unexpected failure: %s", e.what());
+        meta::log::emit_to(cb, cb_ud, META_LOG_LEVEL_ERROR, __FILE__, __LINE__,
+                           "meta_engine_create: unexpected failure: %s", e.what());
         return nullptr;
     } catch (...) {
-        META_LOG_ERROR("meta_engine_create: unknown failure");
+        meta::log::emit_to(cb, cb_ud, META_LOG_LEVEL_ERROR, __FILE__, __LINE__,
+                           "meta_engine_create: unknown failure");
         return nullptr;
     }
 }

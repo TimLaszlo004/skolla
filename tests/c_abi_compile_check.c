@@ -30,7 +30,7 @@ int main(void) {
     MetaInputEvent events[2];
     memset(events, 0, sizeof(events));
     events[0].device_type = META_INPUT_KEYBOARD;
-    events[0].code = 32u;
+    events[0].code = META_KEY_SPACE;
     events[0].action = META_INPUT_ACTION_PRESS;
     events[1].device_type = META_INPUT_GAMEPAD;
     events[1].code = META_GP_SOUTH;
@@ -79,6 +79,6 @@ int main(void) {
     }
 
     meta_engine_destroy(engine);
-    printf("c_abi_compile_check: OK (strict ISO C11, 6 exported symbols verified)\n");
+    printf("c_abi_compile_check: OK (strict ISO C11, C host loop ran)\n");
     return 0;
 }

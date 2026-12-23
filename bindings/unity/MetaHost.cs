@@ -214,29 +214,38 @@ namespace MetaEngine
             }
 
             uint count = 0;
-            void Push(uint code, bool pressed)
+            void PushEdge(uint code, UnityEngine.InputSystem.Controls.KeyControl key)
             {
-                if (pressed && count < _inputScratch.Length)
+                if (key.wasPressedThisFrame && count < _inputScratch.Length)
                 {
-                    _inputScratch[count] = new MetaInputEvent
+                    _inputScratch[count++] = new MetaInputEvent
                     {
                         device_type = MetaInputDevice.Keyboard,
                         code = code,
                         action = MetaInputAction.Press,
                         device_instance_id = 0,
                     };
-                    count++;
+                }
+                if (key.wasReleasedThisFrame && count < _inputScratch.Length)
+                {
+                    _inputScratch[count++] = new MetaInputEvent
+                    {
+                        device_type = MetaInputDevice.Keyboard,
+                        code = code,
+                        action = MetaInputAction.Release,
+                        device_instance_id = 0,
+                    };
                 }
             }
 
-            Push(MetaKey.W, kb.wKey.isPressed);
-            Push(MetaKey.S, kb.sKey.isPressed);
-            Push(MetaKey.A, kb.aKey.isPressed);
-            Push(MetaKey.D, kb.dKey.isPressed);
-            Push(MetaKey.Up, kb.upArrowKey.isPressed);
-            Push(MetaKey.Down, kb.downArrowKey.isPressed);
-            Push(MetaKey.Left, kb.leftArrowKey.isPressed);
-            Push(MetaKey.Right, kb.rightArrowKey.isPressed);
+            PushEdge(MetaKeyCode.W, kb.wKey);
+            PushEdge(MetaKeyCode.S, kb.sKey);
+            PushEdge(MetaKeyCode.A, kb.aKey);
+            PushEdge(MetaKeyCode.D, kb.dKey);
+            PushEdge(MetaKeyCode.Up, kb.upArrowKey);
+            PushEdge(MetaKeyCode.Down, kb.downArrowKey);
+            PushEdge(MetaKeyCode.Left, kb.leftArrowKey);
+            PushEdge(MetaKeyCode.Right, kb.rightArrowKey);
 
             if (count > 0)
             {
@@ -275,41 +284,50 @@ namespace MetaEngine
             for (uint i = 0; i < Snapshot.command_count; ++i)
             {
                 var cmd = cmds[i];
-                switch (cmd.type)
+                try
                 {
-                    case MetaCommandType.RegisterAsset:
+                    switch (cmd.type)
                     {
-                        string name = ReadArenaString(Snapshot.string_arena,
-                                                      Snapshot.string_arena_size,
-                                                      cmd.payload);
-                        var asset = new MetaAsset { id = cmd.handle_id, name = name };
-                        Assets[cmd.handle_id] = asset;
-                        OnAssetRegistered?.Invoke(asset);
-                        break;
-                    }
-                    case MetaCommandType.UnregisterAsset:
-                        Assets.Remove(cmd.handle_id);
-                        OnAssetUnregistered?.Invoke(cmd.handle_id);
-                        break;
-                    case MetaCommandType.Instantiate:
-                        InstancesAlive++;
-                        break;
-                    case MetaCommandType.Destroy:
-                        if (InstancesAlive > 0)
+                        case MetaCommandType.RegisterAsset:
                         {
-                            InstancesAlive--;
+                            string name = ReadArenaString(Snapshot.string_arena,
+                                                          Snapshot.string_arena_size,
+                                                          cmd.payload);
+                            var asset = new MetaAsset { id = cmd.handle_id, name = name };
+                            Assets[cmd.handle_id] = asset;
+                            OnAssetRegistered?.Invoke(asset);
+                            break;
                         }
-                        break;
-                    case MetaCommandType.Haptic:
-                    {
-                        uint slot = cmd.secondary_id >> 16;
-                        float amplitude = (cmd.secondary_id & 0xFFFFu) / 65535.0f;
-                        OnHaptic?.Invoke(new MetaHapticRequest(cmd.handle_id, slot, amplitude, cmd.payload));
-                        break;
+                        case MetaCommandType.UnregisterAsset:
+                            Assets.Remove(cmd.handle_id);
+                            OnAssetUnregistered?.Invoke(cmd.handle_id);
+                            break;
+                        case MetaCommandType.Instantiate:
+                            InstancesAlive++;
+                            break;
+                        case MetaCommandType.Destroy:
+                            if (InstancesAlive > 0)
+                            {
+                                InstancesAlive--;
+                            }
+                            break;
+                        case MetaCommandType.Haptic:
+                        {
+                            uint slot = cmd.secondary_id >> 16;
+                            float amplitude = (cmd.secondary_id & 0xFFFFu) / 65535.0f;
+                            OnHaptic?.Invoke(new MetaHapticRequest(cmd.handle_id, slot, amplitude, cmd.payload));
+                            break;
+                        }
+                        default:
+                            Debug.LogWarning($"MetaHost: unknown command type {cmd.type}");
+                            break;
                     }
-                    default:
-                        Debug.LogWarning($"MetaHost: unknown command type {cmd.type}");
-                        break;
+                }
+                catch (Exception ex)
+                {
+                    // Durable commands are never replayed: isolate per-command handler
+                    // failures so remaining lifecycle commands in this batch still execute.
+                    Debug.LogException(ex);
                 }
                 CommandsProcessed++;
             }

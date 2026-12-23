@@ -63,9 +63,12 @@ meta_engine_swap_and_poll(): atomic exchange mailbox_ -> read_idx_ (if newer)
   (never flip backward to stale frames).
 * **Durable Command Channel (Deltas):** Lifecycle (`REGISTER_ASSET`,
   `UNREGISTER_ASSET`, `INSTANTIATE`, `DESTROY`) and `HAPTIC` commands travel on
-  a separate wait-free atomic chunk chain. Commands are **never dropped** when
-  `step()` outpaces rendering and **never replayed** on repeated polls.
-  Steady-state frames with zero commands perform zero heap allocations.
+  a separate wait-free atomic chunk chain stamped with `frame_index`. On
+  `poll()`, chunks are buffered in a host-owned FIFO and released only once
+  `chunk.frame_index <= read_snapshot.frame_index`, guaranteeing commands are
+  **never dropped**, **never replayed**, and **never delivered ahead of the
+  state frame** that produced them. Steady-state frames perform zero heap
+  allocations.
 
 ## Input, Pose & Haptic Contract
 
@@ -77,9 +80,10 @@ meta_engine_swap_and_poll(): atomic exchange mailbox_ -> read_idx_ (if newer)
   * `MetaInputDeviceType`: `KEYBOARD`, `MOUSE`, `GAMEPAD`, `TOUCH` (multi-touch
     via `device_instance_id` finger id), `VR`, and `TEXT` (UTF-32 codepoints
     for RmlUi text input / IME).
-  * Canonical enums: `MetaMouseButton`, W3C-aligned `MetaGamepadButton` &
-    `MetaGamepadAxis` (raw normalized values; deadzones/curves applied
-    engine-side for cross-host determinism), `MetaVRButton`, `MetaVRAxis`.
+  * Canonical enums: `MetaKeyCode` (USB HID Usage Page 0x07 aligned),
+    `MetaMouseButton`, W3C-aligned `MetaGamepadButton` & `MetaGamepadAxis`
+    (raw normalized values; deadzones/curves applied engine-side for
+    cross-host determinism), `MetaVRButton`, `MetaVRAxis`.
 * **6DOF Pose Channel (`meta_pose_event.h`):** Dedicated 48-byte channel via
   `meta_engine_push_poses()`. Head poses feed gameplay, IK, and spatial audio;
   XR render-camera late-latching and frame reprojection **must** stay host-side.
@@ -122,9 +126,10 @@ in `include/meta_engine/` (valid in both C++20 and strict ISO C11).
 
 ## Zero-Mistake Zones (Enforced)
 
-1. **No per-entity FFI** — the shared library exports **only** the 6 C-ABI
-   symbols (`-fvisibility=hidden`, `EnTT` linked `PRIVATE`). All per-frame
-   render data crosses in one `meta_engine_swap_and_poll` call.
+1. **No per-entity FFI** — the shared library exports **strictly** the 6 C-ABI
+   symbols (enforced via `-fvisibility=hidden`, linker version script /
+   exported-symbols list, `EnTT` linked `PRIVATE`, and a CTest `nm` check). All
+   per-frame render data crosses in one `meta_engine_swap_and_poll` call.
 2. **Wait-free frame path** — triple-buffered state snapshots, wait-free
    durable command channel, and cache-line-padded batched SPSC queues (verified
    clean under ThreadSanitizer and AddressSanitizer/UBSan).

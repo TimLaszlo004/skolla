@@ -148,13 +148,15 @@ private:
     std::vector<entt::entity> traversal_scratch_;
     std::vector<entt::entity> destroy_scratch_;
 
-    // Reusable per-frame staging buffers (zero steady-state heap traffic).
-    std::vector<MetaInputEvent>      drained_events_;
-    std::vector<MetaPoseEvent>       drained_poses_;
-    std::vector<MetaRenderTransform> flatten_scratch_;
-    std::vector<uint32_t>            flatten_bucket_indices_;
-    std::vector<BatchBucket>         batch_buckets_;
-    std::vector<uint32_t>            batch_order_;
+    // Reusable per-frame staging buffers (zero steady-state heap traffic:
+    // batch_lookup_ and batch_buckets_ stay warm across frames and only reset
+    // per-frame counts rather than freeing hash nodes).
+    std::vector<MetaInputEvent>            drained_events_;
+    std::vector<MetaPoseEvent>             drained_poses_;
+    std::vector<MetaRenderTransform>       flatten_scratch_;
+    std::vector<uint32_t>                  flatten_bucket_indices_;
+    std::vector<BatchBucket>               batch_buckets_;
+    std::vector<uint32_t>                  active_buckets_;
     std::unordered_map<uint64_t, uint32_t> batch_lookup_;
 
     demo::DemoState demo_state_;

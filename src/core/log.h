@@ -1,12 +1,11 @@
 /**
  * @file log.h
- * @brief Internal thread-safe diagnostic logging with optional host callback
- *        routing (plan rule 6.4: no silent failures).
+ * @brief Process-global, reference-counted thread-safe diagnostic logger with
+ *        host callback routing (plan rule 6.4: no silent failures).
  *
- * When the host provides a MetaLogCallback in MetaEngineConfig, all engine
- * diagnostics route directly to it (e.g., Unity Debug.LogError); otherwise
- * messages are written to stderr. Formatting uses a fixed stack buffer so
- * logging performs zero heap allocations.
+ * Multiple engine instances may register the same or different callbacks; each
+ * (callback, user_data) pair is reference-counted so destroying one instance
+ * never tears down logging for a sibling instance sharing the same sink.
  */
 
 #ifndef META_ENGINE_CORE_LOG_H
@@ -16,16 +15,28 @@
 
 namespace meta::log {
 
-/** @brief Installs a host log callback (NULL reverts to stderr). Thread-safe. */
-void set_sink(MetaLogCallback callback, void* user_data) noexcept;
+/** @brief Registers (or increments refcount of) a host log sink. Thread-safe. */
+void register_sink(MetaLogCallback callback, void* user_data) noexcept;
 
-/** @brief Clears the active sink ONLY if it matches the given pair. Thread-safe. */
-void clear_sink_if_matches(MetaLogCallback callback, void* user_data) noexcept;
+/** @brief Decrements refcount and removes a host log sink when it reaches 0. */
+void unregister_sink(MetaLogCallback callback, void* user_data) noexcept;
 
-/** @brief Formats and emits a diagnostic message. Thread-safe, zero heap allocs. */
+/** @brief Emits a formatted diagnostic message to the active sink (or stderr). */
 void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) noexcept
 #if defined(__GNUC__) || defined(__clang__)
     __attribute__((format(printf, 4, 5)))
+#endif
+    ;
+
+/**
+ * @brief Emits a formatted diagnostic message directly to an explicit callback
+ *        (falling back to the active sink / stderr if `callback == nullptr`).
+ *        Used for meta_engine_create() errors before engine construction.
+ */
+void emit_to(MetaLogCallback callback, void* user_data, MetaLogLevel level,
+             const char* file, int line, const char* fmt, ...) noexcept
+#if defined(__GNUC__) || defined(__clang__)
+    __attribute__((format(printf, 6, 7)))
 #endif
     ;
 
