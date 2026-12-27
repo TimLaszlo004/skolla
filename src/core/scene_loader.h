@@ -4,11 +4,19 @@
  *        scene file from the engine's project root.
  *
  * File grammar (whitespace-separated, '#' starts a comment):
+ *   gravity <x> <y> <z>                - optional world gravity (default 0 -9.81 0).
  *   asset <id> <name>                  - declares a host asset (META_CMD_REGISTER_ASSET).
  *   wave_grid <nx> <ny> <spacing> <id> - spawns nx*ny wave-tagged entities at origin.
  *   entity <name> [parent <name>] [pos x y z] [scale s]
  *          [asset <id>] [orbit <speed>]
- *                                     - spawns a renderable entity.
+ *          [body static|kinematic|dynamic] [mass <m>]
+ *          [collider box <hx> <hy> <hz> | sphere <r> | capsule <r> <hh>]
+ *          [friction <f>] [restitution <r>]
+ *                                     - spawns a renderable (and optional physics) entity.
+ *                                       Collider sizes are in meters; without a
+ *                                       `collider`, a box matching the entity's
+ *                                       world scale is used. mass/friction/
+ *                                       restitution require body or collider.
  *
  * Transactional safety: the entire file is parsed and validated before any
  * assets or entities are committed into MetaEngine. A malformed line aborts

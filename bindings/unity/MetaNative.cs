@@ -37,6 +37,13 @@ namespace MetaEngine
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void MetaLogCallback(uint level, IntPtr messageUtf8, IntPtr userData);
 
+    [Flags]
+    public enum MetaEngineConfigFlags : uint
+    {
+        None = 0,
+        AsyncSimThread = 1u << 0,
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public struct MetaEngineConfig
     {
@@ -44,7 +51,7 @@ namespace MetaEngine
         public uint struct_size;
         public IntPtr project_root_path; // UTF-8 NUL-terminated
         public uint is_compiled_mode;
-        public uint reserved0;
+        public uint flags;
         public IntPtr log_callback;
         public IntPtr log_user_data;
     }

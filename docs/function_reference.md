@@ -16,8 +16,9 @@ internal C++ symbols hidden).
 * **Versioning & Diagnostics** — `META_ENGINE_ABI_VERSION` (`2u`), `MetaResult`
   (`META_OK`, `META_ERR_INVALID_ARGUMENT`, `META_ERR_ABI_MISMATCH`,
   `META_ERR_OUT_OF_MEMORY`, `META_ERR_QUEUE_FULL`, `META_ERR_INTERNAL`),
-  `MetaLogLevel`, `MetaLogCallback`, and `MetaEngineConfig` (validates
-  `abi_version` and `struct_size`, optional host log sink).
+  `MetaLogLevel`, `MetaLogCallback`, `MetaEngineConfigFlags`
+  (`META_CONFIG_NONE`, `META_CONFIG_ASYNC_SIM_THREAD`), and `MetaEngineConfig`
+  (validates `abi_version`, `struct_size`, and `flags`; optional host log sink).
 * **Hot-Path & Rendering Structs**
   * `MetaRenderFlags` — `META_RENDER_VISIBLE`, `META_RENDER_DIRTY`,
     `META_RENDER_CAST_SHADOWS`, `META_RENDER_SKINNED`.
@@ -76,9 +77,10 @@ internal C++ symbols hidden).
 
 ### `math.h` — Dependency-Free RH Y-Up TRS Math
 
-* `Vec3`, `cw_mul`, `lerp`, `Quat`, `quat_identity`, `quat_from_axis_angle`,
-  `quat_mul`, `quat_normalize` (guards against zero, subnormal, `NaN`, and
-  `Inf`), `quat_nlerp`, `quat_rotate`, `TRS`, `compose`, and `trs_lerp`.
+* `Vec3`, `cw_mul`, `lerp`, `Quat`, `quat_identity`, `quat_conjugate`,
+  `quat_from_axis_angle`, `quat_mul`, `quat_normalize` (guards against zero,
+  subnormal, `NaN`, and `Inf`), `quat_nlerp`, `quat_rotate`, `TRS`, `compose`,
+  `inverse_compose`, and `trs_lerp`.
 
 ### `input_queue.h` — Cache-Line-Padded Batched Lock-Free SPSC Queue
 
@@ -125,21 +127,36 @@ internal C++ symbols hidden).
   validates the entire file into staging vectors first, and commits only if
   every line is valid (clean rollback on any error).
 
+### `simulation_worker.h` / `simulation_worker.cpp` — Dedicated Simulation Thread
+
+* `SimulationWorker` — optional worker thread pacing `MetaEngine`'s internal
+  step loop at a target frequency via `steady_clock` + condition variable,
+  stopping and joining cleanly before teardown.
+
 ### `engine.h` / `engine.cpp` — `MetaEngine` Simulation Core
 
-* `MetaEngine(config)` / `~MetaEngine()` — registers/clears host log callback
-  and loads `<project_root>/meta_scene.txt` if present.
+* `MetaEngine(config)` / `~MetaEngine()` — registers/clears host log callback,
+  wires `on_destroy<PhysicsBodyHandle>()` for automatic Jolt body cleanup,
+  loads `<project_root>/meta_scene.txt` if present, and starts `SimulationWorker`
+  when `META_CONFIG_ASYNC_SIM_THREAD` is set. Destruction stops `sim_worker_`
+  first, then destroys `registry_` before `physics_world_`, and releases
+  `log_sink_` last.
 * `push_input` / `push_poses` — batch-stages into lock-free SPSC rings and
   updates atomic counters; returns `META_ERR_QUEUE_FULL` on overflow.
-* `step(delta_time)` — rejects `NaN`/`Inf`/negative `dt`, clamps spikes to
-  `0.25s`, drains input & pose rings, runs systems, propagates hierarchy,
-  flattens visible renderables grouped into deterministic `MetaRenderBatch`
-  slices, and commits to `SnapshotManager`.
+* `step(delta_time)` — rejects calls while the async worker is running, rejects
+  `NaN`/`Inf`/negative `dt`, clamps spikes to `0.25s`, drains input & pose
+  rings, runs systems, propagates hierarchy, executes the double-precision
+  fixed-timestep accumulator (`60 Hz` default) driving `EnTT <-> Jolt` two-way
+  sync, builds interpolated `RenderPose`s, flattens visible renderables into
+  deterministic `MetaRenderBatch` slices, and commits to `SnapshotManager`.
 * `swap_and_poll(out)` — acquires latest snapshot and drains durable commands.
-* Internal authoring API: `create_entity`, `attach`, `detach`, `destroy_entity`
-  (unlinks from parent/siblings first, emits `DESTROY` for subtree handles),
-  `set_local_transform`, `register_asset`, `unregister_asset`, `emit_haptic`,
-  and race-free `stats()` snapshot copy.
+* Internal authoring & physics API: `create_entity`, `attach`, `detach`,
+  `destroy_entity`, `set_local_transform`, `register_asset`, `unregister_asset`,
+  `emit_haptic`, `enable_physics`, `add_rigid_body`, `apply_impulse`,
+  `apply_force`, `set_linear_velocity`, `teleport_body`, `set_gravity`,
+  `set_fixed_timestep`, `set_interpolation_enabled`, `set_fixed_step_callback`,
+  `physics_stats`, `start_sim_worker`, `stop_sim_worker`, and race-free
+  `stats()` snapshot copy.
 
 ---
 
@@ -148,8 +165,10 @@ internal C++ symbols hidden).
 ### `components.h`
 
 * `render_flags` (aliases `MetaRenderFlags`), `RootTag` (O(1) empty tag),
-  `LocalTransform`, `WorldTransform`, `HierarchyNode`, `Renderable`,
-  `RenderHandle`, `DemoWave`, `DemoOrbit`.
+  `LocalTransform`, `WorldTransform`, `PrevWorldTransform`,
+  `PrevLocalTransform`, `RenderPose`, `HierarchyNode`,
+  `Renderable`, `RenderHandle`, `BodyMotionType`, `ColliderShapeType`,
+  `Collider`, `RigidBody`, `PhysicsBodyHandle`, `DemoWave`, `DemoOrbit`.
 
 ### `hierarchy.h` / `hierarchy.cpp`
 
@@ -163,6 +182,35 @@ internal C++ symbols hidden).
 * `update_world_transforms(registry, scratch)` — iterates `RootTag` view;
   childless roots finish in a direct copy fast path, while trees propagate via
   iterative DFS with zero per-frame allocation.
+* Spawned Dynamic bodies keep their Jolt-owned `WorldTransform` during
+  propagation; their `LocalTransform` is derived from it.
+* `snapshot_previous_transforms(registry, scratch)` — per fixed tick: captures
+  `WorldTransform -> PrevWorldTransform` for bodies and
+  `LocalTransform -> PrevLocalTransform` for their descendants.
+* `commit_fixed_step_locals` / `snap_externally_changed_locals` — separate
+  in-tick writes (interpolated) from between-tick writes (shown immediately).
+* `build_render_poses(registry, alpha, scratch)` — rebuilds `RenderPose`:
+  bodies interpolate `Prev -> World`; descendants compose from the
+  interpolated parent.
+* `sync_subtree_teleport(registry, root, scratch)` — snaps `WorldTransform` and
+  `PrevWorldTransform` across a subtree on teleport.
+
+---
+
+## Physics (`src/physics/`)
+
+### `physics_world.h` / `physics_world.cpp` — Encapsulated Jolt Physics Backend
+
+* pImpl-isolated `PhysicsWorld` (zero Jolt headers exposed to engine/ECS/tests)
+  with process-wide ref-counted `JoltGlobalGuard`, `NonMoving`/`Moving` object
+  and broadphase layers, `MetaTempAllocator` (10 MB pre-allocated stack arena
+  with graceful fallback counter), `JobSystemThreadPool` / single-threaded job
+  system, and atomic `MetaContactListener`.
+* `sync_spawns`, `snapshot_kinematic_prev_transforms`, `apply_pose_changes`
+  (teleports + moved Static bodies), `track_kinematic_motion`, `sync_from_ecs`
+  (`MoveKinematic` + broadphase optimize), `step`, `sync_to_ecs`,
+  `destroy_body` (destroy, teleport, and gravity changes wake sleepers), `apply_impulse`, `apply_force`, `set_linear_velocity`,
+  `set_body_transform`, `set_gravity`, and `stats`.
 
 ---
 

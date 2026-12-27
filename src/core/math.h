@@ -12,6 +12,7 @@
 #define META_ENGINE_CORE_MATH_H
 
 #include <cmath>
+#include <cstring>
 
 namespace meta::math {
 
@@ -52,6 +53,9 @@ struct Quat {
 
 /** @brief Returns the identity quaternion (no rotation). */
 constexpr Quat quat_identity() { return {0.0f, 0.0f, 0.0f, 1.0f}; }
+
+/** @brief Conjugate (inverse for unit quaternions). */
+constexpr Quat quat_conjugate(const Quat& q) { return {-q.x, -q.y, -q.z, q.w}; }
 
 /**
  * @brief Quaternion from a normalized axis and an angle in radians (RH CCW).
@@ -141,6 +145,50 @@ inline TRS compose(const TRS& parent, const TRS& local) {
     world.rotation = quat_normalize(quat_mul(parent.rotation, local.rotation));
     world.position = parent.position + quat_rotate(parent.rotation, cw_mul(parent.scale, local.position));
     return world;
+}
+
+/**
+ * @brief Computes local TRS of a child given its parent's world TRS and desired
+ *        world TRS: local = inverse(parent) * world.
+ */
+inline TRS inverse_compose(const TRS& parent, const TRS& world) {
+    const Quat inv_rot = quat_conjugate(quat_normalize(parent.rotation));
+    const Vec3 delta = quat_rotate(inv_rot, world.position - parent.position);
+    auto safe_div = [](float num, float den) noexcept {
+        return (std::fabs(den) > 1e-6f) ? (num / den) : 0.0f;
+    };
+    TRS local;
+    local.position = {
+        safe_div(delta.x, parent.scale.x),
+        safe_div(delta.y, parent.scale.y),
+        safe_div(delta.z, parent.scale.z),
+    };
+    local.rotation = quat_normalize(quat_mul(inv_rot, world.rotation));
+    local.scale = {
+        safe_div(world.scale.x, parent.scale.x),
+        safe_div(world.scale.y, parent.scale.y),
+        safe_div(world.scale.z, parent.scale.z),
+    };
+    return local;
+}
+
+/** @brief Bitwise equality, used to detect that a transform was rewritten. */
+inline bool same_bits(const Vec3& a, const Vec3& b) { return std::memcmp(&a, &b, sizeof(Vec3)) == 0; }
+inline bool same_bits(const Quat& a, const Quat& b) { return std::memcmp(&a, &b, sizeof(Quat)) == 0; }
+inline bool same_bits(const TRS& a, const TRS& b) {
+    return same_bits(a.position, b.position) && same_bits(a.rotation, b.rotation) &&
+           same_bits(a.scale, b.scale);
+}
+
+/** @brief True if no component is NaN or infinite. */
+inline bool is_finite(const Vec3& v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+inline bool is_finite(const Quat& q) {
+    return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w);
+}
+inline bool is_finite(const TRS& t) {
+    return is_finite(t.position) && is_finite(t.rotation) && is_finite(t.scale);
 }
 
 /** @brief Interpolates two TRS transforms by alpha in [0, 1]. */

@@ -18,6 +18,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -28,15 +30,18 @@
 #include "core/demo_systems.h"
 #include "core/input_queue.h"
 #include "core/log.h"
+#include "core/simulation_worker.h"
 #include "core/snapshot_manager.h"
 #include "ecs/components.h"
 #include "meta_engine/meta_engine_c_api.h"
+#include "physics/physics_world.h"
 
 namespace meta {
 
 /** @brief Thread-safe snapshot copy of engine diagnostic counters. */
 struct EngineStatsSnapshot {
     uint32_t steps = 0;
+    uint32_t physics_steps = 0;
     uint32_t frames_published = 0;
     uint32_t inputs_received = 0;
     uint32_t inputs_dropped = 0;
@@ -52,13 +57,15 @@ struct EngineStatsSnapshot {
 
 class MetaEngine {
 public:
+    using FixedStepCallback = std::function<void(MetaEngine&, float fixed_dt)>;
+
     /**
      * @brief Constructs the engine from a validated MetaEngineConfig.
      * @note Thread-safety: main thread only.
      */
     explicit MetaEngine(const MetaEngineConfig& config);
 
-    ~MetaEngine() = default;
+    ~MetaEngine();
     MetaEngine(const MetaEngine&) = delete;
     MetaEngine& operator=(const MetaEngine&) = delete;
 
@@ -102,6 +109,77 @@ public:
     void emit_haptic(uint32_t device_instance_id, MetaHapticSlot slot,
                      float amplitude, uint32_t duration_ms);
 
+    // ---- Phase 2: Jolt Physics & Fixed-Timestep API (internal C++ only) ----
+
+    /**
+     * @brief Eagerly initializes the Jolt PhysicsWorld with custom settings.
+     *        Otherwise PhysicsWorld is lazily initialized on first RigidBody.
+     */
+    void enable_physics(const physics::PhysicsWorldConfig& config = {});
+
+    /*
+     * Physics behaviour notes:
+     *  - Dynamic bodies are simulated in world space: moving a parent does not
+     *    drag them (teleport_body() on the parent does carry them).
+     *  - Static and Kinematic bodies follow their hierarchy parent.
+     *  - Kinematic bodies moved inside the fixed-step callback are
+     *    interpolated; moved between steps (per frame) they render as written.
+     *  - None of these calls are safe while the simulation worker is running,
+     *    except from the fixed-step callback.
+     */
+
+    /** @brief Attaches RigidBody + Collider components to an existing entity. */
+    bool add_rigid_body(entt::entity entity, const RigidBody& body, const Collider& collider);
+
+    /** @brief Applies an instantaneous linear impulse (kg*m/s) to a dynamic body. */
+    void apply_impulse(entt::entity entity, const math::Vec3& impulse);
+
+    /**
+     * @brief Applies a world-space force (N) to a dynamic body for the next
+     *        fixed step. Calls accumulate, so drive continuous forces from the
+     *        fixed-step callback.
+     */
+    void apply_force(entt::entity entity, const math::Vec3& force);
+
+    /** @brief Sets linear velocity (m/s) on a dynamic body. */
+    void set_linear_velocity(entt::entity entity, const math::Vec3& velocity);
+
+    /**
+     * @brief Teleports an entity (and its subtree) immediately in ECS + Jolt,
+     *        updating PrevWorldTransform so no interpolation streak appears.
+     */
+    void teleport_body(entt::entity entity, const math::TRS& world_trs);
+
+    /** @brief Configures gravity (RH Y-up, default (0, -9.81, 0)). */
+    void set_gravity(const math::Vec3& gravity);
+    [[nodiscard]] math::Vec3 gravity() const noexcept;
+
+    /** @brief Configures fixed physics step size (default 1/60 s) and substep cap. */
+    void set_fixed_timestep(double fixed_dt_seconds, uint32_t max_substeps = 16u);
+    [[nodiscard]] double fixed_timestep() const noexcept { return fixed_dt_; }
+    [[nodiscard]] float interpolation_alpha() const noexcept { return interpolation_alpha_; }
+
+    /** @brief Enables or disables PrevWorldTransform -> WorldTransform TRS interpolation. */
+    void set_interpolation_enabled(bool enabled) noexcept { interpolation_enabled_ = enabled; }
+    [[nodiscard]] bool interpolation_enabled() const noexcept { return interpolation_enabled_; }
+
+    /** @brief Optional callback invoked once per fixed physics tick (before Jolt step). */
+    void set_fixed_step_callback(FixedStepCallback cb) { fixed_step_callback_ = std::move(cb); }
+
+    /** @brief Returns Jolt body & contact counters (zeroed if physics not initialized). */
+    [[nodiscard]] physics::PhysicsStats physics_stats() const noexcept;
+
+    // ---- Phase 2: Dedicated Simulation Worker Thread API ----
+
+    /** @brief Starts an internal thread calling step() at `target_hz` concurrently with poll(). */
+    bool start_sim_worker(double target_hz = 60.0);
+
+    /** @brief Stops and joins the dedicated simulation worker thread. */
+    void stop_sim_worker() noexcept;
+
+    /** @brief True while the dedicated simulation worker thread is active. */
+    [[nodiscard]] bool is_sim_worker_running() const noexcept { return sim_worker_.is_running(); }
+
     /** @brief Authoring/loader access to the raw ECS world. */
     [[nodiscard]] entt::registry& registry() noexcept { return registry_; }
 
@@ -120,6 +198,7 @@ public:
 private:
     struct AtomicStats {
         std::atomic<uint32_t> steps{0};
+        std::atomic<uint32_t> physics_steps{0};
         std::atomic<uint32_t> frames_published{0};
         std::atomic<uint32_t> inputs_received{0};
         std::atomic<uint32_t> inputs_dropped{0};
@@ -141,12 +220,23 @@ private:
         uint32_t cursor = 0;
     };
 
+    MetaResult step_internal_(float delta_time);
+    void ensure_physics_world_();
+    void run_fixed_physics_step_(float fixed_dt);
+    void on_destroy_physics_handle_(entt::registry& reg, entt::entity e) noexcept;
     void flatten_renderables_(SnapshotManager::FrameBuffer& buffer);
     void try_load_project_scene_();
     uint32_t allocate_render_handle_() noexcept;
 
-    // Declared first: released last, and also when the constructor throws.
+    // Member destruction runs in reverse order:
+    //  1) sim_worker_ stops & joins FIRST (no concurrent access to any member).
+    //  2) registry_ releases its storages (no on_destroy signals are fired).
+    //  3) physics_world_ frees all Jolt bodies & releases the global ref-count.
+    //  4) log_sink_ unregisters LAST (even if constructor throws).
     log::ScopedSink log_sink_;
+
+    physics::PhysicsWorldConfig            physics_config_{};
+    std::unique_ptr<physics::PhysicsWorld> physics_world_;
 
     entt::registry registry_;
     std::vector<entt::entity> traversal_scratch_;
@@ -165,6 +255,14 @@ private:
 
     demo::DemoState demo_state_;
 
+    // Fixed-timestep physics accumulator (60 Hz default, double precision).
+    double            fixed_dt_{1.0 / 60.0};
+    double            physics_accumulator_{0.0};
+    uint32_t          max_physics_substeps_{16u};
+    float             interpolation_alpha_{1.0f};
+    bool              interpolation_enabled_{true};
+    FixedStepCallback fixed_step_callback_;
+
     SnapshotManager snapshots_;
     InputQueue      input_queue_;
     uint32_t        seen_input_drops_{0};
@@ -176,6 +274,9 @@ private:
 
     std::string     project_root_;
     bool            compiled_mode_{false};
+
+    // Declared LAST so ~MetaEngine() always stops & joins it FIRST.
+    SimulationWorker sim_worker_;
 };
 
 } // namespace meta

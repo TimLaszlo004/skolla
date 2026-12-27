@@ -42,6 +42,7 @@ namespace MetaEngine
     public sealed class MetaHost : IDisposable
     {
         private IntPtr _engine = IntPtr.Zero;
+        private readonly bool _asyncSimThread;
         private readonly MetaInputEvent[] _inputScratch = new MetaInputEvent[32];
 
         // Keep delegate alive in a static field so the GC never collects the
@@ -103,9 +104,10 @@ namespace MetaEngine
             }
         }
 
-        public MetaHost(string projectRoot, bool compiledMode)
+        public MetaHost(string projectRoot, bool compiledMode, bool asyncSimThread = false)
         {
             ValidateAbiSizes();
+            _asyncSimThread = asyncSimThread;
 
             IntPtr rootPtr = IntPtr.Zero;
             try
@@ -123,7 +125,7 @@ namespace MetaEngine
                     struct_size = (uint)Marshal.SizeOf<MetaEngineConfig>(),
                     project_root_path = rootPtr,
                     is_compiled_mode = compiledMode ? 1u : 0u,
-                    reserved0 = 0u,
+                    flags = asyncSimThread ? (uint)MetaEngineConfigFlags.AsyncSimThread : 0u,
                     log_callback = Marshal.GetFunctionPointerForDelegate(s_logDelegate),
                     log_user_data = IntPtr.Zero,
                 };
@@ -196,7 +198,10 @@ namespace MetaEngine
                 return;
             }
             ForwardKeyboard();
-            MetaNative.meta_engine_step(_engine, deltaTime);
+            if (!_asyncSimThread)
+            {
+                MetaNative.meta_engine_step(_engine, deltaTime);
+            }
             var pollRes = MetaNative.meta_engine_swap_and_poll(_engine, ref Snapshot);
             if (pollRes == MetaResult.Ok)
             {

@@ -61,10 +61,50 @@ void collect_subtree(const entt::registry& registry, entt::entity entity,
  * traversal stack; roots with children propagate iteratively via DFS using
  * caller-supplied scratch memory (zero per-frame allocations).
  *
+ * Spawned Dynamic bodies are the exception: Jolt owns their world pose, so it
+ * is kept and their LocalTransform is derived from it (until a teleport is
+ * requested via PhysicsBodyHandle::needs_teleport).
+ *
  * @note Thread-safety: simulation thread only.
  */
 void update_world_transforms(entt::registry& registry,
                              std::vector<entt::entity>& traversal_scratch);
+
+/**
+ * @brief Run at the start of each fixed tick: copies WorldTransform ->
+ *        PrevWorldTransform for every body, and LocalTransform ->
+ *        PrevLocalTransform for every non-body descendant of a body.
+ *
+ * @note Thread-safety: simulation thread only.
+ */
+void snapshot_previous_transforms(entt::registry& registry,
+                                  std::vector<entt::entity>& traversal_scratch);
+
+/** @brief Records local transforms written inside the fixed tick (to be interpolated). */
+void commit_fixed_step_locals(entt::registry& registry);
+
+/** @brief Snaps history for local transforms written between ticks (not interpolated). */
+void snap_externally_changed_locals(entt::registry& registry);
+
+/**
+ * @brief Rebuilds every RenderPose: Dynamic and tick-driven Kinematic bodies
+ *        interpolate Prev -> World by `alpha`; their descendants compose from
+ *        the interpolated parent.
+ *
+ * @note Thread-safety: simulation thread only.
+ */
+void build_render_poses(entt::registry& registry, float alpha,
+                        std::vector<entt::entity>& traversal_scratch);
+
+/**
+ * @brief Propagates WorldTransform and syncs PrevWorldTransform = WorldTransform
+ *        for a single entity and its entire subtree (used on teleport to avoid
+ *        interpolation streaking across frames).
+ *
+ * @note Thread-safety: simulation thread only.
+ */
+void sync_subtree_teleport(entt::registry& registry, entt::entity root,
+                           std::vector<entt::entity>& traversal_scratch);
 
 } // namespace meta::hierarchy
 

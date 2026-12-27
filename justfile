@@ -25,6 +25,10 @@ build-release:
 test: build
     {{build_dir}}/meta_phase1_tests
 
+# Run the Phase 2 physics & worker console test harness.
+test-phase2: build
+    {{build_dir}}/meta_phase2_tests
+
 # Run all CTest-registered tests.
 test-all: build
     ctest --test-dir {{build_dir}} --output-on-failure

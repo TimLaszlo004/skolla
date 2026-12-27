@@ -51,6 +51,13 @@ META_API void* meta_engine_create(const MetaEngineConfig* config) noexcept {
                            config->struct_size, sizeof(MetaEngineConfig));
         return nullptr;
     }
+    constexpr uint32_t kValidConfigFlags = static_cast<uint32_t>(META_CONFIG_ASYNC_SIM_THREAD);
+    if ((config->flags & ~kValidConfigFlags) != 0u) {
+        meta::log::emit_to(cb, cb_ud, META_LOG_LEVEL_ERROR, __FILE__, __LINE__,
+                           "meta_engine_create: unsupported MetaEngineConfig::flags=0x%x",
+                           config->flags);
+        return nullptr;
+    }
     try {
         return new MetaEngine(*config);
     } catch (const std::bad_alloc&) {

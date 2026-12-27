@@ -1,14 +1,121 @@
 # Sample Interpreted-Mode scene for the Unity reference demo.
 # Copy this file to <UnityProject>/Assets/StreamingAssets/meta_scene.txt.
+#
+# Demo asset names are "<kind> [width height depth]": floor/wall meshes are
+# built at that size, so keep it equal to 2x the box collider half-extents.
 
 asset 1 cube
 asset 2 star
 asset 3 planet
+asset 4 floor 22 1 22
+asset 5 wall 22 2 1
+asset 6 wall 1 2 20
+asset 7 crate
+asset 8 ball
+asset 9 sweeper
 
 # 40x40 instanced wave field (1,600 cubes in a single pre-grouped batch)
 wave_grid 40 40 1.25 1
 
-# Multi-level hierarchy chain (star -> planet -> moon)
-entity Star   pos 0 6 0 scale 2.4 asset 2
+# Multi-level hierarchy chain (star -> planet -> moon). The star is also a
+# static Jolt sphere that falling balls bounce off.
+entity Star   pos 0 9 0 scale 2.4 asset 2 body static collider sphere 1.2
 entity Planet parent Star   pos 5.0 0 0 scale 0.55 asset 3 orbit 0.65
 entity Moon   parent Planet pos 2.6 0 0 scale 0.45 asset 3 orbit 2.1
+
+# ---- Jolt physics arena (floor top at y = 3, above the waves) ----------------
+entity Floor  pos 0 2.5 0    asset 4 body static collider box 11 0.5 11 friction 0.6
+entity WallN  pos 0 4 -10.5  asset 5 body static collider box 11 1 0.5
+entity WallS  pos 0 4 10.5   asset 5 body static collider box 11 1 0.5
+entity WallW  pos -10.5 4 0  asset 6 body static collider box 0.5 1 10
+entity WallE  pos 10.5 4 0   asset 6 body static collider box 0.5 1 10
+
+# Kinematic wrecking ball: moved by the orbit system, shoves dynamic bodies.
+entity Sweeper pos -6 4.3 0 scale 2.5 asset 9 orbit 0.7 body kinematic collider sphere 1.25
+
+# Crate pyramid (no 'collider': a box matching the entity's scale is used)
+entity Pyramid0 pos -2.1 3.5 -6 asset 7 body dynamic
+entity Pyramid1 pos -1.05 3.5 -6 asset 7 body dynamic
+entity Pyramid2 pos 0 3.5 -6 asset 7 body dynamic
+entity Pyramid3 pos 1.05 3.5 -6 asset 7 body dynamic
+entity Pyramid4 pos 2.1 3.5 -6 asset 7 body dynamic
+entity Pyramid5 pos -1.575 4.501 -6 asset 7 body dynamic
+entity Pyramid6 pos -0.525 4.501 -6 asset 7 body dynamic
+entity Pyramid7 pos 0.525 4.501 -6 asset 7 body dynamic
+entity Pyramid8 pos 1.575 4.501 -6 asset 7 body dynamic
+entity Pyramid9 pos -1.05 5.502 -6 asset 7 body dynamic
+entity Pyramid10 pos 0 5.502 -6 asset 7 body dynamic
+entity Pyramid11 pos 1.05 5.502 -6 asset 7 body dynamic
+entity Pyramid12 pos -0.525 6.503 -6 asset 7 body dynamic
+entity Pyramid13 pos 0.525 6.503 -6 asset 7 body dynamic
+entity Pyramid14 pos 0 7.504 -6 asset 7 body dynamic
+
+# Crate tower (reached after ~4.5 s)
+entity Tower0 pos 5.48 3.5 -0.52 asset 7 body dynamic
+entity Tower1 pos 5.48 3.5 0.52 asset 7 body dynamic
+entity Tower2 pos 6.52 3.5 -0.52 asset 7 body dynamic
+entity Tower3 pos 6.52 3.5 0.52 asset 7 body dynamic
+entity Tower4 pos 5.48 4.501 -0.52 asset 7 body dynamic
+entity Tower5 pos 5.48 4.501 0.52 asset 7 body dynamic
+entity Tower6 pos 6.52 4.501 -0.52 asset 7 body dynamic
+entity Tower7 pos 6.52 4.501 0.52 asset 7 body dynamic
+entity Tower8 pos 5.48 5.502 -0.52 asset 7 body dynamic
+entity Tower9 pos 5.48 5.502 0.52 asset 7 body dynamic
+entity Tower10 pos 6.52 5.502 -0.52 asset 7 body dynamic
+entity Tower11 pos 6.52 5.502 0.52 asset 7 body dynamic
+entity Tower12 pos 5.48 6.503 -0.52 asset 7 body dynamic
+entity Tower13 pos 5.48 6.503 0.52 asset 7 body dynamic
+entity Tower14 pos 6.52 6.503 -0.52 asset 7 body dynamic
+entity Tower15 pos 6.52 6.503 0.52 asset 7 body dynamic
+entity Tower16 pos 5.48 7.504 -0.52 asset 7 body dynamic
+entity Tower17 pos 5.48 7.504 0.52 asset 7 body dynamic
+entity Tower18 pos 6.52 7.504 -0.52 asset 7 body dynamic
+entity Tower19 pos 6.52 7.504 0.52 asset 7 body dynamic
+
+# Crates dropped from height, offset so they tumble
+entity Drop0 pos -4 13 3 asset 7 body dynamic
+entity Drop1 pos -3.6 15 3.3 asset 7 body dynamic
+entity Drop2 pos -4.3 17 2.8 asset 7 body dynamic
+entity Drop3 pos -3.9 19 3.1 asset 7 body dynamic
+entity Drop4 pos 3 14 5 asset 7 body dynamic
+entity Drop5 pos 3.4 16 5.3 asset 7 body dynamic
+entity Drop6 pos 2.7 18 4.8 asset 7 body dynamic
+entity Drop7 pos 3.1 20 5.1 asset 7 body dynamic
+
+# Ball rain (bouncy)
+entity Ball0 pos -5.15 9 -5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball1 pos -3.15 16 -5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball2 pos -1.15 14 -5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball3 pos 0.85 12 -5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball4 pos 2.85 10 -5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball5 pos 4.85 17 -5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball6 pos -4.85 15 -3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball7 pos -2.85 13 -3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball8 pos -0.85 11 -3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball9 pos 1.15 9 -3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball10 pos 3.15 16 -3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball11 pos 5.15 14 -3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball12 pos -5.15 12 -1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball13 pos -3.15 10 -1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball14 pos -1.15 17 -1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball15 pos 0.85 15 -1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball16 pos 2.85 13 -1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball17 pos 4.85 11 -1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball18 pos -4.85 9 1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball19 pos -2.85 16 1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball20 pos -0.85 14 1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball21 pos 1.15 12 1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball22 pos 3.15 10 1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball23 pos 5.15 17 1 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball24 pos -5.15 15 3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball25 pos -3.15 13 3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball26 pos -1.15 11 3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball27 pos 0.85 9 3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball28 pos 2.85 16 3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball29 pos 4.85 14 3 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball30 pos -4.85 12 5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball31 pos -2.85 10 5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball32 pos -0.85 17 5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball33 pos 1.15 15 5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball34 pos 3.15 13 5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6
+entity Ball35 pos 5.15 11 5 scale 0.9 asset 8 body dynamic mass 0.5 collider sphere 0.45 restitution 0.6

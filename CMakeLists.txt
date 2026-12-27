@@ -29,6 +29,46 @@ FetchContent_Declare(entt
 )
 FetchContent_MakeAvailable(entt)
 
+# Jolt Physics (Phase 2) — strictly PRIVATE static dependency in deterministic mode.
+set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
+set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
+set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
+set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "" FORCE)
+set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)
+set(CROSS_PLATFORM_DETERMINISTIC ON CACHE BOOL "" FORCE)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+FetchContent_Declare(JoltPhysics
+    GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
+    GIT_TAG        v5.7.0
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  Build
+    SYSTEM
+)
+FetchContent_MakeAvailable(JoltPhysics)
+
+set_target_properties(Jolt PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
+if(NOT MSVC)
+    if(META_ENABLE_ASAN)
+        target_compile_options(Jolt PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    elseif(META_ENABLE_TSAN)
+        target_compile_options(Jolt PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    endif()
+endif()
+
 find_package(Threads REQUIRED)
 
 # ---------------------------------------------------------------------------
@@ -39,7 +79,10 @@ function(meta_apply_compile_flags target_name)
         target_compile_options(${target_name} PRIVATE /W4 /permissive-)
     else()
         target_compile_options(${target_name} PRIVATE
-            -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+            -Wall -Wextra -Wpedantic -Wshadow -Wconversion
+            # Engine math feeds Jolt: forbid FMA fusing (as Jolt does in
+            # deterministic mode) so results match across CPU architectures.
+            -ffp-contract=off)
         if(META_ENABLE_ASAN)
             target_compile_options(${target_name} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
             target_link_options(${target_name} PRIVATE -fsanitize=address,undefined)
@@ -59,8 +102,10 @@ add_library(meta_engine_core OBJECT
     src/core/engine.cpp
     src/core/log.cpp
     src/core/scene_loader.cpp
+    src/core/simulation_worker.cpp
     src/core/snapshot_manager.cpp
     src/ecs/hierarchy.cpp
+    src/physics/physics_world.cpp
 )
 set_target_properties(meta_engine_core PROPERTIES
     POSITION_INDEPENDENT_CODE ON
@@ -71,14 +116,14 @@ target_include_directories(meta_engine_core
     PRIVATE include src
 )
 target_link_libraries(meta_engine_core
-    PRIVATE EnTT::EnTT
+    PRIVATE EnTT::EnTT Jolt Threads::Threads
 )
 meta_apply_compile_flags(meta_engine_core)
 
 # ---------------------------------------------------------------------------
 # Public engine shared library (Windows .dll / Linux .so / macOS .dylib).
-# Exports ONLY the 6 C-ABI entry points; EnTT and all C++ internals stay
-# strictly PRIVATE and hidden.
+# Exports ONLY the 6 C-ABI entry points; EnTT, Jolt, and all C++ internals
+# stay strictly PRIVATE and hidden.
 # ---------------------------------------------------------------------------
 add_library(meta_engine SHARED
     $<TARGET_OBJECTS:meta_engine_core>
@@ -94,7 +139,7 @@ target_include_directories(meta_engine
     PUBLIC  include   # public C-ABI boundary only
     PRIVATE src
 )
-target_link_libraries(meta_engine PRIVATE EnTT::EnTT)
+target_link_libraries(meta_engine PRIVATE EnTT::EnTT Jolt Threads::Threads)
 meta_apply_compile_flags(meta_engine)
 
 # Enforce the strict 6-symbol C-ABI export table (hides weak std:: templates
@@ -121,7 +166,7 @@ add_library(meta_engine_internal STATIC
 )
 target_compile_definitions(meta_engine_internal PUBLIC META_ENGINE_STATIC)
 target_include_directories(meta_engine_internal PUBLIC include src)
-target_link_libraries(meta_engine_internal PUBLIC EnTT::EnTT)
+target_link_libraries(meta_engine_internal PUBLIC EnTT::EnTT Threads::Threads PRIVATE Jolt)
 meta_apply_compile_flags(meta_engine_internal)
 
 # ---------------------------------------------------------------------------
@@ -161,6 +206,13 @@ target_link_libraries(meta_phase1_tests PRIVATE meta_engine_internal Threads::Th
 meta_apply_compile_flags(meta_phase1_tests)
 add_test(NAME phase1 COMMAND meta_phase1_tests)
 set_tests_properties(phase1 PROPERTIES TIMEOUT 60) # a deadlock regression fails, not hangs
+
+# 3. Comprehensive Phase 2 Jolt Physics, interpolation & async worker suite.
+add_executable(meta_phase2_tests tests/test_phase2.cpp)
+target_link_libraries(meta_phase2_tests PRIVATE meta_engine_internal Threads::Threads)
+meta_apply_compile_flags(meta_phase2_tests)
+add_test(NAME phase2 COMMAND meta_phase2_tests)
+set_tests_properties(phase2 PROPERTIES TIMEOUT 60)
 
 # ---------------------------------------------------------------------------
 # Interactive terminal demo: mock host driving the engine through the C-ABI.

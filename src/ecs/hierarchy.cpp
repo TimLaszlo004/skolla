@@ -29,6 +29,37 @@ bool is_ancestor(const entt::registry& registry, entt::entity candidate_ancestor
     return false;
 }
 
+/**
+ * @brief True if Jolt owns this entity's world pose. Dynamic bodies are
+ *        simulated in world space, so their parent must not drag them; their
+ *        LocalTransform is derived from the pose instead.
+ */
+bool is_simulated(const entt::registry& registry, entt::entity e) {
+    const auto* h = registry.try_get<PhysicsBodyHandle>(e);
+    return h != nullptr && h->motion_type == BodyMotionType::Dynamic && !h->needs_teleport &&
+           h->body_id != PhysicsBodyHandle::kInvalidBodyId;
+}
+
+/** @brief Invokes `fn(child)` for every direct child of `parent`. */
+template <typename Fn>
+void for_each_child(const entt::registry& registry, entt::entity parent, Fn&& fn) {
+    const auto* node = registry.try_get<HierarchyNode>(parent);
+    if (node == nullptr) {
+        return;
+    }
+    for (entt::entity c = node->first_child; c != entt::null && registry.valid(c);) {
+        const auto* cnode = registry.try_get<HierarchyNode>(c);
+        const entt::entity next = (cnode != nullptr) ? cnode->next_sibling : entt::null;
+        fn(c);
+        c = next;
+    }
+}
+
+bool has_children(const entt::registry& registry, entt::entity e) {
+    const auto* node = registry.try_get<HierarchyNode>(e);
+    return node != nullptr && node->first_child != entt::null;
+}
+
 } // namespace
 
 void unlink_from_parent(entt::registry& registry, entt::entity child) {
@@ -146,25 +177,30 @@ void collect_subtree(const entt::registry& registry, entt::entity entity,
 void update_world_transforms(entt::registry& registry,
                              std::vector<entt::entity>& traversal_scratch) {
     traversal_scratch.clear();
+    // Checked once so non-physics scenes pay no per-entity lookup.
+    const bool any_bodies = !registry.storage<PhysicsBodyHandle>().empty();
 
     // Contiguous pass over all root entities (O(roots), zero stale entries).
     auto roots = registry.view<const RootTag, const LocalTransform, WorldTransform>();
     for (const entt::entity root : roots) {
-        math::TRS world_trs = roots.get<const LocalTransform>(root).trs;
-        // Defensive fast-path normalization: already-unit quaternions skip
-        // sqrt(), while non-unit or NaN rotations (e.g. from WASM systems)
-        // are normalized before reaching children or the host renderer.
-        const math::Quat& q = world_trs.rotation;
-        const float len_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
-        if (!(std::fabs(len_sq - 1.0f) <= 1e-5f)) {
-            world_trs.rotation = math::quat_normalize(q);
+        if (any_bodies && is_simulated(registry, root)) {
+            registry.get<LocalTransform>(root).trs = roots.get<WorldTransform>(root).trs;
+        } else {
+            math::TRS world_trs = roots.get<const LocalTransform>(root).trs;
+            // Defensive fast-path normalization: already-unit quaternions skip
+            // sqrt(), while non-unit or NaN rotations (e.g. from WASM systems)
+            // are normalized before reaching children or the host renderer.
+            const math::Quat& q = world_trs.rotation;
+            const float len_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (!(std::fabs(len_sq - 1.0f) <= 1e-5f)) {
+                world_trs.rotation = math::quat_normalize(q);
+            }
+            roots.get<WorldTransform>(root).trs = world_trs;
         }
-        roots.get<WorldTransform>(root).trs = world_trs;
 
         // Fast path: childless roots (e.g. instanced props, projectiles, wave
         // cubes) finish in a single struct copy without touching the DFS stack.
-        const auto* root_node = registry.try_get<HierarchyNode>(root);
-        if (root_node == nullptr || root_node->first_child == entt::null) {
+        if (!has_children(registry, root)) {
             continue;
         }
 
@@ -182,14 +218,152 @@ void update_world_transforms(entt::registry& registry,
                 const auto* cnode = registry.try_get<HierarchyNode>(c);
                 const entt::entity next = (cnode != nullptr) ? cnode->next_sibling : entt::null;
                 if (registry.all_of<LocalTransform, WorldTransform>(c)) {
-                    registry.get<WorldTransform>(c).trs =
-                        math::compose(current_world, registry.get<LocalTransform>(c).trs);
+                    if (any_bodies && is_simulated(registry, c)) {
+                        registry.get<LocalTransform>(c).trs = math::inverse_compose(
+                            current_world, registry.get<WorldTransform>(c).trs);
+                    } else {
+                        registry.get<WorldTransform>(c).trs =
+                            math::compose(current_world, registry.get<LocalTransform>(c).trs);
+                    }
                     if (cnode != nullptr && cnode->first_child != entt::null) {
                         traversal_scratch.push_back(c);
                     }
                 }
                 c = next;
             }
+        }
+    }
+}
+
+void snapshot_previous_transforms(entt::registry& registry,
+                                  std::vector<entt::entity>& traversal_scratch) {
+    traversal_scratch.clear();
+    auto view = registry.view<PrevWorldTransform, const WorldTransform>();
+    for (const entt::entity e : view) {
+        view.get<PrevWorldTransform>(e).trs = view.get<const WorldTransform>(e).trs;
+        if (has_children(registry, e)) {
+            traversal_scratch.push_back(e);
+        }
+    }
+
+    while (!traversal_scratch.empty()) {
+        const entt::entity current = traversal_scratch.back();
+        traversal_scratch.pop_back();
+        for_each_child(registry, current, [&](entt::entity c) {
+            // Bodies keep their own world history (and are in the list already).
+            if (registry.all_of<PrevWorldTransform>(c) || !registry.all_of<LocalTransform>(c)) {
+                return;
+            }
+            const math::TRS local = registry.get<const LocalTransform>(c).trs;
+            registry.emplace_or_replace<PrevLocalTransform>(c, local, local);
+            if (has_children(registry, c)) {
+                traversal_scratch.push_back(c);
+            }
+        });
+    }
+}
+
+void commit_fixed_step_locals(entt::registry& registry) {
+    auto view = registry.view<PrevLocalTransform, const LocalTransform>();
+    for (const entt::entity e : view) {
+        view.get<PrevLocalTransform>(e).synced = view.get<const LocalTransform>(e).trs;
+    }
+}
+
+void snap_externally_changed_locals(entt::registry& registry) {
+    auto view = registry.view<PrevLocalTransform, const LocalTransform>();
+    for (const entt::entity e : view) {
+        auto& history = view.get<PrevLocalTransform>(e);
+        const math::TRS& local = view.get<const LocalTransform>(e).trs;
+        if (!math::same_bits(local, history.synced)) {
+            history.prev = local;
+            history.synced = local;
+        }
+    }
+}
+
+void build_render_poses(entt::registry& registry, float alpha,
+                        std::vector<entt::entity>& traversal_scratch) {
+    registry.clear<RenderPose>();
+    traversal_scratch.clear();
+
+    // 1) Bodies with their own world history.
+    auto view =
+        registry.view<const PrevWorldTransform, const WorldTransform, const PhysicsBodyHandle>();
+    for (const entt::entity e : view) {
+        const auto& handle = view.get<const PhysicsBodyHandle>(e);
+        if (handle.body_id == PhysicsBodyHandle::kInvalidBodyId ||
+            (handle.motion_type == BodyMotionType::Kinematic && handle.frame_driven)) {
+            continue;
+        }
+        registry.emplace<RenderPose>(e, math::trs_lerp(view.get<const PrevWorldTransform>(e).trs,
+                                                       view.get<const WorldTransform>(e).trs,
+                                                       alpha));
+        if (has_children(registry, e)) {
+            traversal_scratch.push_back(e);
+        }
+    }
+
+    // 2) Descendants compose from the interpolated parent.
+    while (!traversal_scratch.empty()) {
+        const entt::entity current = traversal_scratch.back();
+        traversal_scratch.pop_back();
+        const math::TRS parent_pose = registry.get<const RenderPose>(current).trs;
+        for_each_child(registry, current, [&](entt::entity c) {
+            if (registry.all_of<RenderPose>(c) || !registry.all_of<LocalTransform>(c)) {
+                return;
+            }
+            math::TRS local = registry.get<const LocalTransform>(c).trs;
+            if (const auto* history = registry.try_get<const PrevLocalTransform>(c)) {
+                local = math::trs_lerp(history->prev, local, alpha);
+            }
+            registry.emplace<RenderPose>(c, math::compose(parent_pose, local));
+            if (has_children(registry, c)) {
+                traversal_scratch.push_back(c);
+            }
+        });
+    }
+}
+
+void sync_subtree_teleport(entt::registry& registry, entt::entity root,
+                           std::vector<entt::entity>& traversal_scratch) {
+    if (!registry.valid(root) || !registry.all_of<WorldTransform>(root)) {
+        return;
+    }
+    if (auto* prev = registry.try_get<PrevWorldTransform>(root)) {
+        prev->trs = registry.get<const WorldTransform>(root).trs;
+    }
+
+    traversal_scratch.clear();
+    const auto* root_node = registry.try_get<HierarchyNode>(root);
+    if (root_node == nullptr || root_node->first_child == entt::null) {
+        return;
+    }
+
+    traversal_scratch.push_back(root);
+    while (!traversal_scratch.empty()) {
+        const entt::entity current = traversal_scratch.back();
+        traversal_scratch.pop_back();
+        const math::TRS current_world = registry.get<const WorldTransform>(current).trs;
+
+        const auto* node = registry.try_get<HierarchyNode>(current);
+        if (node == nullptr) {
+            continue;
+        }
+        for (entt::entity c = node->first_child; c != entt::null && registry.valid(c);) {
+            const auto* cnode = registry.try_get<HierarchyNode>(c);
+            const entt::entity next = (cnode != nullptr) ? cnode->next_sibling : entt::null;
+            if (registry.all_of<LocalTransform, WorldTransform>(c)) {
+                const math::TRS cw = math::compose(current_world, registry.get<const LocalTransform>(c).trs);
+                registry.get<WorldTransform>(c).trs = cw;
+                if (auto* cp = registry.try_get<PrevWorldTransform>(c)) {
+                    cp->trs = cw;
+                }
+                if (cnode != nullptr && cnode->first_child != entt::null) {
+                    traversal_scratch.push_back(c);
+                }
+            }
+            c = next;
         }
     }
 }

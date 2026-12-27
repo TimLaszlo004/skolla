@@ -128,12 +128,12 @@ Authoritative headers live in `include/meta_engine/`:
 * Declarative CMake build with `FetchContent` for EnTT (`PRIVATE`), `-fvisibility=hidden`, and `META_API` exports.
 * Versioned C-ABI v2 (`meta_engine_c_api.h`, `meta_input_event.h`, `meta_pose_event.h`), triple-buffered snapshots, durable command channel, cache-line-padded batched SPSC input & pose rings, cycle-safe O(1) `RootTag` hierarchy propagation, pre-batched `MetaRenderBatch` flattening, transactional scene loader, and ASan/UBSan/TSan-verified test suite.
 
-### Phase 2: Physics Integration (Jolt Physics)
+### Phase 2: Physics Integration (Jolt Physics — Done)
 
-* Integrate Jolt Physics via `FetchContent` (keeping it `PRIVATE`).
-* Implement fixed-timestep accumulator (`60 Hz` default) with `PrevWorldTransform` -> `WorldTransform` TRS interpolation by accumulator `alpha` during flattening so 120/144/240 Hz host displays render smoothly without judder.
-* Two-way internal sync: `EnTT (Kinematic/Spawn) -> Jolt -> Fixed Step -> EnTT (Dynamic Transforms)`.
-* Optional dedicated simulation worker thread driving `step()` concurrently with host `swap_and_poll()`.
+* Integrated Jolt Physics (`v5.7.0`, `CROSS_PLATFORM_DETERMINISTIC=ON`) via `FetchContent` as a strictly `PRIVATE` static dependency isolated behind pImpl in `src/physics/physics_world.cpp` (strictly 6 exported C-ABI symbols verified).
+* Implemented double-precision fixed-timestep accumulator (`60 Hz` default) with `PrevWorldTransform` -> `WorldTransform` TRS interpolation by accumulator `alpha` during flattening (verified smooth at 120/144/240 Hz in synchronous mode, plus rigid hierarchy children on moving/rotating bodies and streak-free teleport). Changes made between fixed ticks are shown immediately; only in-tick changes are interpolated.
+* Two-way internal sync: `EnTT (Kinematic/Spawn/Teleport) -> Jolt -> Fixed Step -> EnTT (Dynamic Transforms)` with automatic Jolt body cleanup on EnTT destroy and transactional physics directives in `scene_loader`. Dynamic bodies are simulated in world space; Static/Kinematic bodies follow their parent; destroying/moving a body or changing gravity wakes sleeping bodies.
+* Optional dedicated `SimulationWorker` thread (`META_CONFIG_ASYNC_SIM_THREAD` via `MetaEngineConfig::flags` or `start_sim_worker()`/`stop_sim_worker()`) driving simulation concurrently with host `swap_and_poll()`, verified clean under Debug, Release, ASan/UBSan, and TSan. The worker publishes at 60 Hz, so high-refresh hosts need synchronous mode for per-frame interpolation.
 
 ### Phase 3: WASM System Execution
 

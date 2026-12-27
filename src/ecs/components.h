@@ -45,6 +45,38 @@ struct WorldTransform {
 };
 
 /**
+ * @brief Previous fixed-step world TRS transform for render interpolation.
+ *
+ * Attached to Dynamic/Kinematic physics bodies so 120/144/240 Hz hosts
+ * interpolate smoothly between PrevWorldTransform and WorldTransform by the
+ * fixed-step accumulator alpha.
+ */
+struct PrevWorldTransform {
+    math::TRS trs;
+};
+
+/**
+ * @brief Local-transform history of a hierarchy descendant of a physics body.
+ *
+ * Descendants are rendered as interpolated_parent * local, which keeps them
+ * rigidly attached to a rotating body. Only changes made inside a fixed tick
+ * are interpolated; a change made between ticks (per-frame animation) is
+ * copied into `prev` as well, so it shows immediately and without judder.
+ */
+struct PrevLocalTransform {
+    math::TRS prev;   /**< LocalTransform at the start of the last fixed tick. */
+    math::TRS synced; /**< Last value seen by the fixed loop (detects outside writes). */
+};
+
+/**
+ * @brief Interpolated world pose used for rendering only. Rebuilt every step;
+ *        entities without it render their WorldTransform.
+ */
+struct RenderPose {
+    math::TRS trs;
+};
+
+/**
  * @brief Hierarchy tree linkage (parent / first-child / prev-sibling / next-sibling).
  *
  * Intrusive sibling list keeps re-parenting and detachment O(1) with zero
@@ -69,6 +101,67 @@ struct Renderable {
  */
 struct RenderHandle {
     uint32_t value{0};
+};
+
+// ---------------------------------------------------------------------------
+// Phase 2 physics components (Jolt Physics backend, RH Y-up meters).
+// Plain aggregates with zero Jolt header dependencies.
+// ---------------------------------------------------------------------------
+
+/** @brief Physics body motion type (maps 1:1 to JPH::EMotionType). */
+enum class BodyMotionType : uint8_t {
+    Static    = 0, /**< Immovable world geometry (floors, walls, terrain). */
+    Kinematic = 1, /**< Gameplay/hierarchy-driven body pushing dynamic bodies. */
+    Dynamic   = 2  /**< Fully simulated rigid body driven by gravity, forces, collisions. */
+};
+
+/** @brief Supported primitive collider shapes. */
+enum class ColliderShapeType : uint8_t {
+    Box     = 0, /**< half_extents = (hx, hy, hz) in meters. */
+    Sphere  = 1, /**< half_extents.x = radius in meters. */
+    Capsule = 2  /**< half_extents.x = radius, half_extents.y = cylinder half-height. */
+};
+
+/** @brief Primitive collider specification paired with a RigidBody. */
+struct Collider {
+    ColliderShapeType shape{ColliderShapeType::Box};
+    math::Vec3        half_extents{0.5f, 0.5f, 0.5f};
+    float             friction{0.5f};
+    float             restitution{0.1f};
+    uint8_t           is_sensor{0}; /**< Non-zero = trigger volume (no collision response). */
+};
+
+/** @brief Rigid body simulation parameters (authored on an ECS entity). */
+struct RigidBody {
+    BodyMotionType motion_type{BodyMotionType::Dynamic};
+    float          mass{1.0f}; /**< Kilograms (> 0 for Dynamic; ignored for Static/Kinematic). */
+    float          linear_damping{0.05f};
+    float          angular_damping{0.05f};
+    float          gravity_factor{1.0f};
+    uint8_t        allow_sleeping{1};
+    uint8_t        lock_rotation_x{0};
+    uint8_t        lock_rotation_y{0};
+    uint8_t        lock_rotation_z{0};
+    math::Vec3     linear_velocity{};  /**< Current / initial linear velocity (m/s, RH Y-up). */
+    math::Vec3     angular_velocity{}; /**< Current / initial angular velocity (rad/s, RH Y-up). */
+};
+
+/**
+ * @brief Internal runtime link between an ECS entity and its Jolt body.
+ *
+ * Stored as raw JPH::BodyID::GetIndexAndSequenceNumber() so no Jolt headers
+ * leak into ECS or engine headers. Destroyed automatically via EnTT's
+ * on_destroy<PhysicsBodyHandle>() signal.
+ */
+struct PhysicsBodyHandle {
+    static constexpr uint32_t kInvalidBodyId = 0xFFFFFFFFu;
+
+    uint32_t       body_id{kInvalidBodyId};
+    BodyMotionType motion_type{BodyMotionType::Dynamic}; /**< Type the Jolt body was created with. */
+    bool           needs_teleport{false};
+    bool           frame_driven{false}; /**< Kinematic only: last moved between fixed ticks. */
+    math::Vec3     synced_position{};   /**< Last pose handed to Jolt (Static/Kinematic). */
+    math::Quat     synced_rotation{};
 };
 
 // ---------------------------------------------------------------------------

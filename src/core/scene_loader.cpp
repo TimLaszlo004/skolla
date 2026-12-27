@@ -45,6 +45,12 @@ struct ParsedEntity {
     uint32_t asset_id = 0;
     bool have_orbit = false;
     float orbit_speed = 0.0f;
+    bool have_physics = false;
+    bool have_collider = false;
+    bool have_physics_param = false; // mass / friction / restitution seen
+    math::Vec3 world_scale{1.0f, 1.0f, 1.0f};
+    RigidBody body{};
+    Collider collider{};
 };
 
 /** @brief Splits a line into whitespace-separated tokens, dropping comments. */
@@ -149,6 +155,8 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
 
     // Phase 1: Parse and validate the ENTIRE file into staging vectors.
     // Nothing in `engine` is mutated until the whole file is verified clean.
+    bool have_gravity = false;
+    math::Vec3 parsed_gravity{0.0f, -9.81f, 0.0f};
     std::vector<ParsedAsset> parsed_assets;
     std::unordered_set<uint32_t> asset_ids;
     std::vector<ParsedWaveGrid> parsed_grids;
@@ -171,6 +179,17 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         }
         const std::vector<std::string> t = tokenize(line);
         if (t.empty()) {
+            continue;
+        }
+
+        if (t[0] == "gravity" && t.size() == 4) {
+            if (!parse_float(t[1], parsed_gravity.x, path, line_no) ||
+                !parse_float(t[2], parsed_gravity.y, path, line_no) ||
+                !parse_float(t[3], parsed_gravity.z, path, line_no)) {
+                failed = true;
+                break;
+            }
+            have_gravity = true;
             continue;
         }
 
@@ -258,6 +277,97 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     }
                     ent.have_orbit = true;
                     i += 2;
+                } else if (t[i] == "body" && i + 1 < t.size()) {
+                    if (t[i + 1] == "static") {
+                        ent.body.motion_type = BodyMotionType::Static;
+                    } else if (t[i + 1] == "kinematic") {
+                        ent.body.motion_type = BodyMotionType::Kinematic;
+                    } else if (t[i + 1] == "dynamic") {
+                        ent.body.motion_type = BodyMotionType::Dynamic;
+                    } else {
+                        META_LOG_ERROR("scene %s:%zu: unknown body motion type '%s'",
+                                       path.c_str(), line_no, t[i + 1].c_str());
+                        failed = true;
+                        break;
+                    }
+                    ent.have_physics = true;
+                    i += 2;
+                } else if (t[i] == "mass" && i + 1 < t.size()) {
+                    ent.have_physics_param = true;
+                    if (!parse_float(t[i + 1], ent.body.mass, path, line_no) ||
+                        !(ent.body.mass > 0.0f)) {
+                        META_LOG_ERROR("scene %s:%zu: mass must be > 0", path.c_str(), line_no);
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
+                } else if (t[i] == "collider" && i + 1 < t.size()) {
+                    if (t[i + 1] == "box" && i + 4 < t.size()) {
+                        ent.collider.shape = ColliderShapeType::Box;
+                        if (!parse_float(t[i + 2], ent.collider.half_extents.x, path, line_no) ||
+                            !parse_float(t[i + 3], ent.collider.half_extents.y, path, line_no) ||
+                            !parse_float(t[i + 4], ent.collider.half_extents.z, path, line_no) ||
+                            !(ent.collider.half_extents.x > 0.0f) ||
+                            !(ent.collider.half_extents.y > 0.0f) ||
+                            !(ent.collider.half_extents.z > 0.0f)) {
+                            META_LOG_ERROR("scene %s:%zu: invalid box collider half-extents",
+                                           path.c_str(), line_no);
+                            failed = true;
+                            break;
+                        }
+                        i += 5;
+                    } else if (t[i + 1] == "sphere" && i + 2 < t.size()) {
+                        ent.collider.shape = ColliderShapeType::Sphere;
+                        if (!parse_float(t[i + 2], ent.collider.half_extents.x, path, line_no) ||
+                            !(ent.collider.half_extents.x > 0.0f)) {
+                            META_LOG_ERROR("scene %s:%zu: invalid sphere collider radius",
+                                           path.c_str(), line_no);
+                            failed = true;
+                            break;
+                        }
+                        i += 3;
+                    } else if (t[i + 1] == "capsule" && i + 3 < t.size()) {
+                        ent.collider.shape = ColliderShapeType::Capsule;
+                        if (!parse_float(t[i + 2], ent.collider.half_extents.x, path, line_no) ||
+                            !parse_float(t[i + 3], ent.collider.half_extents.y, path, line_no) ||
+                            !(ent.collider.half_extents.x > 0.0f) ||
+                            !(ent.collider.half_extents.y > 0.0f)) {
+                            META_LOG_ERROR("scene %s:%zu: invalid capsule collider dimensions",
+                                           path.c_str(), line_no);
+                            failed = true;
+                            break;
+                        }
+                        i += 4;
+                    } else {
+                        META_LOG_ERROR("scene %s:%zu: invalid collider directive in entity '%s'",
+                                       path.c_str(), line_no, ent.name.c_str());
+                        failed = true;
+                        break;
+                    }
+                    ent.have_collider = true;
+                    if (!ent.have_physics) {
+                        ent.body.motion_type = BodyMotionType::Static;
+                        ent.have_physics = true;
+                    }
+                } else if (t[i] == "friction" && i + 1 < t.size()) {
+                    ent.have_physics_param = true;
+                    if (!parse_float(t[i + 1], ent.collider.friction, path, line_no) ||
+                        ent.collider.friction < 0.0f) {
+                        META_LOG_ERROR("scene %s:%zu: friction must be >= 0", path.c_str(), line_no);
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
+                } else if (t[i] == "restitution" && i + 1 < t.size()) {
+                    ent.have_physics_param = true;
+                    if (!parse_float(t[i + 1], ent.collider.restitution, path, line_no) ||
+                        ent.collider.restitution < 0.0f || ent.collider.restitution > 1.0f) {
+                        META_LOG_ERROR("scene %s:%zu: restitution must be in [0, 1]",
+                                       path.c_str(), line_no);
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
                 } else {
                     META_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in entity '%s'",
                                    path.c_str(), line_no, t[i].c_str(), ent.name.c_str());
@@ -273,6 +383,18 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                                ent.name.c_str());
                 failed = true;
                 break;
+            }
+            if (ent.have_physics_param && !ent.have_physics) {
+                META_LOG_ERROR("scene %s:%zu: entity '%s' has physics parameters but no body/collider",
+                               path.c_str(), line_no, ent.name.c_str());
+                failed = true;
+                break;
+            }
+            ent.world_scale = ent.local.scale;
+            if (ent.parent_index >= 0) {
+                ent.world_scale = math::cw_mul(
+                    parsed_entities[static_cast<size_t>(ent.parent_index)].world_scale,
+                    ent.local.scale);
             }
             if (name_to_index.count(ent.name) != 0u) {
                 META_LOG_ERROR("scene %s:%zu: duplicate entity name '%s'", path.c_str(), line_no,
@@ -309,6 +431,10 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     entt::registry& registry = engine.registry();
     uint32_t created = 0u;
 
+    if (have_gravity) {
+        engine.set_gravity(parsed_gravity);
+    }
+
     for (const ParsedAsset& a : parsed_assets) {
         engine.register_asset(a.id, a.uri);
     }
@@ -339,6 +465,16 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             const float radius = std::sqrt(p.x * p.x + p.z * p.z);
             const float init_angle = (radius > 1e-6f) ? std::atan2(p.z, p.x) : 0.0f;
             registry.emplace<DemoOrbit>(e, radius, ent.orbit_speed, init_angle);
+        }
+        if (ent.have_physics) {
+            Collider col = ent.collider;
+            if (!ent.have_collider) {
+                col.shape = ColliderShapeType::Box;
+                col.half_extents = {0.5f * std::fabs(ent.world_scale.x),
+                                    0.5f * std::fabs(ent.world_scale.y),
+                                    0.5f * std::fabs(ent.world_scale.z)};
+            }
+            engine.add_rigid_body(e, ent.body, col);
         }
         created_entities.push_back(e);
         ++created;

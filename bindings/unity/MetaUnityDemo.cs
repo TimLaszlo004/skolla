@@ -3,8 +3,13 @@
 // Demo composition root: boots the Meta-Engine against
 // StreamingAssets/meta_scene.txt (Interpreted Mode), resolves REGISTER_ASSET
 // names into visuals, forwards input, and renders pre-batched snapshots.
+// All physics (Jolt) runs inside the engine: Unity only draws the transforms.
 
+using System;
+using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 namespace MetaEngine
 {
@@ -16,21 +21,32 @@ namespace MetaEngine
         private Camera _camera;
 
         private float _cameraAngle;
-        private const float kCameraRadius = 34f;
-        private const float kCameraHeight = 20f;
+        private const float kCameraRadius = 27f;
+        private const float kCameraHeight = 21f;
 
         private float _fpsAccum;
         private int _fpsFrames;
         private float _fps;
 
+        // Built once per asset name and reused when the simulation restarts.
+        private readonly Dictionary<string, (Mesh mesh, Material material)> _visuals =
+            new Dictionary<string, (Mesh mesh, Material material)>();
+        private readonly List<UnityEngine.Object> _owned = new List<UnityEngine.Object>();
+
         private void Start()
         {
             _camera = GetComponent<Camera>();
-            string projectRoot = Application.streamingAssetsPath;
 
             _renderer = new MetaInstancedRenderer();
             _renderer.SetWorldBounds(new Bounds(Vector3.zero, new Vector3(140f, 120f, 140f)));
 
+            CreateHost();
+        }
+
+        // A new engine reloads meta_scene.txt, so this also restarts the physics.
+        private void CreateHost()
+        {
+            string projectRoot = Application.streamingAssetsPath;
             _host = new MetaHost(projectRoot, compiledMode: false);
             _host.OnAssetRegistered += ResolveAsset;
             _host.OnAssetUnregistered += id => _renderer.RemoveVisual(id);
@@ -42,48 +58,102 @@ namespace MetaEngine
         {
             _host?.Dispose();
             _renderer?.Dispose();
+            foreach (var obj in _owned)
+            {
+                Destroy(obj);
+            }
         }
 
         private void ResolveAsset(MetaAsset asset)
         {
-            switch (asset.name)
+            if (!_visuals.TryGetValue(asset.name, out var visual))
+            {
+                if (!TryCreateVisual(asset.name, out visual))
+                {
+                    Debug.LogWarning($"[MetaDemo] unknown asset name '{asset.name}' (id {asset.id})");
+                    return;
+                }
+                _visuals.Add(asset.name, visual);
+                _owned.Add(visual.material);
+            }
+            _renderer.SetVisual(asset.id, visual.mesh, visual.material);
+        }
+
+        // Asset names are "<kind>" or "<kind> width height depth".
+        private bool TryCreateVisual(string name, out (Mesh mesh, Material material) visual)
+        {
+            string[] parts = name.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            switch (parts.Length > 0 ? parts[0] : string.Empty)
             {
                 case "cube":
-                {
-                    var mesh = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                    var mf = mesh.GetComponent<MeshFilter>();
-                    var mat = MakeMaterial(new Color(0.12f, 0.78f, 0.72f), smoothness: 0.35f);
-                    Destroy(mesh);
-                    _renderer.SetVisual(asset.id, mf.sharedMesh, mat);
-                    break;
-                }
+                    visual = (PrimitiveMesh(PrimitiveType.Cube),
+                              MakeMaterial(new Color(0.12f, 0.78f, 0.72f), smoothness: 0.35f));
+                    return true;
                 case "star":
-                {
-                    var mesh = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-                    var mf = mesh.GetComponent<MeshFilter>();
-                    var mat = MakeMaterial(new Color(1.0f, 0.85f, 0.25f), smoothness: 0.6f);
-                    mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", new Color(1.0f, 0.6f, 0.1f) * 1.6f);
-                    Destroy(mesh);
-                    _renderer.SetVisual(asset.id, mf.sharedMesh, mat);
-                    break;
-                }
+                    visual = (PrimitiveMesh(PrimitiveType.Sphere),
+                              MakeMaterial(new Color(1.0f, 0.85f, 0.25f), smoothness: 0.6f,
+                                           emission: new Color(1.0f, 0.6f, 0.1f) * 1.6f));
+                    return true;
                 case "planet":
-                {
-                    var mesh = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-                    var mf = mesh.GetComponent<MeshFilter>();
-                    var mat = MakeMaterial(new Color(0.35f, 0.45f, 0.95f), smoothness: 0.55f);
-                    Destroy(mesh);
-                    _renderer.SetVisual(asset.id, mf.sharedMesh, mat);
-                    break;
-                }
+                    visual = (PrimitiveMesh(PrimitiveType.Sphere),
+                              MakeMaterial(new Color(0.35f, 0.45f, 0.95f), smoothness: 0.55f));
+                    return true;
+                case "floor" when parts.Length == 4:
+                    visual = (BoxMesh(parts),
+                              MakeMaterial(new Color(0.16f, 0.17f, 0.21f), smoothness: 0.2f));
+                    return true;
+                case "wall" when parts.Length == 4:
+                    visual = (BoxMesh(parts),
+                              MakeMaterial(new Color(0.42f, 0.45f, 0.55f), smoothness: 0.3f));
+                    return true;
+                case "crate":
+                    visual = (PrimitiveMesh(PrimitiveType.Cube),
+                              MakeMaterial(new Color(0.85f, 0.5f, 0.18f), smoothness: 0.15f));
+                    return true;
+                case "ball":
+                    visual = (PrimitiveMesh(PrimitiveType.Sphere),
+                              MakeMaterial(new Color(0.95f, 0.3f, 0.55f), smoothness: 0.7f));
+                    return true;
+                case "sweeper":
+                    visual = (PrimitiveMesh(PrimitiveType.Sphere),
+                              MakeMaterial(new Color(0.8f, 0.08f, 0.05f), smoothness: 0.8f,
+                                           emission: new Color(0.6f, 0.03f, 0.0f)));
+                    return true;
                 default:
-                    Debug.LogWarning($"[MetaDemo] unknown asset name '{asset.name}' (id {asset.id})");
-                    break;
+                    visual = default;
+                    return false;
             }
         }
 
-        private static Material MakeMaterial(Color color, float smoothness)
+        private static Mesh PrimitiveMesh(PrimitiveType type)
+        {
+            var primitive = GameObject.CreatePrimitive(type);
+            var mesh = primitive.GetComponent<MeshFilter>().sharedMesh;
+            primitive.SetActive(false);
+            Destroy(primitive);
+            return mesh;
+        }
+
+        private Mesh BoxMesh(string[] parts)
+        {
+            var size = new Vector3(
+                float.Parse(parts[1], CultureInfo.InvariantCulture),
+                float.Parse(parts[2], CultureInfo.InvariantCulture),
+                float.Parse(parts[3], CultureInfo.InvariantCulture));
+
+            Mesh mesh = Instantiate(PrimitiveMesh(PrimitiveType.Cube));
+            Vector3[] vertices = mesh.vertices;
+            for (int i = 0; i < vertices.Length; ++i)
+            {
+                vertices[i] = Vector3.Scale(vertices[i], size);
+            }
+            mesh.vertices = vertices;
+            mesh.RecalculateBounds();
+            _owned.Add(mesh);
+            return mesh;
+        }
+
+        private static Material MakeMaterial(Color color, float smoothness, Color? emission = null)
         {
             var shader = Shader.Find("Universal Render Pipeline/Lit");
             var mat = new Material(shader)
@@ -93,12 +163,23 @@ namespace MetaEngine
             };
             mat.SetColor("_BaseColor", color);
             mat.SetFloat("_Smoothness", smoothness);
+            if (emission.HasValue)
+            {
+                mat.EnableKeyword("_EMISSION");
+                mat.SetColor("_EmissionColor", emission.Value);
+            }
             return mat;
         }
 
         private void Update()
         {
             float dt = Time.deltaTime;
+            var keyboard = Keyboard.current;
+            if (keyboard != null && keyboard.rKey.wasPressedThisFrame)
+            {
+                _host.Dispose();
+                CreateHost();
+            }
             _host.Frame(dt);
             _renderer.Render(ref _host.Snapshot);
             UpdateCamera(dt);
@@ -121,7 +202,7 @@ namespace MetaEngine
                 kCameraHeight,
                 Mathf.Sin(_cameraAngle) * kCameraRadius);
             _camera.transform.position = pos;
-            _camera.transform.LookAt(new Vector3(0f, 2.5f, 0f));
+            _camera.transform.LookAt(new Vector3(0f, 4f, 0f));
         }
 
         private void OnGUI()
@@ -141,7 +222,9 @@ namespace MetaEngine
             GUI.Label(new Rect(12f, 78f, 900f, 22f),
                 $"Burst parallel RH->LH pack: {_renderer.PackJobMs:0.00} ms | drawn {_renderer.DrawnInstances}");
             GUI.Label(new Rect(12f, 100f, 900f, 22f),
-                "W/S or Up/Down: wave amplitude   A/D or Left/Right: wave speed");
+                "W/S or Up/Down: wave amplitude   A/D or Left/Right: wave speed   R: restart physics");
+            GUI.Label(new Rect(12f, 122f, 900f, 22f),
+                "Jolt physics in the engine: crates & balls are dynamic, the red ball is a kinematic sweeper");
         }
     }
 }

@@ -24,12 +24,207 @@ MetaEngine::MetaEngine(const MetaEngineConfig& config)
     : log_sink_(config.log_callback, config.log_user_data),
       project_root_(config.project_root_path != nullptr ? config.project_root_path : ""),
       compiled_mode_(config.is_compiled_mode != 0u) {
+    registry_.on_destroy<PhysicsBodyHandle>()
+        .connect<&MetaEngine::on_destroy_physics_handle_>(this);
+
     if (project_root_.empty()) {
         META_LOG_WARN("engine created without a project root; "
                       "content-driven features (wasm/hierarchy/UI files) will be unavailable");
     } else {
         try_load_project_scene_();
     }
+
+    if ((config.flags & static_cast<uint32_t>(META_CONFIG_ASYNC_SIM_THREAD)) != 0u) {
+        (void)start_sim_worker(1.0 / fixed_dt_);
+    }
+}
+
+MetaEngine::~MetaEngine() {
+    // Stop the simulation worker FIRST so no concurrent step() touches the
+    // ECS registry, PhysicsWorld, or SnapshotManager during teardown.
+    sim_worker_.stop();
+}
+
+void MetaEngine::on_destroy_physics_handle_(entt::registry& reg, entt::entity e) noexcept {
+    if (physics_world_) {
+        const auto& handle = reg.get<PhysicsBodyHandle>(e);
+        physics_world_->destroy_body(handle.body_id);
+    }
+}
+
+void MetaEngine::ensure_physics_world_() {
+    if (!physics_world_) {
+        physics_world_ = std::make_unique<physics::PhysicsWorld>(physics_config_);
+    }
+}
+
+void MetaEngine::enable_physics(const physics::PhysicsWorldConfig& config) {
+    physics_config_ = config;
+    if (!physics_world_) {
+        physics_world_ = std::make_unique<physics::PhysicsWorld>(physics_config_);
+    } else {
+        physics_world_->set_gravity(config.gravity);
+    }
+}
+
+bool MetaEngine::add_rigid_body(entt::entity entity, const RigidBody& body,
+                                const Collider& collider) {
+    if (!registry_.valid(entity) || !registry_.all_of<LocalTransform, WorldTransform>(entity)) {
+        META_LOG_WARN("add_rigid_body: invalid or transform-less entity %u",
+                      static_cast<uint32_t>(entt::to_integral(entity)));
+        return false;
+    }
+    if (!std::isfinite(body.mass) || !math::is_finite(body.linear_velocity) ||
+        !math::is_finite(body.angular_velocity) || !math::is_finite(collider.half_extents)) {
+        META_LOG_WARN("add_rigid_body: non-finite parameters for entity %u",
+                      static_cast<uint32_t>(entt::to_integral(entity)));
+        return false;
+    }
+    registry_.emplace_or_replace<RigidBody>(entity, body);
+    registry_.emplace_or_replace<Collider>(entity, collider);
+    // If replacing an existing body, destroy old handle so sync_spawns recreates it.
+    registry_.remove<PhysicsBodyHandle>(entity);
+    if (body.motion_type != BodyMotionType::Static) {
+        registry_.emplace_or_replace<PrevWorldTransform>(
+            entity, registry_.get<const WorldTransform>(entity).trs);
+    } else {
+        registry_.remove<PrevWorldTransform>(entity);
+    }
+    return true;
+}
+
+void MetaEngine::apply_impulse(entt::entity entity, const math::Vec3& impulse) {
+    if (!registry_.valid(entity) || !registry_.all_of<RigidBody, Collider>(entity)) {
+        return;
+    }
+    if (!math::is_finite(impulse)) {
+        META_LOG_WARN("apply_impulse: rejected non-finite impulse");
+        return;
+    }
+    ensure_physics_world_();
+    if (!registry_.all_of<PhysicsBodyHandle>(entity)) {
+        hierarchy::update_world_transforms(registry_, traversal_scratch_);
+        physics_world_->sync_spawns(registry_);
+    }
+    if (const auto* handle = registry_.try_get<PhysicsBodyHandle>(entity)) {
+        physics_world_->apply_impulse(handle->body_id, impulse);
+    }
+}
+
+void MetaEngine::apply_force(entt::entity entity, const math::Vec3& force) {
+    if (!registry_.valid(entity) || !registry_.all_of<RigidBody, Collider>(entity)) {
+        return;
+    }
+    if (!math::is_finite(force)) {
+        META_LOG_WARN("apply_force: rejected non-finite force");
+        return;
+    }
+    ensure_physics_world_();
+    if (!registry_.all_of<PhysicsBodyHandle>(entity)) {
+        hierarchy::update_world_transforms(registry_, traversal_scratch_);
+        physics_world_->sync_spawns(registry_);
+    }
+    if (const auto* handle = registry_.try_get<PhysicsBodyHandle>(entity)) {
+        physics_world_->apply_force(handle->body_id, force);
+    }
+}
+
+void MetaEngine::set_linear_velocity(entt::entity entity, const math::Vec3& velocity) {
+    if (!registry_.valid(entity) || !registry_.all_of<RigidBody>(entity)) {
+        return;
+    }
+    if (!math::is_finite(velocity)) {
+        META_LOG_WARN("set_linear_velocity: rejected non-finite velocity");
+        return;
+    }
+    registry_.get<RigidBody>(entity).linear_velocity = velocity;
+    if (physics_world_) {
+        if (const auto* handle = registry_.try_get<PhysicsBodyHandle>(entity)) {
+            physics_world_->set_linear_velocity(handle->body_id, velocity);
+        }
+    }
+}
+
+void MetaEngine::teleport_body(entt::entity entity, const math::TRS& world_trs) {
+    if (!registry_.valid(entity) || !registry_.all_of<LocalTransform, WorldTransform>(entity)) {
+        return;
+    }
+    if (!math::is_finite(world_trs)) {
+        META_LOG_WARN("teleport_body: rejected non-finite transform");
+        return;
+    }
+    math::TRS sanitized = world_trs;
+    sanitized.rotation = math::quat_normalize(sanitized.rotation);
+
+    registry_.get<WorldTransform>(entity).trs = sanitized;
+    const auto* hnode = registry_.try_get<const HierarchyNode>(entity);
+    if (hnode != nullptr && hnode->parent != entt::null &&
+        registry_.valid(hnode->parent) && registry_.all_of<WorldTransform>(hnode->parent)) {
+        const math::TRS& parent_world = registry_.get<const WorldTransform>(hnode->parent).trs;
+        registry_.get<LocalTransform>(entity).trs = math::inverse_compose(parent_world, sanitized);
+    } else {
+        registry_.get<LocalTransform>(entity).trs = sanitized;
+    }
+
+    hierarchy::sync_subtree_teleport(registry_, entity, traversal_scratch_);
+
+    // Every body in the subtree moved with it, so move them in Jolt as well.
+    destroy_scratch_.clear();
+    hierarchy::collect_subtree(registry_, entity, destroy_scratch_);
+    for (const entt::entity e : destroy_scratch_) {
+        auto* handle = registry_.try_get<PhysicsBodyHandle>(e);
+        if (handle == nullptr || !physics_world_) {
+            continue;
+        }
+        const math::TRS& world = registry_.get<const WorldTransform>(e).trs;
+        physics_world_->set_body_transform(handle->body_id, world.position, world.rotation);
+        handle->needs_teleport = false;
+        handle->frame_driven = false;
+        handle->synced_position = world.position;
+        handle->synced_rotation = world.rotation;
+    }
+}
+
+void MetaEngine::set_gravity(const math::Vec3& gravity) {
+    if (!math::is_finite(gravity)) {
+        META_LOG_WARN("set_gravity: rejected non-finite gravity");
+        return;
+    }
+    physics_config_.gravity = gravity;
+    if (physics_world_) {
+        physics_world_->set_gravity(gravity);
+    }
+}
+
+math::Vec3 MetaEngine::gravity() const noexcept {
+    if (physics_world_) {
+        return physics_world_->gravity();
+    }
+    return physics_config_.gravity;
+}
+
+void MetaEngine::set_fixed_timestep(double fixed_dt_seconds, uint32_t max_substeps) {
+    if (!std::isfinite(fixed_dt_seconds) || fixed_dt_seconds <= 1e-5 || fixed_dt_seconds > 0.25) {
+        META_LOG_WARN("set_fixed_timestep: rejected invalid fixed_dt=%f", fixed_dt_seconds);
+        return;
+    }
+    fixed_dt_ = fixed_dt_seconds;
+    max_physics_substeps_ = std::max(1u, max_substeps);
+}
+
+physics::PhysicsStats MetaEngine::physics_stats() const noexcept {
+    if (!physics_world_) {
+        return {};
+    }
+    return physics_world_->stats();
+}
+
+bool MetaEngine::start_sim_worker(double target_hz) {
+    return sim_worker_.start([this](float dt) { (void)step_internal_(dt); }, target_hz);
+}
+
+void MetaEngine::stop_sim_worker() noexcept {
+    sim_worker_.stop();
 }
 
 void MetaEngine::try_load_project_scene_() {
@@ -95,6 +290,9 @@ bool MetaEngine::attach(entt::entity parent, entt::entity child) {
 
 void MetaEngine::detach(entt::entity child) {
     hierarchy::detach_child(registry_, child);
+    if (registry_.valid(child)) {
+        registry_.remove<PrevLocalTransform>(child);
+    }
 }
 
 void MetaEngine::destroy_entity(entt::entity entity) {
@@ -146,6 +344,12 @@ void MetaEngine::set_local_transform(entt::entity entity, const math::TRS& trs) 
         return;
     }
     registry_.get<LocalTransform>(entity).trs = trs;
+    if (auto* handle = registry_.try_get<PhysicsBodyHandle>(entity)) {
+        if (const auto* rb = registry_.try_get<const RigidBody>(entity);
+            rb != nullptr && rb->motion_type != BodyMotionType::Kinematic) {
+            handle->needs_teleport = true;
+        }
+    }
 }
 
 MetaResult MetaEngine::push_input(const MetaInputEvent* events, uint32_t count) noexcept {
@@ -185,6 +389,47 @@ MetaResult MetaEngine::push_poses(const MetaPoseEvent* poses, uint32_t count) no
 }
 
 MetaResult MetaEngine::step(float delta_time) {
+    if (sim_worker_.is_running()) {
+        META_LOG_WARN("step: ignored while dedicated simulation worker thread is active");
+        return META_ERR_INVALID_ARGUMENT;
+    }
+    return step_internal_(delta_time);
+}
+
+void MetaEngine::run_fixed_physics_step_(float fixed_dt) {
+    // 1) Snapshot previous fixed-step transforms BEFORE advancing physics so
+    //    high-refresh hosts (120/144/240 Hz) interpolate Prev -> World by alpha.
+    //    Kinematic bodies read their previous settled pose from Jolt so they
+    //    stay in lockstep with dynamic bodies riding on them.
+    hierarchy::snapshot_previous_transforms(registry_, traversal_scratch_);
+    if (physics_world_) {
+        physics_world_->snapshot_kinematic_prev_transforms(registry_);
+    }
+
+    // 2) Optional deterministic fixed-rate gameplay/physics callback.
+    if (fixed_step_callback_) {
+        fixed_step_callback_(*this, fixed_dt);
+        hierarchy::commit_fixed_step_locals(registry_);
+        hierarchy::update_world_transforms(registry_, traversal_scratch_);
+        if (!registry_.storage<RigidBody>().empty()) {
+            ensure_physics_world_(); // the callback may have added the first body
+        }
+    }
+
+    // 3) Two-way internal sync: EnTT (Kinematic/Spawn/Teleport) -> Jolt ->
+    //    Fixed Step -> EnTT (Dynamic Transforms) -> Hierarchy propagation.
+    if (physics_world_) {
+        physics_world_->sync_from_ecs(registry_, fixed_dt);
+        physics_world_->step(fixed_dt);
+        physics_world_->sync_to_ecs(registry_);
+        hierarchy::update_world_transforms(registry_, traversal_scratch_);
+        physics_world_->track_kinematic_motion(registry_, true);
+    }
+
+    stats_.physics_steps.fetch_add(1u, std::memory_order_relaxed);
+}
+
+MetaResult MetaEngine::step_internal_(float delta_time) {
     if (!std::isfinite(delta_time) || delta_time < 0.0f) {
         META_LOG_WARN("step: rejected invalid delta_time=%f", static_cast<double>(delta_time));
         return META_ERR_INVALID_ARGUMENT;
@@ -222,15 +467,59 @@ MetaResult MetaEngine::step(float delta_time) {
         seen_input_drops_ = input_drops;
     }
 
-    // 3) Hierarchy propagation: local -> world transforms.
+    // 3) Hierarchy propagation: local -> world transforms (gives newly spawned
+    //    bodies and kinematic drivers their up-to-date WorldTransform).
     hierarchy::update_world_transforms(registry_, traversal_scratch_);
+    // Writes made between fixed ticks take effect at once (never interpolated).
+    hierarchy::snap_externally_changed_locals(registry_);
 
-    // 4) Flatten visible renderables into asset-grouped contiguous batches on
+    // 4) Fixed-timestep physics accumulator (60 Hz default).
+    //    Only initializes Jolt lazily once a RigidBody exists (or enable_physics
+    //    was explicitly called), keeping pure non-physics scenes zero-cost.
+    const bool has_rigid_bodies = !registry_.storage<RigidBody>().empty();
+    if (physics_world_ != nullptr || has_rigid_bodies || fixed_step_callback_) {
+        if (has_rigid_bodies) {
+            ensure_physics_world_();
+            physics_world_->sync_spawns(registry_);
+        }
+        if (physics_world_) {
+            // Applied now so a teleport is visible even without a fixed tick.
+            physics_world_->apply_pose_changes(registry_);
+            physics_world_->track_kinematic_motion(registry_, false);
+        }
+
+        physics_accumulator_ += static_cast<double>(delta_time);
+        const double max_accum = fixed_dt_ * static_cast<double>(max_physics_substeps_);
+        if (physics_accumulator_ > max_accum) {
+            physics_accumulator_ = max_accum;
+        }
+
+        uint32_t substeps = 0u;
+        while (physics_accumulator_ >= fixed_dt_ && substeps < max_physics_substeps_) {
+            run_fixed_physics_step_(static_cast<float>(fixed_dt_));
+            physics_accumulator_ -= fixed_dt_;
+            ++substeps;
+        }
+        if (substeps == max_physics_substeps_ && physics_accumulator_ >= fixed_dt_) {
+            physics_accumulator_ = 0.0;
+        }
+        interpolation_alpha_ =
+            static_cast<float>(std::clamp(physics_accumulator_ / fixed_dt_, 0.0, 1.0));
+    } else {
+        interpolation_alpha_ = 1.0f;
+    }
+
+    // 5) Flatten visible renderables into asset-grouped contiguous batches on
     //    the simulation-owned write buffer (never races with host reads).
+    if (interpolation_enabled_) {
+        hierarchy::build_render_poses(registry_, interpolation_alpha_, traversal_scratch_);
+    } else {
+        registry_.clear<RenderPose>();
+    }
     SnapshotManager::FrameBuffer& buffer = snapshots_.begin_write();
     flatten_renderables_(buffer);
 
-    // 5) Commit write buffer into the triple-buffer mailbox and publish any
+    // 6) Commit write buffer into the triple-buffer mailbox and publish any
     //    staged durable lifecycle/asset/haptic commands.
     snapshots_.commit_write(frame_counter_);
     return META_OK;
@@ -279,12 +568,19 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
     flatten_scratch_.reserve(hint);
     flatten_bucket_indices_.reserve(hint);
 
+    const bool has_render_poses = !registry_.storage<RenderPose>().empty();
+
     for (const entt::entity e : view) {
         const auto& renderable = view.get<const Renderable>(e);
         if ((renderable.flags & render_flags::kVisible) == 0u) {
             continue;
         }
-        const auto& world = view.get<const WorldTransform>(e).trs;
+        math::TRS world = view.get<const WorldTransform>(e).trs;
+        if (has_render_poses) {
+            if (const auto* pose = registry_.try_get<const RenderPose>(e)) {
+                world = pose->trs;
+            }
+        }
         const uint32_t handle = view.get<const RenderHandle>(e).value;
 
         const uint32_t shadow_bit = (renderable.flags & render_flags::kCastShadows) != 0u ? 1u : 0u;
@@ -391,6 +687,7 @@ MetaResult MetaEngine::swap_and_poll(MetaFrameSnapshot* out) {
 EngineStatsSnapshot MetaEngine::stats() const noexcept {
     EngineStatsSnapshot s{};
     s.steps = stats_.steps.load(std::memory_order_relaxed);
+    s.physics_steps = stats_.physics_steps.load(std::memory_order_relaxed);
     s.frames_published = stats_.frames_published.load(std::memory_order_relaxed);
     s.inputs_received = stats_.inputs_received.load(std::memory_order_relaxed);
     s.inputs_dropped = stats_.inputs_dropped.load(std::memory_order_relaxed);

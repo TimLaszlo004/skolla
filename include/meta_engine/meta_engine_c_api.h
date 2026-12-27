@@ -147,6 +147,20 @@ typedef enum MetaLogLevel {
 typedef void (*MetaLogCallback)(uint32_t level, const char* message, void* user_data);
 
 /**
+ * @brief Optional engine creation flags (MetaEngineConfig::flags).
+ */
+typedef enum MetaEngineConfigFlags {
+    META_CONFIG_NONE             = 0u,      /**< Default: host drives meta_engine_step() synchronously. */
+    /**
+     * Spawn a dedicated simulation worker thread internally; meta_engine_step()
+     * then returns META_ERR_INVALID_ARGUMENT. The worker publishes at 60 Hz, so
+     * faster hosts see 60 Hz motion (per-host-frame interpolation requires the
+     * default synchronous mode).
+     */
+    META_CONFIG_ASYNC_SIM_THREAD = 1u << 0
+} MetaEngineConfigFlags;
+
+/**
  * @brief Engine creation parameters passed to meta_engine_create().
  *
  * Always zero-initialize, then set `abi_version = META_ENGINE_ABI_VERSION`
@@ -160,7 +174,7 @@ typedef struct MetaEngineConfig {
     uint32_t        struct_size;        /**< Must equal sizeof(MetaEngineConfig). */
     const char*     project_root_path;  /**< Project root path (NULL = API-driven mode). */
     uint32_t        is_compiled_mode;   /**< Non-zero = Compiled Mode; 0 = Interpreted Mode. */
-    uint32_t        reserved0;          /**< Reserved, must be 0. */
+    uint32_t        flags;              /**< Bitmask of MetaEngineConfigFlags (0 = default sync). */
     MetaLogCallback log_callback;       /**< Optional log sink; NULL falls back to stderr. */
     void*           log_user_data;      /**< Opaque pointer passed to log_callback. */
 } MetaEngineConfig;
