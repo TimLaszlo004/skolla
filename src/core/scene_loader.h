@@ -16,10 +16,15 @@
  *   wasm_graph <path>                  - optional precalculated component-dependency
  *                                       graph file (defaults to meta_systems.graph
  *                                       beside the scene when present).
+ *   skeleton <name> <path>             - loads a binary .ozz skeleton relative to scene dir.
+ *   animation <name> <path>            - loads a binary .ozz animation clip relative to scene dir.
+ *   ui_viewport <w> <h> [dp_ratio]     - configures the virtual RmlUi viewport (default 1280 720 1).
+ *   ui_document <path>                 - loads and shows an .rml UI document relative to scene dir.
  *   wave_grid <nx> <ny> <spacing> <id> - spawns nx*ny wave-tagged entities at origin.
  *   entity <name> [parent <name>] [pos x y z] [scale s]
  *          [asset <id>] [orbit <speed>]
  *          [script <kind>] [script_flags <u32>] [script_f <0..11> <float>]
+ *          [skeleton <name>] [anim <name>] [anim_speed <f>] [anim_loop <0|1>]
  *          [body static|kinematic|dynamic] [mass <m>]
  *          [collider box <hx> <hy> <hz> | sphere <r> | capsule <r> <hh>]
  *          [friction <f>] [restitution <r>] [ccd]

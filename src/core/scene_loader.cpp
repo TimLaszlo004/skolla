@@ -16,9 +16,11 @@
 #include <unordered_set>
 #include <vector>
 
+#include "animation/animation_system.h"
 #include "core/engine.h"
 #include "core/log.h"
 #include "ecs/components.h"
+#include "ui/ui_system.h"
 #include "wasm/wasm_runtime.h"
 
 namespace meta::scene {
@@ -50,6 +52,11 @@ struct ParsedWasmSystem {
     wasm::WasmSystemConfig config{};
 };
 
+struct ParsedNamedPath {
+    std::string name;
+    std::string path;
+};
+
 struct ParsedEntity {
     std::string name;
     int32_t parent_index = -1; // index into parsed_entities, or -1 if root
@@ -60,6 +67,12 @@ struct ParsedEntity {
     bool have_script = false;
     bool have_script_param = false;
     ScriptData script{};
+    bool have_skeleton = false;
+    bool have_anim_param = false;
+    std::string skeleton_name;
+    std::string anim_name;
+    float anim_speed = 1.0f;
+    uint8_t anim_loop = 1u;
     bool have_physics = false;
     bool have_collider = false;
     bool have_physics_param = false; // mass / friction / restitution seen
@@ -210,6 +223,15 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     std::unordered_set<uint32_t> asset_ids;
     std::vector<ParsedWasmSystem> parsed_wasm_systems;
     std::string parsed_wasm_graph;
+    std::vector<ParsedNamedPath> parsed_skeletons;
+    std::unordered_set<std::string> skeleton_names;
+    std::vector<ParsedNamedPath> parsed_animations;
+    std::unordered_set<std::string> animation_names;
+    bool have_ui_viewport = false;
+    int32_t ui_viewport_w = 1280;
+    int32_t ui_viewport_h = 720;
+    float ui_dp_ratio = 1.0f;
+    std::vector<std::string> parsed_ui_documents;
     std::vector<ParsedWaveGrid> parsed_grids;
     std::vector<ParsedEntity> parsed_entities;
     std::unordered_map<std::string, int32_t> name_to_index;
@@ -326,6 +348,51 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             continue;
         }
 
+        if (t[0] == "skeleton" && t.size() == 3) {
+            if (!skeleton_names.insert(t[1]).second) {
+                META_LOG_ERROR("scene %s:%zu: duplicate skeleton name '%s'", path.c_str(), line_no,
+                               t[1].c_str());
+                failed = true;
+                break;
+            }
+            parsed_skeletons.push_back(ParsedNamedPath{t[1], resolve_relative_to_scene(scene_dir, t[2])});
+            continue;
+        }
+
+        if (t[0] == "animation" && t.size() == 3) {
+            if (!animation_names.insert(t[1]).second) {
+                META_LOG_ERROR("scene %s:%zu: duplicate animation name '%s'", path.c_str(), line_no,
+                               t[1].c_str());
+                failed = true;
+                break;
+            }
+            parsed_animations.push_back(ParsedNamedPath{t[1], resolve_relative_to_scene(scene_dir, t[2])});
+            continue;
+        }
+
+        if (t[0] == "ui_viewport" && (t.size() == 3 || t.size() == 4)) {
+            int32_t w = 0;
+            int32_t h = 0;
+            float dp = 1.0f;
+            if (!parse_i32(t[1], w, path, line_no) || !parse_i32(t[2], h, path, line_no) ||
+                (t.size() == 4 && !parse_float(t[3], dp, path, line_no)) ||
+                w <= 0 || h <= 0 || !(dp > 0.0f)) {
+                META_LOG_ERROR("scene %s:%zu: invalid ui_viewport dimensions", path.c_str(), line_no);
+                failed = true;
+                break;
+            }
+            ui_viewport_w = w;
+            ui_viewport_h = h;
+            ui_dp_ratio = dp;
+            have_ui_viewport = true;
+            continue;
+        }
+
+        if (t[0] == "ui_document" && t.size() == 2) {
+            parsed_ui_documents.push_back(resolve_relative_to_scene(scene_dir, t[1]));
+            continue;
+        }
+
         if (t[0] == "wave_grid" && t.size() == 5) {
             ParsedWaveGrid grid{};
             if (!parse_u32(t[1], grid.nx, path, line_no) ||
@@ -424,6 +491,44 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     }
                     ent.script.f[slot] = val;
                     i += 3;
+                } else if (t[i] == "skeleton" && i + 1 < t.size()) {
+                    if (skeleton_names.count(t[i + 1]) == 0u) {
+                        META_LOG_ERROR("scene %s:%zu: entity '%s' references unknown skeleton '%s'",
+                                       path.c_str(), line_no, ent.name.c_str(), t[i + 1].c_str());
+                        failed = true;
+                        break;
+                    }
+                    ent.skeleton_name = t[i + 1];
+                    ent.have_skeleton = true;
+                    i += 2;
+                } else if (t[i] == "anim" && i + 1 < t.size()) {
+                    if (animation_names.count(t[i + 1]) == 0u) {
+                        META_LOG_ERROR("scene %s:%zu: entity '%s' references unknown animation '%s'",
+                                       path.c_str(), line_no, ent.name.c_str(), t[i + 1].c_str());
+                        failed = true;
+                        break;
+                    }
+                    ent.anim_name = t[i + 1];
+                    ent.have_anim_param = true;
+                    i += 2;
+                } else if (t[i] == "anim_speed" && i + 1 < t.size()) {
+                    if (!parse_float(t[i + 1], ent.anim_speed, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    ent.have_anim_param = true;
+                    i += 2;
+                } else if (t[i] == "anim_loop" && i + 1 < t.size()) {
+                    uint32_t lv = 0u;
+                    if (!parse_u32(t[i + 1], lv, path, line_no) || lv > 1u) {
+                        META_LOG_ERROR("scene %s:%zu: anim_loop must be 0 or 1",
+                                       path.c_str(), line_no);
+                        failed = true;
+                        break;
+                    }
+                    ent.anim_loop = static_cast<uint8_t>(lv);
+                    ent.have_anim_param = true;
+                    i += 2;
                 } else if (t[i] == "body" && i + 1 < t.size()) {
                     if (t[i + 1] == "static") {
                         ent.body.motion_type = BodyMotionType::Static;
@@ -540,6 +645,12 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 failed = true;
                 break;
             }
+            if (ent.have_anim_param && !ent.have_skeleton) {
+                META_LOG_ERROR("scene %s:%zu: entity '%s' has anim parameters without 'skeleton'",
+                               path.c_str(), line_no, ent.name.c_str());
+                failed = true;
+                break;
+            }
             if (ent.have_physics_param && !ent.have_physics) {
                 META_LOG_ERROR("scene %s:%zu: entity '%s' has physics parameters but no body/collider",
                                path.c_str(), line_no, ent.name.c_str());
@@ -619,6 +730,50 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         }
     }
 
+    // Pre-load and validate .ozz skeletons & animations into a staged AnimationSystem.
+    std::unique_ptr<animation::AnimationSystem> staged_anim;
+    std::unordered_map<std::string, uint32_t> staged_skel_ids;
+    std::unordered_map<std::string, uint32_t> staged_anim_ids;
+    if (!failed && (!parsed_skeletons.empty() || !parsed_animations.empty())) {
+        staged_anim = std::make_unique<animation::AnimationSystem>();
+        for (const ParsedNamedPath& s : parsed_skeletons) {
+            const uint32_t sid = staged_anim->load_skeleton_file(s.path);
+            if (sid == 0u) {
+                META_LOG_ERROR("scene %s: failed to load skeleton '%s' (%s)", path.c_str(),
+                               s.name.c_str(), s.path.c_str());
+                failed = true;
+                break;
+            }
+            staged_skel_ids.emplace(s.name, sid);
+        }
+        if (!failed) {
+            for (const ParsedNamedPath& a : parsed_animations) {
+                const uint32_t aid = staged_anim->load_animation_file(a.path);
+                if (aid == 0u) {
+                    META_LOG_ERROR("scene %s: failed to load animation '%s' (%s)", path.c_str(),
+                                   a.name.c_str(), a.path.c_str());
+                    failed = true;
+                    break;
+                }
+                staged_anim_ids.emplace(a.name, aid);
+            }
+        }
+    }
+
+    // Pre-load and validate .rml UI documents into a staged UiSystem.
+    std::unique_ptr<ui::UiSystem> staged_ui;
+    if (!failed && (have_ui_viewport || !parsed_ui_documents.empty())) {
+        staged_ui = std::make_unique<ui::UiSystem>(ui_viewport_w, ui_viewport_h, ui_dp_ratio);
+        for (const std::string& doc_path : parsed_ui_documents) {
+            if (!staged_ui->load_document_file(doc_path, true)) {
+                META_LOG_ERROR("scene %s: failed to load ui_document '%s'", path.c_str(),
+                               doc_path.c_str());
+                failed = true;
+                break;
+            }
+        }
+    }
+
     if (failed) {
         META_LOG_ERROR("scene load aborted (rolled back): %s", path.c_str());
         return 0u;
@@ -630,6 +785,12 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
 
     if (staged_wasm) {
         engine.install_wasm_runtime(std::move(staged_wasm));
+    }
+    if (staged_anim) {
+        engine.install_animation_system(std::move(staged_anim));
+    }
+    if (staged_ui) {
+        engine.install_ui_system(std::move(staged_ui));
     }
 
     if (have_limits) {
@@ -672,6 +833,21 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         }
         if (ent.have_script) {
             registry.emplace<ScriptData>(e, ent.script);
+        }
+        if (ent.have_skeleton) {
+            SkinnedMesh sm{};
+            sm.skeleton_id = staged_skel_ids.at(ent.skeleton_name);
+            if (!ent.anim_name.empty()) {
+                sm.layer_count = 1u;
+                sm.layers[0].clip_id = staged_anim_ids.at(ent.anim_name);
+                sm.layers[0].speed = ent.anim_speed;
+                sm.layers[0].loop = ent.anim_loop;
+                sm.layers[0].weight = 1.0f;
+                sm.layers[0].playing = 1u;
+            } else {
+                sm.layer_count = 0u;
+            }
+            engine.attach_skinned_mesh(e, sm);
         }
         if (ent.have_physics) {
             Collider col = ent.collider;

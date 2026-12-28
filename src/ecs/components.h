@@ -248,6 +248,38 @@ struct ScriptData {
 
 static_assert(sizeof(ScriptData) == 64, "ScriptData must stay 64 bytes (matches MetaWasmScriptData)");
 
+// ---------------------------------------------------------------------------
+// Phase 4 skeletal animation components (ozz-animation backend, RH Y-up).
+// Plain aggregates with zero ozz header dependencies.
+// ---------------------------------------------------------------------------
+
+/** @brief One playback/blending layer on a SkinnedMesh entity. */
+struct AnimationLayer {
+    uint32_t clip_id{0};   /**< Loaded animation clip handle (0 = inactive layer). */
+    float    time{0.0f};   /**< Current playback time in seconds. */
+    float    speed{1.0f};  /**< Playback speed multiplier (negative plays in reverse). */
+    float    weight{1.0f}; /**< Blend weight in [0, 1]. */
+    uint8_t  loop{1};      /**< Non-zero = wrap playback time modulo clip duration. */
+    uint8_t  playing{1};   /**< Non-zero = advance playback time each step. */
+};
+
+/**
+ * @brief Skeletal animation state attached to a skinned Renderable entity.
+ *
+ * Evaluated each step by AnimationSystem (ozz-animation) to emit flattened
+ * column-major MetaBoneMatrix entries and populate MetaRenderTransform::bone_offset,
+ * bone_count, and META_RENDER_SKINNED.
+ */
+struct SkinnedMesh {
+    static constexpr uint32_t kMaxLayers = 4u;
+
+    uint32_t       skeleton_id{0};         /**< Loaded skeleton handle (0 = none). */
+    AnimationLayer layers[kMaxLayers]{};   /**< Up to 4 blended playback layers. */
+    uint32_t       layer_count{1u};        /**< Number of active layers in [0, kMaxLayers]. */
+    float          blend_threshold{0.1f};  /**< BlendingJob threshold below which rest pose blends in. */
+    uint8_t        apply_inverse_bind{1};  /**< Non-zero: output model * inv_bind; 0: raw model-space joint matrix. */
+};
+
 } // namespace meta
 
 #endif /* META_ENGINE_ECS_COMPONENTS_H */

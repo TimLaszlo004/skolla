@@ -5,7 +5,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0 CACHE STRING "Minimum iOS version")
 endif()
 
-project(meta_game_engine VERSION 0.3.0 LANGUAGES C CXX)
+project(meta_game_engine VERSION 0.4.0 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 # Global language / standard settings.
@@ -134,6 +134,57 @@ if(META_ENABLE_WASM)
     set(META_WASM_LIBS vmlib)
 endif()
 
+# ozz-animation (Phase 4) — strictly PRIVATE static dependency isolated behind
+# pImpl in src/animation/animation_system.cpp (hidden visibility, no -Werror leak).
+FetchContent_Declare(ozz_animation
+    GIT_REPOSITORY https://github.com/guillaumeblanc/ozz-animation.git
+    GIT_TAG        0.16.0
+    GIT_SHALLOW    TRUE
+    # include/ has no CMakeLists.txt so FetchContent_MakeAvailable fetches ozz
+    # without invoking its root CMakeLists.txt (we build via cmake/ozz/).
+    SOURCE_SUBDIR  include
+)
+FetchContent_MakeAvailable(ozz_animation)
+set(OZZ_ROOT_DIR "${ozz_animation_SOURCE_DIR}")
+add_subdirectory(cmake/ozz)
+set(META_ANIM_LIBS ozz_animation_offline ozz_animation ozz_base)
+
+# RmlUi (Phase 4) — strictly PRIVATE static dependency isolated behind pImpl in
+# src/ui/ui_system.cpp. Uses RMLUI_FONT_ENGINE=none + built-in headless font
+# engine so desktop, Android, iOS, and WebGL builds stay 100% self-contained.
+set(RMLUI_SAMPLES OFF CACHE BOOL "" FORCE)
+set(RMLUI_FONT_ENGINE "none" CACHE STRING "" FORCE)
+set(RMLUI_LUA_BINDINGS OFF CACHE BOOL "" FORCE)
+set(RMLUI_LOTTIE_PLUGIN OFF CACHE BOOL "" FORCE)
+set(RMLUI_SVG_PLUGIN OFF CACHE BOOL "" FORCE)
+set(RMLUI_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
+set(RMLUI_COMPILER_OPTIONS OFF CACHE BOOL "" FORCE)
+set(RMLUI_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(RmlUi
+    GIT_REPOSITORY https://github.com/mikke89/RmlUi.git
+    GIT_TAG        6.2
+    GIT_SHALLOW    TRUE
+    SYSTEM
+)
+FetchContent_MakeAvailable(RmlUi)
+set_target_properties(rmlui_core PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
+if(NOT MSVC)
+    target_compile_options(rmlui_core PRIVATE -fvisibility=hidden -ffp-contract=off)
+    if(META_ENABLE_ASAN)
+        # RmlUi's Element/ElementDocument/WidgetScroll destructors invoke helper
+        # methods on parent elements mid-teardown, triggering UBSan's vptr check.
+        target_compile_options(rmlui_core PRIVATE
+            -fsanitize=address,undefined -fno-sanitize=vptr -fno-omit-frame-pointer)
+    elseif(META_ENABLE_TSAN)
+        target_compile_options(rmlui_core PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    endif()
+endif()
+set(META_UI_LIBS rmlui_core)
+
 if(META_ENABLE_LTO)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT META_IPO_SUPPORTED OUTPUT META_IPO_OUTPUT)
@@ -171,6 +222,7 @@ endfunction()
 # library and by internal white-box test/demo targets).
 # ---------------------------------------------------------------------------
 add_library(meta_engine_core OBJECT
+    src/animation/animation_system.cpp
     src/core/demo_systems.cpp
     src/core/engine.cpp
     src/core/log.cpp
@@ -179,6 +231,7 @@ add_library(meta_engine_core OBJECT
     src/core/snapshot_manager.cpp
     src/ecs/hierarchy.cpp
     src/physics/physics_world.cpp
+    src/ui/ui_system.cpp
     src/wasm/dependency_graph.cpp
     src/wasm/wasm_runtime.cpp
 )
@@ -194,7 +247,7 @@ target_include_directories(meta_engine_core
     PRIVATE include src
 )
 target_link_libraries(meta_engine_core
-    PRIVATE EnTT::EnTT Jolt ${META_WASM_LIBS} Threads::Threads
+    PRIVATE EnTT::EnTT Jolt ${META_WASM_LIBS} ${META_ANIM_LIBS} ${META_UI_LIBS} Threads::Threads
 )
 meta_apply_compile_flags(meta_engine_core)
 
@@ -222,7 +275,7 @@ target_include_directories(meta_engine
     PUBLIC  include   # public C-ABI boundary only
     PRIVATE src
 )
-target_link_libraries(meta_engine PRIVATE EnTT::EnTT Jolt ${META_WASM_LIBS} Threads::Threads)
+target_link_libraries(meta_engine PRIVATE EnTT::EnTT Jolt ${META_WASM_LIBS} ${META_ANIM_LIBS} ${META_UI_LIBS} Threads::Threads)
 meta_apply_compile_flags(meta_engine)
 
 # Enforce the strict 6-symbol C-ABI export table (hides weak std:: templates
@@ -250,16 +303,16 @@ add_library(meta_engine_internal STATIC
 )
 target_compile_definitions(meta_engine_internal PUBLIC META_ENGINE_STATIC)
 target_include_directories(meta_engine_internal PUBLIC include src)
-target_link_libraries(meta_engine_internal PUBLIC EnTT::EnTT Threads::Threads PRIVATE Jolt ${META_WASM_LIBS})
+target_link_libraries(meta_engine_internal PUBLIC EnTT::EnTT Threads::Threads PRIVATE Jolt ${META_WASM_LIBS} ${META_ANIM_LIBS} ${META_UI_LIBS})
 meta_apply_compile_flags(meta_engine_internal)
 
 # ---------------------------------------------------------------------------
-# Static plugin: engine + Jolt (+ WAMR when enabled) in one archive (iOS, WebGL).
+# Static plugin: engine + Jolt + ozz + RmlUi (+ WAMR when enabled) in one archive (iOS, WebGL).
 # ---------------------------------------------------------------------------
 if(META_BUILD_STATIC)
     set(META_BUNDLE ${CMAKE_BINARY_DIR}/static/libmeta_engine.a)
-    set(META_BUNDLE_LIBS "$<TARGET_FILE:meta_engine_internal>|$<TARGET_FILE:Jolt>")
-    set(META_BUNDLE_DEPS meta_engine_internal Jolt)
+    set(META_BUNDLE_LIBS "$<TARGET_FILE:meta_engine_internal>|$<TARGET_FILE:Jolt>|$<TARGET_FILE:ozz_animation_offline>|$<TARGET_FILE:ozz_animation>|$<TARGET_FILE:ozz_base>|$<TARGET_FILE:rmlui_core>")
+    set(META_BUNDLE_DEPS meta_engine_internal Jolt ozz_animation_offline ozz_animation ozz_base rmlui_core)
     if(META_ENABLE_WASM)
         string(APPEND META_BUNDLE_LIBS "|$<TARGET_FILE:vmlib>")
         list(APPEND META_BUNDLE_DEPS vmlib)
@@ -389,10 +442,18 @@ if(META_ENABLE_WASM)
         message(STATUS "wamrc or Python 3 not found: AOT tests skipped")
     endif()
 endif()
+
+# 5. Comprehensive Phase 4 RmlUi UI & ozz-animation skeletal skinning suite.
+add_executable(meta_phase4_tests tests/test_phase4.cpp)
+target_link_libraries(meta_phase4_tests PRIVATE meta_engine_internal Threads::Threads)
+meta_apply_compile_flags(meta_phase4_tests)
+add_test(NAME phase4 COMMAND meta_phase4_tests)
+set_tests_properties(phase4 PROPERTIES TIMEOUT 60)
+
 if(EMSCRIPTEN)
     # Stricter than a Unity player: a growing heap, and half of its 512 KB stack
     # (its other half is for the C# frames above the engine).
-    foreach(meta_test meta_phase2_tests meta_c_abi_compile_check)
+    foreach(meta_test meta_phase2_tests meta_phase4_tests meta_c_abi_compile_check)
         target_link_options(${meta_test} PRIVATE
             -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=256KB -sSTACK_OVERFLOW_CHECK=2)
     endforeach()

@@ -28,6 +28,7 @@
 
 #include <entt/entt.hpp>
 
+#include "animation/animation_system.h"
 #include "core/demo_systems.h"
 #include "core/input_queue.h"
 #include "core/log.h"
@@ -36,6 +37,7 @@
 #include "ecs/components.h"
 #include "meta_engine/meta_engine_c_api.h"
 #include "physics/physics_world.h"
+#include "ui/ui_system.h"
 #include "wasm/wasm_runtime.h"
 
 namespace meta {
@@ -216,6 +218,110 @@ public:
     /** @brief Returns WAMR execution & copy-traffic telemetry (zeroed if unused). */
     [[nodiscard]] wasm::WasmRuntimeStats wasm_stats() const noexcept;
 
+    // ---- Phase 4: Skeletal Animation (ozz-animation) API (internal C++ only) ----
+
+    /** @brief Loads a binary .ozz skeleton from disk (returns handle > 0, or 0 on error). */
+    uint32_t load_skeleton_file(const std::string& path);
+
+    /** @brief Loads a binary .ozz skeleton from memory (returns handle > 0, or 0 on error). */
+    uint32_t load_skeleton_memory(const uint8_t* data, size_t size);
+
+    /** @brief Builds an ozz skeleton from a SkeletonDesc (returns handle > 0, or 0 on error). */
+    uint32_t create_skeleton(const animation::SkeletonDesc& desc);
+
+    /** @brief Saves a loaded skeleton to a binary .ozz file on disk. */
+    bool save_skeleton_file(uint32_t skeleton_id, const std::string& path) const;
+
+    /** @brief Overrides inverse-bind matrices on a loaded skeleton. */
+    bool set_skeleton_inverse_bind_matrices(uint32_t skeleton_id, const MetaBoneMatrix* matrices,
+                                            uint32_t count);
+
+    /** @brief Unloads a skeleton handle. */
+    bool unload_skeleton(uint32_t skeleton_id);
+
+    /** @brief Loads a binary .ozz animation clip from disk (returns handle > 0, or 0 on error). */
+    uint32_t load_animation_file(const std::string& path);
+
+    /** @brief Loads a binary .ozz animation clip from memory (returns handle > 0, or 0 on error). */
+    uint32_t load_animation_memory(const uint8_t* data, size_t size);
+
+    /** @brief Builds an ozz animation clip from an AnimationClipDesc (returns handle > 0). */
+    uint32_t create_animation(const animation::AnimationClipDesc& desc);
+
+    /** @brief Saves a loaded animation clip to a binary .ozz file on disk. */
+    bool save_animation_file(uint32_t clip_id, const std::string& path) const;
+
+    /** @brief Unloads an animation clip handle. */
+    bool unload_animation(uint32_t clip_id);
+
+    /** @brief Attaches a SkinnedMesh component to an existing renderable entity. */
+    bool attach_skinned_mesh(entt::entity entity, const SkinnedMesh& skinned);
+
+    /** @brief Installs a pre-validated AnimationSystem (used by transactional scene_loader). */
+    void install_animation_system(std::unique_ptr<animation::AnimationSystem> anim) noexcept;
+
+    [[nodiscard]] uint32_t skeleton_joint_count(uint32_t skeleton_id) const noexcept;
+    [[nodiscard]] float    animation_duration(uint32_t clip_id) const noexcept;
+    [[nodiscard]] animation::AnimationStats animation_stats() const noexcept;
+
+    // ---- Phase 4: UI Layout & Rendering (RmlUi) API (internal C++ only) ----
+
+    /** @brief Eagerly initializes the headless RmlUi context with the given viewport. */
+    void enable_ui(int32_t width = 1280, int32_t height = 720, float dp_ratio = 1.0f);
+
+    /** @brief Resizes the virtual UI viewport and density-independent pixel ratio. */
+    void set_ui_viewport(int32_t width, int32_t height, float dp_ratio = 1.0f);
+
+    /** @brief Pre-registers external UI image dimensions and host asset ID (zero disk I/O). */
+    void register_ui_texture_metadata(const std::string& uri, uint32_t asset_id,
+                                      int32_t width, int32_t height);
+
+    /** @brief Registers a font face with RmlUi's headless font engine. */
+    bool load_ui_font_face(const std::string& path, bool fallback = false);
+
+    /** @brief Loads and optionally shows an .rml document from disk. */
+    bool load_ui_document_file(const std::string& path, bool show = true);
+
+    /** @brief Loads and optionally shows an RML document from memory. */
+    bool load_ui_document_rml(const std::string& rml,
+                              const std::string& source_url = "[memory]",
+                              bool show = true);
+
+    /** @brief Unloads all active UI documents. */
+    void unload_all_ui_documents();
+
+    /** @brief Updates inner RML/text of a DOM element by id. */
+    bool set_ui_element_text(const std::string& element_id, const std::string& rml_or_text);
+
+    /** @brief Reads inner RML/text of a DOM element by id. */
+    [[nodiscard]] std::string get_ui_element_text(const std::string& element_id) const;
+
+    /** @brief Reads the value of an <input> / <textarea> element by id. */
+    [[nodiscard]] std::string get_ui_input_value(const std::string& element_id) const;
+
+    /** @brief Sets an inline RCSS property on a DOM element by id. */
+    bool set_ui_element_property(const std::string& element_id,
+                                 const std::string& property,
+                                 const std::string& value);
+
+    /** @brief Reads scrollLeft / scrollTop of a DOM element by id. */
+    bool get_ui_element_scroll(const std::string& element_id,
+                               float& out_scroll_left, float& out_scroll_top) const;
+
+    /** @brief Registers the DOM event callback for bound UI elements. */
+    void set_ui_event_callback(ui::UiEventCallback cb);
+
+    /** @brief Binds an RmlUi DOM event (e.g. "click", "change", "submit") on `element_id`. */
+    bool bind_ui_event(const std::string& element_id, const std::string& event_type);
+
+    /** @brief Retrieves RGBA pixel data of an RmlUi-generated texture (e.g. font atlas). */
+    bool get_ui_generated_texture(uint32_t texture_id, ui::UiTextureData& out) const;
+
+    /** @brief Installs a pre-validated UiSystem (used by transactional scene_loader). */
+    void install_ui_system(std::unique_ptr<ui::UiSystem> ui) noexcept;
+
+    [[nodiscard]] ui::UiStats ui_stats() const noexcept;
+
     // ---- Phase 2: Dedicated Simulation Worker Thread API ----
 
     /** @brief Starts an internal thread calling step() at `target_hz` concurrently with poll(). */
@@ -263,7 +369,7 @@ private:
     };
 
     struct BatchBucket {
-        uint64_t key = 0;       // (uint64_t(asset_id) << 1) | cast_shadows_bit
+        uint64_t key = 0;       // (uint64_t(asset_id) << 2) | (shadow_bit << 1) | skinned_bit
         uint32_t asset_id = 0;
         uint32_t flags = 0;
         uint32_t count = 0;
@@ -273,27 +379,34 @@ private:
     MetaResult step_internal_(float delta_time);
     void ensure_physics_world_();
     void ensure_wasm_runtime_();
+    void ensure_animation_system_();
+    void ensure_ui_system_();
+    void wire_ui_asset_callbacks_();
     void run_fixed_physics_step_(float fixed_dt);
     void sync_bodies_(); // composition, spawns, compound shapes
     void spawn_body_now_(entt::entity entity);
     void mark_composition_dirty_(entt::entity entity);
     void on_destroy_physics_handle_(entt::registry& reg, entt::entity e) noexcept;
+    void on_destroy_skinned_mesh_(entt::registry& reg, entt::entity e) noexcept;
     void flatten_renderables_(SnapshotManager::FrameBuffer& buffer);
     void try_load_project_scene_();
     uint32_t allocate_render_handle_() noexcept;
 
     // Member destruction runs in reverse order:
     //  1) sim_worker_ stops & joins FIRST (no concurrent access to any member).
-    //  2) wasm_runtime_ shuts down loaded WASM modules cleanly before ECS/physics.
-    //  3) registry_ releases its storages (no on_destroy signals are fired).
-    //  4) physics_world_ frees all Jolt bodies & releases the global ref-count.
-    //  5) log_sink_ unregisters LAST (even if constructor throws).
+    //  2) ui_system_ shuts down RmlUi context/resources while log_sink_ is live.
+    //  3) wasm_runtime_ shuts down loaded WASM modules cleanly before ECS/physics.
+    //  4) registry_ releases its storages (no on_destroy signals are fired).
+    //  5) animation_system_ releases ozz rigs/contexts cleanly.
+    //  6) physics_world_ frees all Jolt bodies & releases the global ref-count.
+    //  7) log_sink_ unregisters LAST (even if constructor throws).
     log::ScopedSink log_sink_;
     // Emplaced by ~MetaEngine so member teardown logs to this engine.
     std::optional<log::SinkContext> teardown_log_context_;
 
-    physics::PhysicsWorldConfig            physics_config_{};
-    std::unique_ptr<physics::PhysicsWorld> physics_world_;
+    physics::PhysicsWorldConfig                 physics_config_{};
+    std::unique_ptr<physics::PhysicsWorld>      physics_world_;
+    std::unique_ptr<animation::AnimationSystem> animation_system_;
     bool composition_dirty_{false}; // hierarchy or body types changed
 
     entt::registry registry_;
@@ -337,6 +450,10 @@ private:
 
     std::string     project_root_;
     bool            compiled_mode_{false};
+
+    // Destroyed right after sim_worker_ so RmlUi teardown runs while snapshots_,
+    // stats_, and log_sink_ are all still alive.
+    std::unique_ptr<ui::UiSystem> ui_system_;
 
     // Declared LAST so ~MetaEngine() always stops & joins it FIRST.
     SimulationWorker sim_worker_;

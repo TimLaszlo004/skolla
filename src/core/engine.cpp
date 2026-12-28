@@ -47,6 +47,8 @@ MetaEngine::MetaEngine(const MetaEngineConfig& config)
     const log::SinkContext log_context(log_sink_);
     registry_.on_destroy<PhysicsBodyHandle>()
         .connect<&MetaEngine::on_destroy_physics_handle_>(this);
+    registry_.on_destroy<SkinnedMesh>()
+        .connect<&MetaEngine::on_destroy_skinned_mesh_>(this);
     registry_.on_construct<RigidBody>().connect<&mark_spawn_pending>();
     registry_.on_update<RigidBody>().connect<&mark_spawn_pending>();
     registry_.on_construct<CompoundPart>().connect<&mark_compound_dirty>();
@@ -69,14 +71,25 @@ MetaEngine::MetaEngine(const MetaEngineConfig& config)
 MetaEngine::~MetaEngine() {
     teardown_log_context_.emplace(log_sink_);
     // Stop the simulation worker FIRST so no concurrent step() touches the
-    // ECS registry, PhysicsWorld, or SnapshotManager during teardown.
+    // ECS registry, PhysicsWorld, AnimationSystem, UiSystem, or SnapshotManager.
     sim_worker_.stop();
+    if (ui_system_) {
+        // Suppress UNREGISTER_ASSET emissions during full engine teardown.
+        ui_system_->set_asset_callbacks({}, {});
+        ui_system_.reset();
+    }
 }
 
 void MetaEngine::on_destroy_physics_handle_(entt::registry& reg, entt::entity e) noexcept {
     if (physics_world_) {
         const auto& handle = reg.get<PhysicsBodyHandle>(e);
         physics_world_->destroy_body(handle.body_id);
+    }
+}
+
+void MetaEngine::on_destroy_skinned_mesh_(entt::registry& /*reg*/, entt::entity e) noexcept {
+    if (animation_system_) {
+        animation_system_->on_entity_destroyed(e);
     }
 }
 
@@ -89,6 +102,28 @@ void MetaEngine::ensure_physics_world_() {
 void MetaEngine::ensure_wasm_runtime_() {
     if (!wasm_runtime_) {
         wasm_runtime_ = std::make_unique<wasm::WasmRuntime>(compiled_mode_);
+    }
+}
+
+void MetaEngine::ensure_animation_system_() {
+    if (!animation_system_) {
+        animation_system_ = std::make_unique<animation::AnimationSystem>();
+    }
+}
+
+void MetaEngine::wire_ui_asset_callbacks_() {
+    if (!ui_system_) {
+        return;
+    }
+    ui_system_->set_asset_callbacks(
+        [this](uint32_t asset_id, std::string_view uri) { register_asset(asset_id, uri); },
+        [this](uint32_t asset_id) { unregister_asset(asset_id); });
+}
+
+void MetaEngine::ensure_ui_system_() {
+    if (!ui_system_) {
+        ui_system_ = std::make_unique<ui::UiSystem>();
+        wire_ui_asset_callbacks_();
     }
 }
 
@@ -145,6 +180,252 @@ wasm::WasmRuntimeStats MetaEngine::wasm_stats() const noexcept {
         return {};
     }
     return wasm_runtime_->stats();
+}
+
+// ---- Phase 4: Skeletal Animation (ozz-animation) ----
+
+uint32_t MetaEngine::load_skeleton_file(const std::string& path) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_animation_system_();
+    return animation_system_->load_skeleton_file(path);
+}
+
+uint32_t MetaEngine::load_skeleton_memory(const uint8_t* data, size_t size) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_animation_system_();
+    return animation_system_->load_skeleton_memory(data, size);
+}
+
+uint32_t MetaEngine::create_skeleton(const animation::SkeletonDesc& desc) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_animation_system_();
+    return animation_system_->create_skeleton(desc);
+}
+
+bool MetaEngine::save_skeleton_file(uint32_t skeleton_id, const std::string& path) const {
+    const log::SinkContext log_context(log_sink_);
+    if (!animation_system_) {
+        return false;
+    }
+    return animation_system_->save_skeleton_file(skeleton_id, path);
+}
+
+bool MetaEngine::set_skeleton_inverse_bind_matrices(uint32_t skeleton_id,
+                                                    const MetaBoneMatrix* matrices,
+                                                    uint32_t count) {
+    const log::SinkContext log_context(log_sink_);
+    if (!animation_system_) {
+        return false;
+    }
+    return animation_system_->set_inverse_bind_matrices(skeleton_id, matrices, count);
+}
+
+bool MetaEngine::unload_skeleton(uint32_t skeleton_id) {
+    const log::SinkContext log_context(log_sink_);
+    if (!animation_system_) {
+        return false;
+    }
+    return animation_system_->unload_skeleton(skeleton_id);
+}
+
+uint32_t MetaEngine::load_animation_file(const std::string& path) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_animation_system_();
+    return animation_system_->load_animation_file(path);
+}
+
+uint32_t MetaEngine::load_animation_memory(const uint8_t* data, size_t size) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_animation_system_();
+    return animation_system_->load_animation_memory(data, size);
+}
+
+uint32_t MetaEngine::create_animation(const animation::AnimationClipDesc& desc) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_animation_system_();
+    return animation_system_->create_animation(desc);
+}
+
+bool MetaEngine::save_animation_file(uint32_t clip_id, const std::string& path) const {
+    const log::SinkContext log_context(log_sink_);
+    if (!animation_system_) {
+        return false;
+    }
+    return animation_system_->save_animation_file(clip_id, path);
+}
+
+bool MetaEngine::unload_animation(uint32_t clip_id) {
+    const log::SinkContext log_context(log_sink_);
+    if (!animation_system_) {
+        return false;
+    }
+    return animation_system_->unload_animation(clip_id);
+}
+
+bool MetaEngine::attach_skinned_mesh(entt::entity entity, const SkinnedMesh& skinned) {
+    const log::SinkContext log_context(log_sink_);
+    if (!registry_.valid(entity) || !registry_.all_of<Renderable>(entity)) {
+        META_LOG_WARN("attach_skinned_mesh: invalid or non-renderable entity %u",
+                      static_cast<uint32_t>(entt::to_integral(entity)));
+        return false;
+    }
+    ensure_animation_system_();
+    registry_.emplace_or_replace<SkinnedMesh>(entity, skinned);
+    return true;
+}
+
+void MetaEngine::install_animation_system(std::unique_ptr<animation::AnimationSystem> anim) noexcept {
+    animation_system_ = std::move(anim);
+}
+
+uint32_t MetaEngine::skeleton_joint_count(uint32_t skeleton_id) const noexcept {
+    if (!animation_system_) {
+        return 0u;
+    }
+    return animation_system_->skeleton_joint_count(skeleton_id);
+}
+
+float MetaEngine::animation_duration(uint32_t clip_id) const noexcept {
+    if (!animation_system_) {
+        return 0.0f;
+    }
+    return animation_system_->animation_duration(clip_id);
+}
+
+animation::AnimationStats MetaEngine::animation_stats() const noexcept {
+    if (!animation_system_) {
+        return {};
+    }
+    return animation_system_->stats();
+}
+
+// ---- Phase 4: UI Layout & Rendering (RmlUi) ----
+
+void MetaEngine::enable_ui(int32_t width, int32_t height, float dp_ratio) {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        ui_system_ = std::make_unique<ui::UiSystem>(width, height, dp_ratio);
+        wire_ui_asset_callbacks_();
+    } else {
+        ui_system_->set_viewport(width, height, dp_ratio);
+    }
+}
+
+void MetaEngine::set_ui_viewport(int32_t width, int32_t height, float dp_ratio) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_ui_system_();
+    ui_system_->set_viewport(width, height, dp_ratio);
+}
+
+void MetaEngine::register_ui_texture_metadata(const std::string& uri, uint32_t asset_id,
+                                              int32_t width, int32_t height) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_ui_system_();
+    ui_system_->register_texture_metadata(uri, asset_id, width, height);
+}
+
+bool MetaEngine::load_ui_font_face(const std::string& path, bool fallback) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_ui_system_();
+    return ui_system_->load_font_face(path, fallback);
+}
+
+bool MetaEngine::load_ui_document_file(const std::string& path, bool show) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_ui_system_();
+    return ui_system_->load_document_file(path, show);
+}
+
+bool MetaEngine::load_ui_document_rml(const std::string& rml, const std::string& source_url,
+                                      bool show) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_ui_system_();
+    return ui_system_->load_document_rml(rml, source_url, show);
+}
+
+void MetaEngine::unload_all_ui_documents() {
+    const log::SinkContext log_context(log_sink_);
+    if (ui_system_) {
+        ui_system_->unload_all_documents();
+    }
+}
+
+bool MetaEngine::set_ui_element_text(const std::string& element_id,
+                                     const std::string& rml_or_text) {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return false;
+    }
+    return ui_system_->set_element_text(element_id, rml_or_text);
+}
+
+std::string MetaEngine::get_ui_element_text(const std::string& element_id) const {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return {};
+    }
+    return ui_system_->get_element_text(element_id);
+}
+
+std::string MetaEngine::get_ui_input_value(const std::string& element_id) const {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return {};
+    }
+    return ui_system_->get_input_value(element_id);
+}
+
+bool MetaEngine::set_ui_element_property(const std::string& element_id,
+                                         const std::string& property,
+                                         const std::string& value) {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return false;
+    }
+    return ui_system_->set_element_property(element_id, property, value);
+}
+
+bool MetaEngine::get_ui_element_scroll(const std::string& element_id,
+                                       float& out_scroll_left, float& out_scroll_top) const {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return false;
+    }
+    return ui_system_->get_element_scroll(element_id, out_scroll_left, out_scroll_top);
+}
+
+void MetaEngine::set_ui_event_callback(ui::UiEventCallback cb) {
+    const log::SinkContext log_context(log_sink_);
+    ensure_ui_system_();
+    ui_system_->set_event_callback(std::move(cb));
+}
+
+bool MetaEngine::bind_ui_event(const std::string& element_id, const std::string& event_type) {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return false;
+    }
+    return ui_system_->bind_event(element_id, event_type);
+}
+
+bool MetaEngine::get_ui_generated_texture(uint32_t texture_id, ui::UiTextureData& out) const {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return false;
+    }
+    return ui_system_->get_generated_texture(texture_id, out);
+}
+
+void MetaEngine::install_ui_system(std::unique_ptr<ui::UiSystem> ui) noexcept {
+    ui_system_ = std::move(ui);
+    wire_ui_asset_callbacks_();
+}
+
+ui::UiStats MetaEngine::ui_stats() const noexcept {
+    if (!ui_system_) {
+        return {};
+    }
+    return ui_system_->stats();
 }
 
 void MetaEngine::enable_physics(const physics::PhysicsWorldConfig& config) {
@@ -634,7 +915,11 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
         stats_.poses_processed.fetch_add(drained_p, std::memory_order_relaxed);
     }
 
-    // 2) Gameplay systems: Phase 1 demo systems + Phase 3 batched WASM systems.
+    // 2) Gameplay systems: Phase 1 demo systems + Phase 3 batched WASM systems
+    //    + Phase 4 RmlUi canonical input dispatch.
+    if (ui_system_ != nullptr && !drained_events_.empty()) {
+        ui_system_->process_inputs(drained_events_);
+    }
     demo::update_wave_system(registry_, demo_state_, delta_time, drained_events_);
     demo::update_orbit_system(registry_, delta_time);
     if (wasm_runtime_ != nullptr && wasm_runtime_->has_variable_systems()) {
@@ -700,8 +985,12 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
         interpolation_alpha_ = 1.0f;
     }
 
-    // 5) Flatten visible renderables into asset-grouped contiguous batches on
-    //    the simulation-owned write buffer (never races with host reads).
+    // 5) Phase 4 skeletal animation playback advance + flatten visible
+    //    renderables (including ozz-animation bone matrices) + Phase 4 RmlUi
+    //    layout/render straight into the simulation-owned write buffer.
+    if (animation_system_ != nullptr) {
+        animation_system_->advance(registry_, delta_time);
+    }
     if (interpolation_enabled_) {
         hierarchy::build_render_poses(registry_, interpolation_alpha_, traversal_scratch_);
     } else {
@@ -709,6 +998,10 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     }
     SnapshotManager::FrameBuffer& buffer = snapshots_.begin_write();
     flatten_renderables_(buffer);
+    if (ui_system_ != nullptr) {
+        ui_system_->update_and_render(delta_time, buffer.ui_vertices, buffer.ui_indices,
+                                      buffer.ui_commands);
+    }
 
     // 6) Commit write buffer into the triple-buffer mailbox and publish any
     //    staged durable lifecycle/asset/haptic commands.
@@ -760,6 +1053,8 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
     flatten_bucket_indices_.reserve(hint);
 
     const bool has_render_poses = !registry_.storage<RenderPose>().empty();
+    const bool has_skinned = animation_system_ != nullptr &&
+                             !registry_.storage<SkinnedMesh>().empty();
 
     for (const entt::entity e : view) {
         const auto& renderable = view.get<const Renderable>(e);
@@ -774,8 +1069,24 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         }
         const uint32_t handle = view.get<const RenderHandle>(e).value;
 
-        const uint32_t shadow_bit = (renderable.flags & render_flags::kCastShadows) != 0u ? 1u : 0u;
-        const uint64_t batch_key = (static_cast<uint64_t>(renderable.asset_id) << 1u) | shadow_bit;
+        uint32_t bone_offset = 0u;
+        uint32_t bone_count = 0u;
+        uint32_t entity_flags = renderable.flags & ~render_flags::kSkinned;
+        if (has_skinned) {
+            if (const auto* skinned = registry_.try_get<const SkinnedMesh>(e)) {
+                if (animation_system_->evaluate_entity(e, *skinned, buffer.bone_matrices,
+                                                       bone_offset, bone_count)) {
+                    entity_flags |= render_flags::kSkinned;
+                }
+            }
+        }
+
+        const uint32_t shadow_bit = (entity_flags & render_flags::kCastShadows) != 0u ? 1u : 0u;
+        const uint32_t skinned_bit = (entity_flags & render_flags::kSkinned) != 0u ? 1u : 0u;
+        const uint64_t batch_key = (static_cast<uint64_t>(renderable.asset_id) << 2u) |
+                                   (static_cast<uint64_t>(shadow_bit) << 1u) | skinned_bit;
+        const uint32_t batch_flags =
+            entity_flags & (render_flags::kCastShadows | render_flags::kSkinned);
 
         uint32_t bucket_idx = 0u;
         const auto it = batch_lookup_.find(batch_key);
@@ -786,7 +1097,7 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
             batch_buckets_.push_back(BatchBucket{
                 batch_key,
                 renderable.asset_id,
-                renderable.flags & render_flags::kCastShadows,
+                batch_flags,
                 0u,
                 0u,
             });
@@ -811,10 +1122,10 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         out.sy = world.scale.y;
         out.sz = world.scale.z;
         out.asset_id = renderable.asset_id;
-        out.flags = renderable.flags;
+        out.flags = entity_flags;
         out.render_handle = handle;
-        out.bone_offset = 0u;
-        out.bone_count = 0u;
+        out.bone_offset = bone_offset;
+        out.bone_count = bone_count;
         out.reserved0 = 0u;
 
         flatten_bucket_indices_.push_back(bucket_idx);

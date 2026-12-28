@@ -39,6 +39,10 @@ test-phase2: build
 test-phase3: build
     {{build_dir}}/meta_phase3_tests
 
+# Run the Phase 4 RmlUi UI & ozz-animation skeletal skinning test harness.
+test-phase4: build
+    {{build_dir}}/meta_phase4_tests
+
 # Run all CTest-registered tests.
 test-all: build
     ctest --test-dir {{build_dir}} --output-on-failure
