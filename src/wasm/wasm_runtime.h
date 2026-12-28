@@ -44,6 +44,12 @@ struct WasmSystemConfig {
     std::vector<std::string> run_before;    /**< Explicit system names that must run after this. */
     uint32_t                 stack_size{64u * 1024u};
     uint32_t                 heap_size{0u};
+    /**
+     * Work one guest call may do before the system is stopped and disabled
+     * until reloaded; 0 removes the limit. Deterministic. Counts instructions
+     * when interpreted, loop iterations plus function calls when AOT-compiled.
+     */
+    uint32_t                 instruction_budget{200'000'000u};
 };
 
 /** @brief Diagnostic counters and traffic telemetry exposed by WasmRuntime. */
@@ -57,6 +63,7 @@ struct WasmRuntimeStats {
     uint64_t entities_processed{0};
     uint64_t commands_executed{0};
     uint64_t traps_caught{0};
+    uint64_t budget_exhausted{0}; /**< Systems disabled for exceeding their budget. */
     uint64_t bytes_gathered{0};
     uint64_t bytes_scattered{0};
 };

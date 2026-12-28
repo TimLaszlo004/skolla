@@ -153,7 +153,7 @@ internal C++ symbols hidden).
 * Internal authoring, physics & WASM API: `create_entity`, `attach`, `detach`,
   `destroy_entity`, `set_local_transform`, `register_asset`, `unregister_asset`,
   `emit_haptic`, `enable_physics`, `set_physics_limits`, `add_rigid_body`, `apply_impulse`,
-  `apply_force`, `set_linear_velocity`, `teleport_body`, `set_gravity`,
+  `apply_force`, `set_linear_velocity`, `set_angular_velocity`, `teleport_body`, `set_gravity`,
   `set_fixed_timestep`, `set_interpolation_enabled`, `set_fixed_step_callback`,
   `physics_stats`, `load_wasm_system_bytes`, `load_wasm_system_file`,
   `unload_wasm_system`, `load_wasm_schedule`, `install_wasm_runtime`,
@@ -228,7 +228,8 @@ internal C++ symbols hidden).
   optimize), `step` (rate-limited capacity warning), `sync_to_ecs` (awake and
   just-slept bodies only), `destroy_body` (destroy, teleport, and gravity
   changes wake sleepers), `apply_impulse`, `apply_force`,
-  `set_linear_velocity`, `set_body_transform`, `set_gravity`, and `stats`.
+  `set_linear_velocity`, `set_angular_velocity`, `set_body_transform`,
+  `set_gravity`, and `stats`.
 * A solid Static collider below a Dynamic body becomes a `CompoundPart`: a sub
   shape of that body's `MutableCompoundShape`, rebuilt when parts come or go and
   modified in place when they move relative to the body.
@@ -264,8 +265,10 @@ internal C++ symbols hidden).
   precalculated `meta_systems.graph` table (version, system bijection, mask
   parity, conflict-free waves, explicit ordering); `load_or_build_schedule()`
   falls back cleanly to `build_runtime_schedule()` when absent or stale.
-* `serialize_schedule(schedule, systems)` — emits canonical `meta_systems.graph`
-  text for Compiled Mode offline baking.
+  `wave` lines describe the variable stage, `fixed_wave` lines the fixed one
+  (`graph_has_fixed_waves()`); each stage is validated on its own.
+* `serialize_schedule(schedule, systems)` / `serialize_schedules(...)` (both
+  stages) — emit canonical `meta_systems.graph` text for offline baking.
 
 ### `wasm_runtime.h` / `wasm_runtime.cpp` — Encapsulated WAMR Host
 
@@ -275,7 +278,21 @@ internal C++ symbols hidden).
   single-call `wasm_system_update(dt, entity_count)`, post-call base-pointer
   refresh (safe across guest `memory.grow`), `write_mask`-only scatter with
   finiteness checks, trap containment, and bulk deferred `MetaWasmCommand`
-  execution.
+  execution. Component storages are resolved once per stage and each scan is
+  driven by the smallest one; bit-identical records are not scattered.
+  Repeating faults are logged on the first and every 600th occurrence. In
+  Compiled Mode an unusable `.aot` falls back to its `.wasm` sibling.
+* Guest calls run under `WasmSystemConfig::instruction_budget` (scene token
+  `instruction_budget`): WAMR instruction metering when interpreted, the
+  `meta.fuel` global for AOT. An exhausted system is disabled
+  (`WasmRuntimeStats::budget_exhausted`).
+
+### `tools/meta_aotc.py` — AOT Compiler Wrapper
+
+* Adds bounds-check flags, injects fuel checks at every function entry and loop
+  header, adds an unused `memory.size` (otherwise wamrc freezes the memory size
+  and the host cannot grow its transfer arena), and stamps the `meta.aot`
+  section the runtime requires.
 
 ---
 

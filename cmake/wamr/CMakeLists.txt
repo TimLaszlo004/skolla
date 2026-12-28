@@ -59,8 +59,15 @@ set(WAMR_BUILD_LIBC_BUILTIN 0)
 set(WAMR_BUILD_LIBC_WASI 0)
 set(WAMR_BUILD_LIB_PTHREAD 0)
 set(WAMR_BUILD_LIB_WASI_THREADS 0)
+# Per-call instruction budget, so a guest that never returns cannot hang the
+# simulation thread (interpreter only; meta_aotc.py instruments AOT modules).
+set(WAMR_BUILD_INSTRUCTION_METERING 1)
+# The AOT safety marker is a custom section (see tools/meta_aotc.py).
+set(WAMR_BUILD_LOAD_CUSTOM_SECTION 1)
 set(WAMR_BUILD_SIMD 0)
-set(WAMR_BUILD_REF_TYPES 0)
+# LLVM 19+ (clang, rustc, zig) emits reference-types encodings by default, e.g. a
+# 5-byte table index in every call_indirect; without this they fail to load.
+set(WAMR_BUILD_REF_TYPES 1)
 set(WAMR_BUILD_BULK_MEMORY 1)
 # Keep standard 64 KiB page geometry and full max_page_count even when a guest
 # module does not emit `memory.grow`, so the host can enlarge linear memory

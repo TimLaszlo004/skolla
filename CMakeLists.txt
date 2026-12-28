@@ -346,6 +346,48 @@ if(META_ENABLE_WASM)
     meta_apply_compile_flags(meta_phase3_tests)
     add_test(NAME phase3 COMMAND meta_phase3_tests)
     set_tests_properties(phase3 PROPERTIES TIMEOUT 60)
+
+    # A C guest built like a game developer would (skipped without clang + wasm-ld).
+    find_program(META_WASM_CLANG clang DOC "clang able to target wasm32 (with wasm-ld)")
+    if(META_WASM_CLANG)
+        set(meta_guest_flags --target=wasm32 -std=c11 -O2 -nostdlib -Wl,--no-entry)
+        file(WRITE ${CMAKE_BINARY_DIR}/guest/probe.c "int probe;\n")
+        execute_process(
+            COMMAND ${META_WASM_CLANG} ${meta_guest_flags} probe.c -o probe.wasm
+            WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/guest
+            RESULT_VARIABLE meta_guest_probe OUTPUT_QUIET ERROR_QUIET)
+    endif()
+    if(META_WASM_CLANG AND meta_guest_probe EQUAL 0)
+        set(meta_guest_wasm ${CMAKE_BINARY_DIR}/guest/c_system.wasm)
+        add_custom_command(OUTPUT ${meta_guest_wasm}
+            COMMAND ${META_WASM_CLANG} ${meta_guest_flags}
+                -I${CMAKE_CURRENT_SOURCE_DIR}/include -I${CMAKE_CURRENT_SOURCE_DIR}/src
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/guest/c_system.c -o ${meta_guest_wasm}
+            DEPENDS tests/guest/c_system.c src/wasm/wasm_abi.h
+                include/meta_engine/meta_engine_c_api.h
+                include/meta_engine/meta_input_event.h
+                include/meta_engine/meta_pose_event.h
+            VERBATIM)
+        add_custom_target(meta_test_guest DEPENDS ${meta_guest_wasm})
+        add_dependencies(meta_phase3_tests meta_test_guest)
+        target_compile_definitions(meta_phase3_tests PRIVATE META_TEST_C_GUEST="${meta_guest_wasm}")
+    else()
+        message(STATUS "No wasm-capable clang (set META_WASM_CLANG): C guest test skipped")
+    endif()
+
+    # The same suite with every module compiled to AOT (skipped without wamrc).
+    find_program(META_WAMRC wamrc DOC "wamrc matching the embedded WAMR version")
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(META_WAMRC AND Python3_FOUND AND NOT META_ENABLE_TSAN) # TSan builds have no AOT
+        target_compile_definitions(meta_phase3_tests PRIVATE
+            META_TEST_WAMRC="${META_WAMRC}"
+            META_TEST_PYTHON="${Python3_EXECUTABLE}"
+            META_TEST_AOTC="${CMAKE_CURRENT_SOURCE_DIR}/tools/meta_aotc.py")
+        add_test(NAME phase3_aot COMMAND meta_phase3_tests --aot)
+        set_tests_properties(phase3_aot PROPERTIES TIMEOUT 180)
+    elseif(NOT META_ENABLE_TSAN)
+        message(STATUS "wamrc or Python 3 not found: AOT tests skipped")
+    endif()
 endif()
 if(EMSCRIPTEN)
     # Stricter than a Unity player: a growing heap, and half of its 512 KB stack

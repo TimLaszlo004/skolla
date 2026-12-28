@@ -90,13 +90,20 @@ struct ExecutionSchedule {
  * Validates graph version, exact 1:1 system set, read/write mask parity,
  * intra-wave conflict freedom, and explicit `run_after`/`run_before` ordering.
  *
+ * A graph file holds `wave` lines (variable stage) and `fixed_wave` lines
+ * (fixed stage); `fixed_waves` selects which of the two `systems` belong to.
+ *
  * @return true if the baked file exists and passes every invariant; false
  *         otherwise (caller should fall back to build_runtime_schedule()).
  */
 [[nodiscard]] bool load_baked_schedule(const std::string& path,
                                        const std::vector<SystemNodeMetadata>& systems,
                                        ExecutionSchedule& out_schedule,
-                                       std::string* out_error = nullptr);
+                                       std::string* out_error = nullptr,
+                                       bool fixed_waves = false);
+
+/** @brief True if the graph file has at least one `fixed_wave` line. */
+[[nodiscard]] bool graph_has_fixed_waves(const std::string& path);
 
 /**
  * @brief Loads baked metadata from `baked_path` when non-empty and valid,
@@ -105,7 +112,8 @@ struct ExecutionSchedule {
 [[nodiscard]] bool load_or_build_schedule(const std::string& baked_path,
                                           const std::vector<SystemNodeMetadata>& systems,
                                           ExecutionSchedule& out_schedule,
-                                          std::string* out_error = nullptr);
+                                          std::string* out_error = nullptr,
+                                          bool fixed_waves = false);
 
 /**
  * @brief Serializes a validated ExecutionSchedule into the canonical
@@ -113,6 +121,11 @@ struct ExecutionSchedule {
  */
 [[nodiscard]] std::string serialize_schedule(const ExecutionSchedule& schedule,
                                              const std::vector<SystemNodeMetadata>& systems);
+
+/** @brief Like serialize_schedule(), for a project's variable and fixed stages. */
+[[nodiscard]] std::string serialize_schedules(
+    const ExecutionSchedule& variable, const std::vector<SystemNodeMetadata>& variable_systems,
+    const ExecutionSchedule& fixed, const std::vector<SystemNodeMetadata>& fixed_systems);
 
 } // namespace meta::wasm
 

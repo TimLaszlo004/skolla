@@ -1171,6 +1171,16 @@ void PhysicsWorld::set_linear_velocity(uint32_t body_id_raw, const math::Vec3& v
     bi.ActivateBody(id);
 }
 
+void PhysicsWorld::set_angular_velocity(uint32_t body_id_raw, const math::Vec3& velocity) noexcept {
+    if (body_id_raw == PhysicsBodyHandle::kInvalidBodyId || !impl_) {
+        return;
+    }
+    JPH::BodyInterface& bi = impl_->physics_system.GetBodyInterfaceNoLock();
+    const JPH::BodyID id(body_id_raw);
+    bi.SetAngularVelocity(id, to_jph_vec3(velocity));
+    bi.ActivateBody(id);
+}
+
 void PhysicsWorld::set_body_transform(uint32_t body_id_raw, const math::Vec3& position,
                                       const math::Quat& rotation) noexcept {
     if (body_id_raw == PhysicsBodyHandle::kInvalidBodyId || !impl_) {

@@ -23,6 +23,27 @@ namespace meta::wasm {
 namespace {
 
 constexpr uint32_t kGraphFormatVersion = 1u;
+constexpr const char* kWaveDirective = "wave";
+constexpr const char* kFixedWaveDirective = "fixed_wave";
+
+std::ifstream open_utf8(const std::string& path) {
+    const std::u8string u8_path(reinterpret_cast<const char8_t*>(path.data()), path.size());
+    return std::ifstream{std::filesystem::path{u8_path}};
+}
+
+void append_waves(std::ostringstream& oss, const char* directive, const ExecutionSchedule& schedule,
+                  const std::vector<SystemNodeMetadata>& systems) {
+    for (uint32_t w = 0u; w < static_cast<uint32_t>(schedule.waves.size()); ++w) {
+        for (const uint32_t idx : schedule.waves[w].system_indices) {
+            if (idx >= systems.size()) {
+                continue;
+            }
+            const SystemNodeMetadata& s = systems[idx];
+            oss << directive << " " << w << " " << s.name << " read 0x" << std::hex << s.read_mask
+                << " write 0x" << s.write_mask << std::dec << "\n";
+        }
+    }
+}
 
 bool parse_u32_auto(const std::string& tok, uint32_t& out) {
     if (tok.empty()) {
@@ -325,14 +346,14 @@ bool build_runtime_schedule(const std::vector<SystemNodeMetadata>& systems,
 
 bool load_baked_schedule(const std::string& path,
                          const std::vector<SystemNodeMetadata>& systems,
-                         ExecutionSchedule& out_schedule, std::string* out_error) {
+                         ExecutionSchedule& out_schedule, std::string* out_error,
+                         bool fixed_waves) {
     if (path.empty()) {
         set_error(out_error, "baked schedule path is empty");
         return false;
     }
 
-    const std::u8string u8_path(reinterpret_cast<const char8_t*>(path.data()), path.size());
-    std::ifstream file{std::filesystem::path{u8_path}};
+    std::ifstream file = open_utf8(path);
     if (!file.is_open()) {
         set_error(out_error, "baked schedule file not found: " + path);
         return false;
@@ -382,7 +403,11 @@ bool load_baked_schedule(const std::string& path,
             continue;
         }
 
-        if (t[0] == "wave" && t.size() == 7u && t[3] == "read" && t[5] == "write") {
+        if ((t[0] == kWaveDirective || t[0] == kFixedWaveDirective) && t.size() == 7u &&
+            t[3] == "read" && t[5] == "write") {
+            if (t[0] != (fixed_waves ? kFixedWaveDirective : kWaveDirective)) {
+                continue; // the other stage's entry
+            }
             uint32_t wave_idx = 0u;
             uint32_t read_mask = 0u;
             uint32_t write_mask = 0u;
@@ -490,12 +515,28 @@ bool load_baked_schedule(const std::string& path,
     return true;
 }
 
+bool graph_has_fixed_waves(const std::string& path) {
+    if (path.empty()) {
+        return false;
+    }
+    std::ifstream file = open_utf8(path);
+    std::string line;
+    while (std::getline(file, line)) {
+        const std::vector<std::string> t = tokenize_line(line);
+        if (!t.empty() && t[0] == kFixedWaveDirective) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool load_or_build_schedule(const std::string& baked_path,
                             const std::vector<SystemNodeMetadata>& systems,
-                            ExecutionSchedule& out_schedule, std::string* out_error) {
+                            ExecutionSchedule& out_schedule, std::string* out_error,
+                            bool fixed_waves) {
     if (!baked_path.empty()) {
         std::string baked_err;
-        if (load_baked_schedule(baked_path, systems, out_schedule, &baked_err)) {
+        if (load_baked_schedule(baked_path, systems, out_schedule, &baked_err, fixed_waves)) {
             META_LOG_INFO("wasm schedule: loaded baked dependency graph from %s (%zu waves)",
                           baked_path.c_str(), out_schedule.waves.size());
             return true;
@@ -516,19 +557,18 @@ bool load_or_build_schedule(const std::string& baked_path,
 
 std::string serialize_schedule(const ExecutionSchedule& schedule,
                                const std::vector<SystemNodeMetadata>& systems) {
+    return serialize_schedules(schedule, systems, ExecutionSchedule{}, {});
+}
+
+std::string serialize_schedules(const ExecutionSchedule& variable,
+                                const std::vector<SystemNodeMetadata>& variable_systems,
+                                const ExecutionSchedule& fixed,
+                                const std::vector<SystemNodeMetadata>& fixed_systems) {
     std::ostringstream oss;
     oss << "# Meta-Engine Precalculated Component-Dependency Schedule\n";
     oss << "graph_version " << kGraphFormatVersion << "\n";
-    for (uint32_t w = 0u; w < static_cast<uint32_t>(schedule.waves.size()); ++w) {
-        for (const uint32_t idx : schedule.waves[w].system_indices) {
-            if (idx >= systems.size()) {
-                continue;
-            }
-            const SystemNodeMetadata& s = systems[idx];
-            oss << "wave " << w << " " << s.name << " read 0x" << std::hex << s.read_mask
-                << " write 0x" << s.write_mask << std::dec << "\n";
-        }
-    }
+    append_waves(oss, kWaveDirective, variable, variable_systems);
+    append_waves(oss, kFixedWaveDirective, fixed, fixed_systems);
     return oss.str();
 }
 

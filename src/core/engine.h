@@ -154,6 +154,9 @@ public:
     /** @brief Sets linear velocity (m/s) on a dynamic body. */
     void set_linear_velocity(entt::entity entity, const math::Vec3& velocity);
 
+    /** @brief Sets angular velocity (rad/s) on a dynamic body. */
+    void set_angular_velocity(entt::entity entity, const math::Vec3& velocity);
+
     /**
      * @brief Teleports an entity (and its subtree) immediately in ECS + Jolt,
      *        updating PrevWorldTransform so no interpolation streak appears.
@@ -297,6 +300,10 @@ private:
     // per-frame counts rather than freeing hash nodes).
     std::vector<MetaInputEvent>            drained_events_;
     std::vector<MetaPoseEvent>             drained_poses_;
+    // Events not yet seen by fixed-step WASM systems: a step can run zero or
+    // several fixed ticks, and each event must reach exactly one of them.
+    std::vector<MetaInputEvent>            fixed_events_;
+    std::vector<MetaPoseEvent>             fixed_poses_;
     std::vector<MetaRenderTransform>       flatten_scratch_;
     std::vector<uint32_t>                  flatten_bucket_indices_;
     std::vector<BatchBucket>               batch_buckets_;

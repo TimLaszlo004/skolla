@@ -7,13 +7,16 @@ unity_project := "../../Unity/DemoEngine"
 # Unity's WebGL support, whose bundled Emscripten the WebGL plugin must be built with.
 unity_webgl := env_var_or_default("UNITY_WEBGL", home_directory() + "/Unity/Hub/Editor/6000.5.0f1/Editor/Data/PlaybackEngines/WebGLSupport")
 
+# Unity's bundled clang also builds the C guest used by the Phase 3 tests.
+wasm_clang := unity_webgl / "BuildTools/Emscripten/llvm/clang"
+
 # Default: show available recipes.
 default:
     @just --list
 
 # Configure the build (cached; safe to re-run).
 configure:
-    cmake -B {{build_dir}} -DCMAKE_BUILD_TYPE=Debug
+    cmake -B {{build_dir}} -DCMAKE_BUILD_TYPE=Debug {{ if path_exists(wasm_clang) == "true" { "-DMETA_WASM_CLANG='" + wasm_clang + "'" } else { "" } }}
 
 # Build all targets (library, tests, demo).
 build: configure
@@ -59,6 +62,10 @@ demo: build
 # Run the demo in scripted (CI-safe) auto mode.
 demo-auto n="260": build
     {{build_dir}}/meta_demo --auto {{n}}
+
+# Compile a .wasm gameplay system for Compiled Mode (needs wamrc 2.4.6).
+aot wasm *wamrc_args:
+    python3 tools/meta_aotc.py {{wasm}} -- {{wamrc_args}}
 
 # Build the WebGL static plugin with Unity's own Emscripten (build-webgl/static/).
 build-webgl:

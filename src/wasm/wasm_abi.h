@@ -23,12 +23,28 @@
  *  - `wasm_system_bind(uint32_t ctx_ptr) -> void`
  *      Required unless MetaWasmSystemDesc::context_offset != 0. Called once
  *      when the host allocates or grows the linear-memory transfer arena.
- *  - `wasm_system_init() -> void`       (called once after initial bind)
+ *  - `wasm_system_init() -> void`
+ *      Called once at load, BEFORE any wasm_system_bind()/wasm_alloc(), so it
+ *      may set up the guest allocator but must not touch the frame context.
  *  - `wasm_system_shutdown() -> void`   (called once before module unload)
  *  - `wasm_alloc(uint32_t size) -> uint32_t` / `wasm_free(uint32_t ptr) -> void`
  *      Optional guest allocator hooks; when omitted the host reserves pages at
  *      the end of linear memory via memory.grow so zero-libc modules work out
- *      of the box.
+ *      of the box. A new block is allocated before the previous one is freed.
+ *
+ * Data semantics:
+ *  - A write_mask record the system leaves bit-identical is not applied.
+ *  - Variable-step systems get the events and poses drained by this step.
+ *    Fixed-step systems get each event and pose exactly once: everything since
+ *    the previous fixed tick (so a tick may get none).
+ *
+ * Limits and Compiled Mode:
+ *  - Every guest call has an instruction budget; a system that exceeds it is
+ *    disabled until reloaded (WasmSystemConfig::instruction_budget).
+ *  - Modules must not import anything.
+ *  - AOT modules MUST be built with tools/meta_aotc.py (never plain wamrc): it
+ *    enables memory and stack bounds checks, which wamrc omits by default, and
+ *    injects the budget check. The engine rejects any other .aot.
  */
 
 #ifndef META_ENGINE_WASM_ABI_H
@@ -117,7 +133,7 @@ typedef struct MetaWasmSystemDesc {
     uint32_t arena_size;     /**< Size in bytes of static transfer arena (if arena_offset != 0). */
     uint32_t max_commands;   /**< Requested command capacity (0 = host default 256). */
     uint32_t reserved0;      /**< Reserved, must be 0. */
-    char     name[48];       /**< NUL-terminated UTF-8/ASCII system name. */
+    char     name[48];       /**< NUL-terminated UTF-8/ASCII, no whitespace, not starting with '#'. */
 } MetaWasmSystemDesc;
 
 /**

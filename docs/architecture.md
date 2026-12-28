@@ -170,9 +170,37 @@ in `include/meta_engine/` (valid in both C++20 and strict ISO C11).
    durable command channel, and cache-line-padded batched SPSC queues (verified
    clean under ThreadSanitizer and AddressSanitizer/UBSan).
 3. **WASM batch rule (Phase 3)** — bulk linear-memory sync, single
-   `wasm_system_update(dt, count)` call per system, bulk read-back.
+   `wasm_system_update(dt, count)` call per system, bulk read-back. Fixed-step
+   systems receive every input/pose event exactly once, whatever the number of
+   ticks per step. Every guest call runs under a deterministic budget, and AOT
+   modules load only when built by `tools/meta_aotc.py`.
 4. **Zero asset stalls** — engine emits `META_CMD_REGISTER_ASSET` and never
    waits on host async loading.
+
+## WASM Toolchain
+
+| Mode        | Build a system                                                        | Budget counts                    |
+|-------------|------------------------------------------------------------------------|----------------------------------|
+| Interpreted | `clang --target=wasm32 -O2 -nostdlib -Wl,--no-entry -Iinclude -Isrc sys.c -o sys.wasm` | instructions                     |
+| Compiled    | `python3 tools/meta_aotc.py sys.wasm` (or `just aot sys.wasm`)          | loop iterations + function calls |
+
+`tests/guest/c_system.c` is a complete example system.
+
+`wamrc` must match the embedded WAMR (2.4.6). Install the official binary
+(Linux x86_64; macOS and Windows archives are on the same release page):
+
+```sh
+curl -LO https://github.com/bytecodealliance/wasm-micro-runtime/releases/download/WAMR-2.4.6/wamrc-2.4.6-x86_64-ubuntu-22.04.tar.gz
+echo "e80b2bae235264dd6f30c03b36b85d308de0433a3e8b5c6e3b646b337af923ff  wamrc-2.4.6-x86_64-ubuntu-22.04.tar.gz" | sha256sum -c
+tar -xzf wamrc-2.4.6-x86_64-ubuntu-22.04.tar.gz && install -m 755 wamrc ~/.local/bin/
+```
+
+For another CPU pass wamrc options after `--`, e.g.
+`python3 tools/meta_aotc.py sys.wasm -- --target=aarch64`.
+
+CTest runs the AOT suite when `wamrc` and Python 3 are found, and the C guest
+test when a wasm-capable clang is found (`-DMETA_WASM_CLANG=...`; `just`
+passes Unity's bundled clang).
 
 ## Phase Status
 

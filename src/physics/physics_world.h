@@ -150,6 +150,9 @@ public:
     /** @brief Directly sets linear velocity (m/s) and wakes the body. */
     void set_linear_velocity(uint32_t body_id_raw, const math::Vec3& velocity) noexcept;
 
+    /** @brief Directly sets angular velocity (rad/s) and wakes the body. */
+    void set_angular_velocity(uint32_t body_id_raw, const math::Vec3& velocity) noexcept;
+
     /**
      * @brief Immediately snaps a body's world position & rotation in Jolt and
      *        wakes bodies around both the old and the new location.

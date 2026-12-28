@@ -47,6 +47,56 @@ constexpr uint32_t kMaxCommandsCap = 65536u;
 constexpr uint32_t kWasmPageSize = 65536u;
 constexpr uint32_t kArenaAlignment = 16u;
 
+// Custom section stamped by tools/meta_aotc.py on modules it compiled with
+// memory and stack bounds checks and an injected fuel counter (an exported
+// mutable i64 global that traps the module when it reaches zero).
+constexpr const char* kAotMarkerSection = "meta.aot";
+constexpr char kAotMarker[] = "bounds+stack+fuel:1";
+constexpr const char* kAotFuelExport = "meta.fuel";
+
+[[nodiscard]] bool has_aot_marker(wasm_module_t module) noexcept {
+    uint32_t len = 0u;
+    const uint8_t* content = wasm_runtime_get_custom_section(module, kAotMarkerSection, &len);
+    return content != nullptr && len == sizeof(kAotMarker) - 1u &&
+           std::memcmp(content, kAotMarker, len) == 0;
+}
+
+// A faulting system usually fails on every step: log the first occurrence and
+// then only every Nth so it cannot flood the host's log callback.
+constexpr uint64_t kFaultLogInterval = 600u;
+
+[[nodiscard]] bool should_log_fault(uint64_t& occurrences) noexcept {
+    return (occurrences++ % kFaultLogInterval) == 0u;
+}
+
+/** @brief Names are whitespace-separated tokens in graph files and scene directives. */
+[[nodiscard]] bool is_token_name(const std::string& name) noexcept {
+    return !name.empty() && name.front() != '#' &&
+           std::none_of(name.begin(), name.end(), [](char c) {
+               const auto u = static_cast<unsigned char>(c);
+               return u <= 0x20u || u == 0x7Fu;
+           });
+}
+
+/**
+ * @brief Synced component storages, resolved once per stage: registry.get<T>()
+ *        would repeat a type-map lookup for every entity and component.
+ */
+struct ComponentPools {
+    explicit ComponentPools(entt::registry& reg)
+        : local(reg.storage<LocalTransform>()),
+          world(reg.storage<WorldTransform>()),
+          renderable(reg.storage<Renderable>()),
+          body(reg.storage<RigidBody>()),
+          script(reg.storage<ScriptData>()) {}
+
+    entt::storage_for_t<LocalTransform>& local;
+    entt::storage_for_t<WorldTransform>& world;
+    entt::storage_for_t<Renderable>&     renderable;
+    entt::storage_for_t<RigidBody>&      body;
+    entt::storage_for_t<ScriptData>&     script;
+};
+
 [[nodiscard]] uint32_t align_up_u32(uint32_t value, uint32_t align) noexcept {
     return (value + (align - 1u)) & ~(align - 1u);
 }
@@ -301,13 +351,22 @@ struct WasmRuntime::Impl {
         wasm_function_inst_t free_fn = nullptr;
 
         // Transfer arena tracking (reused across frames -> zero steady-state allocations).
-        bool     using_dynamic_arena = false;
-        bool     guest_alloc_owned = false;
-        uint32_t dynamic_raw_ptr = 0u;   // raw pointer returned by wasm_alloc (for wasm_free)
+        bool     static_arena = false;   // guest still uses its descriptor-declared arena
+        bool     dynamic_bound = false;  // guest accepted the host-reserved region below
+        uint32_t dynamic_raw_ptr = 0u;   // wasm_alloc block to wasm_free, 0 if none
         uint32_t dynamic_ctx_off = 0u;   // 16-byte aligned MetaWasmFrameContext offset
-        uint32_t dynamic_data_off = 0u;  // 16-byte aligned slice data base offset
+        uint32_t dynamic_data_off = 0u;  // 16-byte aligned slice data base offset, 0 = no region
         uint32_t dynamic_data_cap = 0u;  // byte capacity starting at dynamic_data_off
         bool     initialized = false;
+
+        uint32_t budget = 0u;       // per guest call, 0 = unlimited
+        void*    aot_fuel = nullptr; // i64 fuel global of AOT modules
+        bool     disabled = false;   // exhausted its budget: guest state is undefined
+
+        // Rate-limited diagnostics.
+        uint64_t trap_faults = 0u;
+        uint64_t arena_faults = 0u;
+        uint64_t data_faults = 0u;
 
         ~LoadedSystem() { destroy_wamr_handles(); }
 
@@ -315,24 +374,56 @@ struct WasmRuntime::Impl {
         LoadedSystem(const LoadedSystem&) = delete;
         LoadedSystem& operator=(const LoadedSystem&) = delete;
 
+        /**
+         * @brief Every guest call goes through here to run under the budget.
+         *        On false, clear the exception before the next call.
+         */
+        bool call(wasm_function_inst_t fn, uint32_t argc, uint32_t* argv) noexcept {
+            if (aot_fuel != nullptr) {
+                const int64_t fuel = budget != 0u ? static_cast<int64_t>(budget) : INT64_MAX;
+                std::memcpy(aot_fuel, &fuel, sizeof(fuel));
+            } else {
+                constexpr uint32_t kMaxLimit = static_cast<uint32_t>(INT32_MAX);
+                wasm_runtime_set_instruction_count_limit(
+                    exec_env, budget != 0u ? static_cast<int>(std::min(budget, kMaxLimit)) : -1);
+            }
+            if (wasm_runtime_call_wasm(exec_env, fn, argc, argv)) {
+                return true;
+            }
+            if (budget == 0u || !ran_out_of_budget()) {
+                return false;
+            }
+            disabled = true;
+            wasm_runtime_clear_exception(inst);
+            META_LOG_ERROR("wasm: system '%s' exceeded its instruction budget of %u and is "
+                           "disabled until reloaded",
+                           meta.name.empty() ? "<loading>" : meta.name.c_str(), budget);
+            return false;
+        }
+
+        [[nodiscard]] bool ran_out_of_budget() const noexcept {
+            if (aot_fuel != nullptr) {
+                int64_t fuel = 0;
+                std::memcpy(&fuel, aot_fuel, sizeof(fuel));
+                return fuel == 0;
+            }
+            const char* exception = wasm_runtime_get_exception(inst);
+            return exception != nullptr &&
+                   std::strstr(exception, "instruction limit exceeded") != nullptr;
+        }
+
         void destroy_wamr_handles() noexcept {
-            if (initialized && shutdown_fn != nullptr && exec_env != nullptr) {
-                (void)wasm_runtime_call_wasm(exec_env, shutdown_fn, 0u, nullptr);
+            if (disabled) {
+                dynamic_raw_ptr = 0u;
+            } else if (initialized && shutdown_fn != nullptr && exec_env != nullptr) {
+                (void)call(shutdown_fn, 0u, nullptr);
                 if (inst != nullptr) {
                     wasm_runtime_clear_exception(inst);
                 }
                 initialized = false;
             }
-            if (guest_alloc_owned && dynamic_raw_ptr != 0u && free_fn != nullptr &&
-                exec_env != nullptr) {
-                uint32_t argv[1] = {dynamic_raw_ptr};
-                (void)wasm_runtime_call_wasm(exec_env, free_fn, 1u, argv);
-                if (inst != nullptr) {
-                    wasm_runtime_clear_exception(inst);
-                }
-                dynamic_raw_ptr = 0u;
-                guest_alloc_owned = false;
-            }
+            free_guest_block(dynamic_raw_ptr);
+            dynamic_raw_ptr = 0u;
             if (exec_env != nullptr) {
                 wasm_runtime_destroy_exec_env(exec_env);
                 exec_env = nullptr;
@@ -346,6 +437,16 @@ struct WasmRuntime::Impl {
                 module = nullptr;
             }
             memory = nullptr;
+        }
+
+        /** @brief wasm_free() on a block from wasm_alloc(); no-op for 0. */
+        void free_guest_block(uint32_t raw_ptr) noexcept {
+            if (raw_ptr == 0u || free_fn == nullptr || exec_env == nullptr) {
+                return;
+            }
+            uint32_t argv[1] = {raw_ptr};
+            (void)call(free_fn, 1u, argv);
+            wasm_runtime_clear_exception(inst);
         }
     };
 
@@ -433,6 +534,13 @@ struct WasmRuntime::Impl {
             META_LOG_ERROR("wasm: failed to load module: %s", err_buf);
             return false;
         }
+        // Before instantiation, which already runs guest code.
+        if (pkg == Wasm_Module_AoT && !has_aot_marker(sys->module)) {
+            META_LOG_ERROR("wasm: AOT module was not compiled by tools/meta_aotc.py and may lack "
+                           "bounds checks or a fuel counter; rejected");
+            return false;
+        }
+        sys->budget = cfg.instruction_budget;
 
         const uint32_t stack_sz = std::max(cfg.stack_size, 8192u);
         sys->inst = wasm_runtime_instantiate(sys->module, stack_sz, cfg.heap_size, err_buf,
@@ -440,6 +548,16 @@ struct WasmRuntime::Impl {
         if (sys->inst == nullptr) {
             META_LOG_ERROR("wasm: failed to instantiate module: %s", err_buf);
             return false;
+        }
+
+        if (pkg == Wasm_Module_AoT) {
+            wasm_global_inst_t fuel{};
+            if (!wasm_runtime_get_export_global_inst(sys->inst, kAotFuelExport, &fuel) ||
+                fuel.kind != WASM_I64 || !fuel.is_mutable) {
+                META_LOG_ERROR("wasm: AOT module lacks its fuel counter; rejected");
+                return false;
+            }
+            sys->aot_fuel = fuel.global_data;
         }
 
         sys->exec_env = wasm_runtime_create_exec_env(sys->inst, stack_sz);
@@ -508,10 +626,12 @@ struct WasmRuntime::Impl {
 
         // Query self-describing MetaWasmSystemDesc from guest linear memory.
         uint32_t desc_argv[1] = {0u};
-        if (!wasm_runtime_call_wasm(sys->exec_env, desc_fn, 0u, desc_argv)) {
-            const char* exc = wasm_runtime_get_exception(sys->inst);
-            META_LOG_ERROR("wasm: wasm_system_descriptor() trapped: %s",
-                           exc != nullptr ? exc : "unknown");
+        if (!sys->call(desc_fn, 0u, desc_argv)) {
+            if (!sys->disabled) { // a budget overrun is already logged
+                const char* exc = wasm_runtime_get_exception(sys->inst);
+                META_LOG_ERROR("wasm: wasm_system_descriptor() trapped: %s",
+                               exc != nullptr ? exc : "unknown");
+            }
             wasm_runtime_clear_exception(sys->inst);
             return false;
         }
@@ -603,8 +723,10 @@ struct WasmRuntime::Impl {
             }
             name.assign(sys->desc.name, len);
         }
-        if (name.empty()) {
-            META_LOG_ERROR("wasm: system descriptor has empty name");
+        if (!is_token_name(name)) {
+            META_LOG_ERROR("wasm: system name '%s' is empty, starts with '#' or contains "
+                           "whitespace/control characters",
+                           name.c_str());
             return false;
         }
         for (const auto& existing : systems) {
@@ -622,13 +744,16 @@ struct WasmRuntime::Impl {
         sys->meta.priority = cfg.override_priority ? cfg.priority : sys->desc.priority;
         sys->meta.run_after = cfg.run_after;
         sys->meta.run_before = cfg.run_before;
+        sys->static_arena = sys->desc.context_offset != 0u;
 
         // Invoke optional one-time guest init hook.
         if (sys->init_fn != nullptr) {
-            if (!wasm_runtime_call_wasm(sys->exec_env, sys->init_fn, 0u, nullptr)) {
-                const char* exc = wasm_runtime_get_exception(sys->inst);
-                META_LOG_ERROR("wasm: '%s' wasm_system_init() trapped: %s",
-                               sys->meta.name.c_str(), exc != nullptr ? exc : "unknown");
+            if (!sys->call(sys->init_fn, 0u, nullptr)) {
+                if (!sys->disabled) {
+                    const char* exc = wasm_runtime_get_exception(sys->inst);
+                    META_LOG_ERROR("wasm: '%s' wasm_system_init() trapped: %s",
+                                   sys->meta.name.c_str(), exc != nullptr ? exc : "unknown");
+                }
                 wasm_runtime_clear_exception(sys->inst);
                 return false;
             }
@@ -655,7 +780,15 @@ struct WasmRuntime::Impl {
                                        aot_candidate.size());
             std::error_code ec;
             if (std::filesystem::exists(std::filesystem::path{u8_aot}, ec)) {
-                resolved = aot_candidate;
+                // A stale or foreign-target .aot (or a build without AOT, e.g.
+                // iOS) must not take the system down when bytecode ships too.
+                std::vector<uint8_t> aot;
+                if (read_binary_file(aot_candidate, aot) &&
+                    load_system_bytes(aot.data(), aot.size(), cfg)) {
+                    return true;
+                }
+                META_LOG_WARN("wasm: unusable %s, falling back to %s", aot_candidate.c_str(),
+                              resolved.c_str());
             }
         }
 
@@ -717,11 +850,14 @@ struct WasmRuntime::Impl {
         ExecutionSchedule new_fixed{};
         std::string err;
 
-        // Baked schedule applies to variable systems when present (or fixed if
-        // only fixed systems exist).
+        // `wave` lines bake the variable stage and `fixed_wave` lines the fixed
+        // one. With no variable systems, a file with only `wave` lines is the
+        // fixed stage's.
+        const bool fixed_waves = graph_has_fixed_waves(graph_path);
         const std::string var_baked = !var_meta.empty() ? graph_path : std::string{};
         const std::string fixed_baked =
-            (var_meta.empty() && !fixed_meta.empty()) ? graph_path : std::string{};
+            (!fixed_meta.empty() && (fixed_waves || var_meta.empty())) ? graph_path
+                                                                       : std::string{};
 
         if (!load_or_build_schedule(var_baked, var_meta, new_var, &err)) {
             META_LOG_ERROR("wasm: failed to schedule variable systems: %s", err.c_str());
@@ -734,7 +870,7 @@ struct WasmRuntime::Impl {
             return false;
         }
 
-        if (!load_or_build_schedule(fixed_baked, fixed_meta, new_fixed, &err)) {
+        if (!load_or_build_schedule(fixed_baked, fixed_meta, new_fixed, &err, fixed_waves)) {
             META_LOG_ERROR("wasm: failed to schedule fixed-step systems: %s", err.c_str());
             var_schedule = ExecutionSchedule{};
             fixed_schedule = ExecutionSchedule{};
@@ -754,45 +890,24 @@ struct WasmRuntime::Impl {
         return true;
     }
 
-    bool ensure_arena(LoadedSystem& sys, uint32_t required_data_bytes, uint32_t& out_ctx_off,
-                      uint32_t& out_data_off) {
-        // 1) Fast path: static arena already fits.
-        if (!sys.using_dynamic_arena && sys.desc.context_offset != 0u &&
-            required_data_bytes <= sys.desc.arena_size) {
-            out_ctx_off = sys.desc.context_offset;
-            out_data_off = sys.desc.arena_offset;
-            return true;
-        }
-
-        // 2) Fast path: existing host-managed dynamic arena already fits.
-        if (sys.using_dynamic_arena && required_data_bytes <= sys.dynamic_data_cap) {
-            out_ctx_off = sys.dynamic_ctx_off;
-            out_data_off = sys.dynamic_data_off;
-            return true;
-        }
-
-        // 3) Slow path (amortized growth): need wasm_system_bind to move arena.
-        if (sys.bind_fn == nullptr) {
-            META_LOG_ERROR(
-                "wasm: system '%s' static arena (%u B) too small for %u B and no wasm_system_bind",
-                sys.meta.name.c_str(), sys.desc.arena_size, required_data_bytes);
-            return false;
-        }
-
-        uint32_t target_data_cap = std::max(required_data_bytes, kWasmPageSize - 128u);
+    /**
+     * @brief Reserves a new host-managed region with room for `required` slice
+     *        bytes. On failure the current region stays valid and untouched.
+     */
+    bool reserve_region(LoadedSystem& sys, uint32_t required) {
+        uint32_t data_cap = std::max(required, kWasmPageSize - 128u);
         if (sys.dynamic_data_cap > 0u && sys.dynamic_data_cap < UINT32_MAX / 2u) {
-            target_data_cap = std::max(target_data_cap, sys.dynamic_data_cap * 2u);
+            data_cap = std::max(data_cap, sys.dynamic_data_cap * 2u);
         }
         const uint32_t header_bytes =
             align_up_u32(static_cast<uint32_t>(sizeof(MetaWasmFrameContext)), kArenaAlignment);
         uint32_t total_needed = 0u;
-        if (!checked_add_u32(header_bytes, target_data_cap, total_needed)) {
+        if (!checked_add_u32(header_bytes, data_cap, total_needed)) {
             return false;
         }
 
-        uint32_t new_ctx_off = 0u;
-        uint32_t new_data_off = 0u;
-        uint32_t new_data_cap = 0u;
+        uint32_t ctx_off = 0u;
+        uint32_t raw_ptr = 0u;
 
         if (sys.alloc_fn != nullptr) {
             // Allocate extra kArenaAlignment bytes so we can 16-byte align inside.
@@ -800,33 +915,27 @@ struct WasmRuntime::Impl {
             if (!checked_add_u32(total_needed, kArenaAlignment, alloc_req)) {
                 return false;
             }
-            if (sys.guest_alloc_owned && sys.dynamic_raw_ptr != 0u && sys.free_fn != nullptr) {
-                uint32_t free_argv[1] = {sys.dynamic_raw_ptr};
-                (void)wasm_runtime_call_wasm(sys.exec_env, sys.free_fn, 1u, free_argv);
-                wasm_runtime_clear_exception(sys.inst);
-                sys.dynamic_raw_ptr = 0u;
-                sys.guest_alloc_owned = false;
-            }
             uint32_t alloc_argv[1] = {alloc_req};
-            if (!wasm_runtime_call_wasm(sys.exec_env, sys.alloc_fn, 1u, alloc_argv)) {
-                const char* exc = wasm_runtime_get_exception(sys.inst);
-                META_LOG_ERROR("wasm: '%s' wasm_alloc(%u) trapped: %s", sys.meta.name.c_str(),
-                               alloc_req, exc != nullptr ? exc : "unknown");
+            if (!sys.call(sys.alloc_fn, 1u, alloc_argv)) {
+                if (!sys.disabled && should_log_fault(sys.arena_faults)) {
+                    const char* exc = wasm_runtime_get_exception(sys.inst);
+                    META_LOG_ERROR("wasm: '%s' wasm_alloc(%u) trapped: %s", sys.meta.name.c_str(),
+                                   alloc_req, exc != nullptr ? exc : "unknown");
+                }
                 wasm_runtime_clear_exception(sys.inst);
                 return false;
             }
-            const uint32_t raw_ptr = alloc_argv[0];
-            if (raw_ptr == 0u ||
-                !wasm_runtime_validate_app_addr(sys.inst, raw_ptr, alloc_req)) {
-                META_LOG_ERROR("wasm: '%s' wasm_alloc(%u) returned invalid ptr %u",
-                               sys.meta.name.c_str(), alloc_req, raw_ptr);
+            raw_ptr = alloc_argv[0];
+            if (raw_ptr == 0u || !wasm_runtime_validate_app_addr(sys.inst, raw_ptr, alloc_req)) {
+                // validate_app_addr() raises a guest exception on failure.
+                wasm_runtime_clear_exception(sys.inst);
+                if (should_log_fault(sys.arena_faults)) {
+                    META_LOG_ERROR("wasm: '%s' wasm_alloc(%u) returned invalid ptr %u",
+                                   sys.meta.name.c_str(), alloc_req, raw_ptr);
+                }
                 return false;
             }
-            new_ctx_off = align_up_u32(raw_ptr, kArenaAlignment);
-            new_data_off = new_ctx_off + header_bytes;
-            new_data_cap = target_data_cap;
-            sys.dynamic_raw_ptr = raw_ptr;
-            sys.guest_alloc_owned = true;
+            ctx_off = align_up_u32(raw_ptr, kArenaAlignment);
         } else {
             // Grow linear memory by whole pages; page-aligned base is guaranteed
             // 16-byte aligned and never collides with module stack/globals/data.
@@ -836,100 +945,115 @@ struct WasmRuntime::Impl {
                                        bytes_per_page;
             const uint64_t base64 = old_pages * bytes_per_page;
             const uint64_t cap64 = inc_pages * bytes_per_page;
-            if (base64 + cap64 > static_cast<uint64_t>(UINT32_MAX)) {
-                META_LOG_ERROR("wasm: '%s' linear memory would exceed 4 GiB",
-                               sys.meta.name.c_str());
+            if (base64 + cap64 > static_cast<uint64_t>(UINT32_MAX) ||
+                !wasm_memory_enlarge(sys.memory, inc_pages)) {
+                if (should_log_fault(sys.arena_faults)) {
+                    META_LOG_ERROR("wasm: '%s' failed to grow linear memory by %llu pages",
+                                   sys.meta.name.c_str(),
+                                   static_cast<unsigned long long>(inc_pages));
+                }
                 return false;
             }
-            if (!wasm_memory_enlarge(sys.memory, inc_pages)) {
-                META_LOG_ERROR("wasm: '%s' failed to grow linear memory by %llu pages",
-                               sys.meta.name.c_str(), static_cast<unsigned long long>(inc_pages));
-                return false;
-            }
-            new_ctx_off = static_cast<uint32_t>(base64);
-            new_data_off = new_ctx_off + header_bytes;
-            new_data_cap = static_cast<uint32_t>(cap64) - header_bytes;
-            sys.guest_alloc_owned = false;
-            sys.dynamic_raw_ptr = 0u;
+            ctx_off = static_cast<uint32_t>(base64);
+            data_cap = static_cast<uint32_t>(cap64) - header_bytes;
         }
 
-        uint32_t bind_argv[1] = {new_ctx_off};
-        if (!wasm_runtime_call_wasm(sys.exec_env, sys.bind_fn, 1u, bind_argv)) {
-            const char* exc = wasm_runtime_get_exception(sys.inst);
-            META_LOG_ERROR("wasm: '%s' wasm_system_bind(%u) trapped: %s", sys.meta.name.c_str(),
-                           new_ctx_off, exc != nullptr ? exc : "unknown");
-            wasm_runtime_clear_exception(sys.inst);
-            return false;
-        }
-
-        sys.using_dynamic_arena = true;
-        sys.dynamic_ctx_off = new_ctx_off;
-        sys.dynamic_data_off = new_data_off;
-        sys.dynamic_data_cap = new_data_cap;
-
-        out_ctx_off = new_ctx_off;
-        out_data_off = new_data_off;
+        // update() only runs after a successful bind of the newest region, so
+        // the old block is unreachable from here on.
+        sys.free_guest_block(sys.dynamic_raw_ptr);
+        sys.dynamic_raw_ptr = raw_ptr;
+        sys.dynamic_ctx_off = ctx_off;
+        sys.dynamic_data_off = ctx_off + header_bytes;
+        sys.dynamic_data_cap = data_cap;
+        sys.dynamic_bound = false;
+        sys.static_arena = false;
         return true;
     }
 
-    void collect_matching_entities(entt::registry& reg, uint32_t gather_mask,
+    /** @brief Provides a bound transfer arena holding `required_data_bytes`. */
+    bool ensure_arena(LoadedSystem& sys, uint32_t required_data_bytes, uint32_t& out_ctx_off,
+                      uint32_t& out_data_off) {
+        // Fast path: static arena already fits.
+        if (sys.static_arena && required_data_bytes <= sys.desc.arena_size) {
+            out_ctx_off = sys.desc.context_offset;
+            out_data_off = sys.desc.arena_offset;
+            return true;
+        }
+
+        // Slow path (amortized growth): need wasm_system_bind to move the arena.
+        if (sys.dynamic_data_off == 0u || required_data_bytes > sys.dynamic_data_cap) {
+            if (sys.bind_fn == nullptr) {
+                if (should_log_fault(sys.arena_faults)) {
+                    META_LOG_ERROR("wasm: system '%s' static arena (%u B) too small for %u B and "
+                                   "no wasm_system_bind",
+                                   sys.meta.name.c_str(), sys.desc.arena_size,
+                                   required_data_bytes);
+                }
+                return false;
+            }
+            if (!reserve_region(sys, required_data_bytes)) {
+                return false;
+            }
+        }
+
+        if (!sys.dynamic_bound) {
+            uint32_t bind_argv[1] = {sys.dynamic_ctx_off};
+            if (!sys.call(sys.bind_fn, 1u, bind_argv)) {
+                if (!sys.disabled && should_log_fault(sys.arena_faults)) {
+                    const char* exc = wasm_runtime_get_exception(sys.inst);
+                    META_LOG_ERROR("wasm: '%s' wasm_system_bind(%u) trapped: %s",
+                                   sys.meta.name.c_str(), sys.dynamic_ctx_off,
+                                   exc != nullptr ? exc : "unknown");
+                }
+                wasm_runtime_clear_exception(sys.inst);
+                return false;
+            }
+            sys.dynamic_bound = true;
+        }
+
+        out_ctx_off = sys.dynamic_ctx_off;
+        out_data_off = sys.dynamic_data_off;
+        return true;
+    }
+
+    void collect_matching_entities(const ComponentPools& pools, uint32_t gather_mask,
                                    uint32_t script_kind) {
         entity_scratch.clear();
-        if (gather_mask == 0u) {
+
+        const entt::sparse_set* required[5] = {};
+        size_t required_count = 0u;
+        const auto require = [&](uint32_t bit, const entt::sparse_set& pool) {
+            if ((gather_mask & bit) != 0u) {
+                required[required_count++] = &pool;
+            }
+        };
+        require(META_WASM_COMP_SCRIPT_DATA, pools.script);
+        require(META_WASM_COMP_PHYSICS_BODY, pools.body);
+        require(META_WASM_COMP_RENDERABLE, pools.renderable);
+        require(META_WASM_COMP_LOCAL_TRANSFORM, pools.local);
+        require(META_WASM_COMP_WORLD_TRANSFORM, pools.world);
+        if (required_count == 0u) {
             return;
         }
 
-        const bool need_local = (gather_mask & META_WASM_COMP_LOCAL_TRANSFORM) != 0u;
-        const bool need_world = (gather_mask & META_WASM_COMP_WORLD_TRANSFORM) != 0u;
-        const bool need_rend = (gather_mask & META_WASM_COMP_RENDERABLE) != 0u;
-        const bool need_phys = (gather_mask & META_WASM_COMP_PHYSICS_BODY) != 0u;
-        const bool need_script = (gather_mask & META_WASM_COMP_SCRIPT_DATA) != 0u;
+        // Drive the scan from the smallest required storage.
+        const entt::sparse_set* driver = required[0];
+        for (size_t i = 1u; i < required_count; ++i) {
+            if (required[i]->size() < driver->size()) {
+                driver = required[i];
+            }
+        }
 
-        // Pick the tightest EnTT storage as the driver so we iterate the smallest
-        // possible dense array without allocating.
-        auto matches_all = [&](entt::entity e) -> bool {
-            if (need_local && !reg.all_of<LocalTransform>(e)) {
-                return false;
+        const bool filter_kind =
+            script_kind != 0u && (gather_mask & META_WASM_COMP_SCRIPT_DATA) != 0u;
+        for (const entt::entity e : *driver) {
+            bool match = true;
+            for (size_t i = 0u; match && i < required_count; ++i) {
+                match = required[i] == driver || required[i]->contains(e);
             }
-            if (need_world && !reg.all_of<WorldTransform>(e)) {
-                return false;
+            if (match && (!filter_kind || pools.script.get(e).kind == script_kind)) {
+                entity_scratch.push_back(e);
             }
-            if (need_rend && !reg.all_of<Renderable>(e)) {
-                return false;
-            }
-            if (need_phys && !reg.all_of<RigidBody>(e)) {
-                return false;
-            }
-            if (need_script) {
-                const auto* sd = reg.try_get<const ScriptData>(e);
-                if (sd == nullptr) {
-                    return false;
-                }
-                if (script_kind != 0u && sd->kind != script_kind) {
-                    return false;
-                }
-            }
-            return true;
-        };
-
-        auto scan_view = [&](auto view) {
-            for (const entt::entity e : view) {
-                if (matches_all(e)) {
-                    entity_scratch.push_back(e);
-                }
-            }
-        };
-
-        if (need_script) {
-            scan_view(reg.view<const ScriptData>());
-        } else if (need_phys) {
-            scan_view(reg.view<const RigidBody>());
-        } else if (need_rend) {
-            scan_view(reg.view<const Renderable>());
-        } else if (need_local) {
-            scan_view(reg.view<const LocalTransform>());
-        } else if (need_world) {
-            scan_view(reg.view<const WorldTransform>());
         }
     }
 
@@ -1088,15 +1212,19 @@ struct WasmRuntime::Impl {
     }
 
     void execute_system(LoadedSystem& sys, const ScheduledSystemAccess& access, MetaEngine& engine,
-                        float dt, uint64_t frame_index, const std::vector<MetaInputEvent>& inputs,
+                        ComponentPools& pools, float dt, uint64_t frame_index,
+                        const std::vector<MetaInputEvent>& inputs,
                         const std::vector<MetaPoseEvent>& poses) {
+        if (sys.disabled) {
+            return;
+        }
         entt::registry& reg = engine.registry();
 
         const uint32_t gather_mask = access.gather_mask;
         const uint32_t scatter_mask = access.scatter_mask;
         const uint32_t flags = sys.meta.flags;
 
-        collect_matching_entities(reg, gather_mask, sys.meta.script_kind);
+        collect_matching_entities(pools, gather_mask, sys.meta.script_kind);
         const uint32_t entity_count = static_cast<uint32_t>(entity_scratch.size());
 
         // Pure component-transform system with 0 matching entities has nothing to run.
@@ -1122,6 +1250,9 @@ struct WasmRuntime::Impl {
         uint32_t ctx_off = 0u;
         uint32_t data_base = 0u;
         if (!ensure_arena(sys, layout.total_data_bytes, ctx_off, data_base)) {
+            if (sys.disabled) {
+                ++stats.budget_exhausted;
+            }
             return;
         }
 
@@ -1190,7 +1321,7 @@ struct WasmRuntime::Impl {
                 auto* dst =
                     reinterpret_cast<MetaWasmTransform*>(base_ptr + ctx.local_transforms_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
-                    const auto& lt = reg.get<const LocalTransform>(entity_scratch[i]);
+                    const auto& lt = pools.local.get(entity_scratch[i]);
                     std::memcpy(&dst[i], &lt.trs, sizeof(MetaWasmTransform));
                 }
                 gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmTransform);
@@ -1199,7 +1330,7 @@ struct WasmRuntime::Impl {
                 auto* dst =
                     reinterpret_cast<MetaWasmTransform*>(base_ptr + ctx.world_transforms_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
-                    const auto& wt = reg.get<const WorldTransform>(entity_scratch[i]);
+                    const auto& wt = pools.world.get(entity_scratch[i]);
                     std::memcpy(&dst[i], &wt.trs, sizeof(MetaWasmTransform));
                 }
                 gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmTransform);
@@ -1207,7 +1338,7 @@ struct WasmRuntime::Impl {
             if (ctx.renderables_ptr != 0u) {
                 auto* dst = reinterpret_cast<MetaWasmRenderable*>(base_ptr + ctx.renderables_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
-                    const auto& r = reg.get<const Renderable>(entity_scratch[i]);
+                    const auto& r = pools.renderable.get(entity_scratch[i]);
                     std::memcpy(&dst[i], &r, sizeof(MetaWasmRenderable));
                 }
                 gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmRenderable);
@@ -1216,7 +1347,7 @@ struct WasmRuntime::Impl {
                 auto* dst =
                     reinterpret_cast<MetaWasmPhysicsBody*>(base_ptr + ctx.physics_bodies_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
-                    const auto& rb = reg.get<const RigidBody>(entity_scratch[i]);
+                    const auto& rb = pools.body.get(entity_scratch[i]);
                     dst[i].vx = rb.linear_velocity.x;
                     dst[i].vy = rb.linear_velocity.y;
                     dst[i].vz = rb.linear_velocity.z;
@@ -1231,7 +1362,7 @@ struct WasmRuntime::Impl {
             if (ctx.script_data_ptr != 0u) {
                 auto* dst = reinterpret_cast<MetaWasmScriptData*>(base_ptr + ctx.script_data_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
-                    const auto& sd = reg.get<const ScriptData>(entity_scratch[i]);
+                    const auto& sd = pools.script.get(entity_scratch[i]);
                     std::memcpy(&dst[i], &sd, sizeof(MetaWasmScriptData));
                 }
                 gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmScriptData);
@@ -1254,15 +1385,23 @@ struct WasmRuntime::Impl {
         // 2) SINGLE CALL: wasm_system_update(dt, entity_count)
         // -----------------------------------------------------------------
         uint32_t argv[2] = {float_to_u32_bits(dt), entity_count};
-        const bool ok = wasm_runtime_call_wasm(sys.exec_env, sys.update_fn, 2u, argv);
+        const bool ok = sys.call(sys.update_fn, 2u, argv);
         ++stats.update_calls;
         stats.entities_processed += entity_count;
 
         if (!ok) {
-            const char* exc = wasm_runtime_get_exception(sys.inst);
-            META_LOG_ERROR("wasm: system '%s' trapped during update (scatter & commands skipped): "
-                           "%s",
-                           sys.meta.name.c_str(), exc != nullptr ? exc : "unknown trap");
+            if (sys.disabled) {
+                ++stats.budget_exhausted;
+                return;
+            }
+            if (should_log_fault(sys.trap_faults)) {
+                const char* exc = wasm_runtime_get_exception(sys.inst);
+                META_LOG_ERROR("wasm: system '%s' trapped during update (scatter & commands "
+                               "skipped, occurrence %llu): %s",
+                               sys.meta.name.c_str(),
+                               static_cast<unsigned long long>(sys.trap_faults),
+                               exc != nullptr ? exc : "unknown trap");
+            }
             wasm_runtime_clear_exception(sys.inst);
             ++stats.traps_caught;
             return;
@@ -1284,25 +1423,29 @@ struct WasmRuntime::Impl {
         // 3) BULK SCATTER: WASM linear memory -> EnTT (write_mask ONLY!)
         // -----------------------------------------------------------------
         uint64_t scattered_bytes = 0u;
+        uint32_t rejected = 0u; // non-finite records left unapplied
         if (entity_count > 0u && scatter_mask != 0u) {
             if ((scatter_mask & META_WASM_COMP_LOCAL_TRANSFORM) != 0u &&
                 ctx.local_transforms_ptr != 0u) {
                 const auto* src =
                     reinterpret_cast<const MetaWasmTransform*>(base_ptr + ctx.local_transforms_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
+                    const entt::entity e = entity_scratch[i];
+                    auto& lt = pools.local.get(e);
+                    // Untouched records must be skipped before normalizing:
+                    // that alone can flip a bit, teleporting the body.
+                    if (std::memcmp(&src[i], &lt.trs, sizeof(MetaWasmTransform)) == 0) {
+                        continue;
+                    }
                     math::TRS trs{};
                     trs.position = {src[i].px, src[i].py, src[i].pz};
                     trs.rotation = {src[i].qx, src[i].qy, src[i].qz, src[i].qw};
                     trs.scale = {src[i].sx, src[i].sy, src[i].sz};
                     if (!math::is_finite(trs)) {
-                        META_LOG_WARN("wasm: '%s' wrote non-finite LocalTransform for entity %u",
-                                      sys.meta.name.c_str(),
-                                      static_cast<uint32_t>(entt::to_integral(entity_scratch[i])));
+                        ++rejected;
                         continue;
                     }
                     trs.rotation = math::quat_normalize(trs.rotation);
-                    const entt::entity e = entity_scratch[i];
-                    auto& lt = reg.get<LocalTransform>(e);
                     if (!math::same_bits(lt.trs, trs)) {
                         lt.trs = trs;
                         if (auto* handle = reg.try_get<PhysicsBodyHandle>(e)) {
@@ -1321,9 +1464,8 @@ struct WasmRuntime::Impl {
                 const auto* src =
                     reinterpret_cast<const MetaWasmRenderable*>(base_ptr + ctx.renderables_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
-                    auto& r = reg.get<Renderable>(entity_scratch[i]);
-                    r.asset_id = src[i].asset_id;
-                    r.flags = src[i].flags;
+                    std::memcpy(static_cast<void*>(&pools.renderable.get(entity_scratch[i])), &src[i],
+                                sizeof(MetaWasmRenderable));
                 }
                 scattered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmRenderable);
             }
@@ -1336,17 +1478,17 @@ struct WasmRuntime::Impl {
                     const math::Vec3 lin{src[i].vx, src[i].vy, src[i].vz};
                     const math::Vec3 ang{src[i].wx, src[i].wy, src[i].wz};
                     if (!math::is_finite(lin) || !math::is_finite(ang)) {
-                        META_LOG_WARN("wasm: '%s' wrote non-finite velocity for entity %u",
-                                      sys.meta.name.c_str(),
-                                      static_cast<uint32_t>(entt::to_integral(entity_scratch[i])));
+                        ++rejected;
                         continue;
                     }
                     const entt::entity e = entity_scratch[i];
-                    auto& rb = reg.get<RigidBody>(e);
+                    const auto& rb = pools.body.get(e);
                     if (!math::same_bits(rb.linear_velocity, lin)) {
                         engine.set_linear_velocity(e, lin);
                     }
-                    rb.angular_velocity = ang;
+                    if (!math::same_bits(rb.angular_velocity, ang)) {
+                        engine.set_angular_velocity(e, ang);
+                    }
                 }
                 scattered_bytes +=
                     static_cast<uint64_t>(entity_count) * sizeof(MetaWasmPhysicsBody);
@@ -1356,15 +1498,15 @@ struct WasmRuntime::Impl {
                 const auto* src =
                     reinterpret_cast<const MetaWasmScriptData*>(base_ptr + ctx.script_data_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
-                    auto& sd = reg.get<ScriptData>(entity_scratch[i]);
-                    sd.kind = src[i].kind;
-                    sd.flags = src[i].flags;
-                    sd.u0 = src[i].u0;
-                    sd.u1 = src[i].u1;
-                    std::memcpy(sd.f, src[i].f, sizeof(sd.f));
+                    std::memcpy(static_cast<void*>(&pools.script.get(entity_scratch[i])), &src[i],
+                                sizeof(MetaWasmScriptData));
                 }
                 scattered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmScriptData);
             }
+        }
+        if (rejected > 0u && should_log_fault(sys.data_faults)) {
+            META_LOG_WARN("wasm: '%s' wrote %u non-finite records; they were not applied",
+                          sys.meta.name.c_str(), rejected);
         }
         stats.bytes_scattered += scattered_bytes;
 
@@ -1414,9 +1556,11 @@ struct WasmRuntime::Impl {
         }
 
         ScopedWamrThreadEnv thread_env;
+        ComponentPools pools(engine.registry());
         for (const ScheduledSystemAccess& access : sched.access_table) {
             const uint32_t global_idx = stage_map[access.system_index];
-            execute_system(*systems[global_idx], access, engine, dt, frame_index, inputs, poses);
+            execute_system(*systems[global_idx], access, engine, pools, dt, frame_index, inputs,
+                           poses);
         }
     }
 #else

@@ -295,6 +295,12 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     }
                     ws.config.override_priority = true;
                     i += 2;
+                } else if (t[i] == "instruction_budget" && i + 1 < t.size()) {
+                    if (!parse_u32(t[i + 1], ws.config.instruction_budget, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
                 } else if (t[i] == "after" && i + 1 < t.size()) {
                     ws.config.run_after.push_back(t[i + 1]);
                     i += 2;

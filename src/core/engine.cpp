@@ -19,6 +19,15 @@ namespace {
 // debugger-pause spikes blowing up integration).
 constexpr float kMaxDeltaTimeSeconds = 0.25f;
 
+/** @brief Appends `src`, discarding the oldest entries beyond `cap` (no ticks while paused). */
+template <typename T>
+void append_capped(std::vector<T>& dst, const std::vector<T>& src, size_t cap) {
+    dst.insert(dst.end(), src.begin(), src.end());
+    if (dst.size() > cap) {
+        dst.erase(dst.begin(), dst.end() - static_cast<std::ptrdiff_t>(cap));
+    }
+}
+
 void mark_spawn_pending(entt::registry& registry, entt::entity e) {
     registry.emplace_or_replace<SpawnPendingTag>(e);
 }
@@ -253,6 +262,22 @@ void MetaEngine::set_linear_velocity(entt::entity entity, const math::Vec3& velo
     if (physics_world_) {
         if (const auto* handle = registry_.try_get<PhysicsBodyHandle>(entity)) {
             physics_world_->set_linear_velocity(handle->body_id, velocity);
+        }
+    }
+}
+
+void MetaEngine::set_angular_velocity(entt::entity entity, const math::Vec3& velocity) {
+    if (!registry_.valid(entity) || !registry_.all_of<RigidBody>(entity)) {
+        return;
+    }
+    if (!math::is_finite(velocity)) {
+        META_LOG_WARN("set_angular_velocity: rejected non-finite velocity");
+        return;
+    }
+    registry_.get<RigidBody>(entity).angular_velocity = velocity;
+    if (physics_world_) {
+        if (const auto* handle = registry_.try_get<PhysicsBodyHandle>(entity)) {
+            physics_world_->set_angular_velocity(handle->body_id, velocity);
         }
     }
 }
@@ -532,8 +557,10 @@ void MetaEngine::run_fixed_physics_step_(float fixed_dt) {
             fixed_step_callback_(*this, fixed_dt);
         }
         if (has_fixed_wasm) {
-            wasm_runtime_->execute_fixed_systems(*this, fixed_dt, frame_counter_, drained_events_,
-                                                 drained_poses_);
+            wasm_runtime_->execute_fixed_systems(*this, fixed_dt, frame_counter_, fixed_events_,
+                                                 fixed_poses_);
+            fixed_events_.clear();
+            fixed_poses_.clear();
         }
         hierarchy::commit_fixed_step_locals(registry_);
         hierarchy::update_world_transforms(registry_, traversal_scratch_);
@@ -618,6 +645,13 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     //    was explicitly called), keeping pure non-physics scenes zero-cost.
     const bool has_rigid_bodies = !registry_.storage<RigidBody>().empty();
     const bool has_fixed_wasm = wasm_runtime_ != nullptr && wasm_runtime_->has_fixed_systems();
+    if (has_fixed_wasm) {
+        append_capped(fixed_events_, drained_events_, InputQueue::kCapacity);
+        append_capped(fixed_poses_, drained_poses_, PoseQueue::kCapacity);
+    } else {
+        fixed_events_.clear();
+        fixed_poses_.clear();
+    }
     if (physics_world_ != nullptr || has_rigid_bodies || fixed_step_callback_ || has_fixed_wasm) {
         if (has_rigid_bodies) {
             ensure_physics_world_();
