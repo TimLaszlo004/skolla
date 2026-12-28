@@ -221,7 +221,7 @@ typedef enum MetaWasmCommandType {
     META_WASM_CMD_UI_SET_PROPERTY     = 20, /**< u0=id_off, u1=id_len, u2=prop_val_off, u3=(prop_len&0xFFFF)|(val_len<<16). */
     META_WASM_CMD_UI_SET_CLASS        = 21, /**< u0=id_off, u1=id_len, u2=cls_off, u3=(cls_len&0xFFFF)|((active?1:0)<<16). */
     META_WASM_CMD_UI_SET_VALUE        = 22, /**< u0=id_off, u1=id_len, u2=val_off, u3=val_len in string_arena. */
-    META_WASM_CMD_UI_FOCUS            = 23, /**< u0=id_off, u1=id_len (id_len==0 blurs UI focus). */
+    META_WASM_CMD_UI_FOCUS            = 23, /**< u0=id_off, u1=id_len (id_len==0 blurs UI focus). Highlighted only under gamepad input. */
     /**
      * Initializes ScriptData (and optional Renderable tint) on entity_id (or
      * the most recently SPAWN_ENTITY-created entity in this batch if entity_id==0):

@@ -1340,6 +1340,7 @@ struct UiSystem::Impl {
     std::vector<Stick>  sticks;
     std::vector<Repeat> repeats;
     Rml::ObserverPtr<Rml::Element> released_focus; // see release_focus()
+    bool              pad_driving{false}; // the last input came from a gamepad
     int               mouse_x{0};
     int               mouse_y{0};
     bool              mouse_known{false};
@@ -1624,10 +1625,36 @@ struct UiSystem::Impl {
         return find_autofocus(document);
     }
 
-    static void focus_element(Rml::Element* element) {
-        if (element->Focus(true)) {
+    /** @brief Focuses `element`; `highlight` sets its `:focus-visible`. */
+    static void focus_element(Rml::Element* element, bool highlight) {
+        if (element->Focus(highlight)) {
+            if (highlight) {
+                element->SetPseudoClass("focus-visible", true); // no event if it had focus
+            }
             element->ScrollIntoView(Rml::ScrollIntoViewOptions{Rml::ScrollAlignment::Nearest,
                                                                Rml::ScrollAlignment::Nearest});
+        }
+    }
+
+    /**
+     * @brief Highlights a focus that is not shown (set from code while the mouse
+     *        or keyboard was in use, or dismissed by the mouse). True if the
+     *        press was spent on that, so nothing is moved or activated unseen.
+     */
+    bool reveal_focus(Rml::Element* target) {
+        if (context->GetFocusElement() == target && target->IsPseudoClassSet("focus-visible")) {
+            return false;
+        }
+        focus_element(target, true);
+        return true;
+    }
+
+    /** @brief The pointer takes over: hover shows the selection, not the focus. */
+    void hide_focus_highlight() {
+        pad_driving = false;
+        Rml::Element* focus = context->GetFocusElement();
+        if (focus != nullptr && !text_field_focused()) {
+            focus->SetPseudoClass("focus-visible", false);
         }
     }
 
@@ -1642,9 +1669,8 @@ struct UiSystem::Impl {
         if (target == nullptr) {
             return false;
         }
-        if (context->GetFocusElement() != target) {
-            focus_element(target); // back into the menu
-            return true;
+        if (reveal_focus(target)) {
+            return true; // back into the menu, or showing where it is
         }
         // Widgets (sliders, drop-downs) and nav-* properties come first.
         static constexpr Rml::Input::KeyIdentifier kArrows[] = {
@@ -1678,7 +1704,7 @@ struct UiSystem::Impl {
             }
         }
         if (best != nullptr) {
-            focus_element(best);
+            focus_element(best, true);
         }
         return true; // the menu keeps the direction even at its edge
     }
@@ -1710,6 +1736,9 @@ struct UiSystem::Impl {
         const float x = ev.analog_x;
         const float y = -ev.analog_y; // canonical stick y points up
         const float magnitude = std::sqrt(x * x + y * y);
+        if (magnitude >= kStickEngage) {
+            pad_driving = true;
+        }
         auto stick = std::find_if(sticks.begin(), sticks.end(),
                                   [device](const Stick& s) { return s.device == device; });
         if (magnitude < kStickRelease) {
@@ -1759,6 +1788,7 @@ struct UiSystem::Impl {
             return 0u;
         }
         ++stats.events_processed;
+        pad_driving = true;
         if (const Held* held = find_held(pad_buttons, id)) {
             return held->flags;
         }
@@ -1771,9 +1801,7 @@ struct UiSystem::Impl {
             case META_GP_DPAD_RIGHT: direction = Direction::Right; break;
             case META_GP_SOUTH:
                 if (Rml::Element* target = navigation_target()) {
-                    if (context->GetFocusElement() != target) {
-                        focus_element(target);
-                    } else {
+                    if (!reveal_focus(target)) {
                         context->ProcessKeyDown(Rml::Input::KI_RETURN, 0); // clicks it
                     }
                     flags = META_INPUT_UI_HANDLED;
@@ -1852,8 +1880,20 @@ struct UiSystem::Impl {
         if (ev.action != META_INPUT_ACTION_PRESS && ev.action != META_INPUT_ACTION_REPEAT) {
             return 0u;
         }
+        pad_driving = false;
         const bool typing = text_field_focused();
         const bool escape = ev.code == META_KEY_ESCAPE;
+        // As with the gamepad's A: Enter, Space or Tab on a focus that is not
+        // shown only shows it.
+        if (ev.action == META_INPUT_ACTION_PRESS && !typing &&
+            (ev.code == META_KEY_ENTER || ev.code == META_KEY_KP_ENTER ||
+             ev.code == META_KEY_SPACE || ev.code == META_KEY_TAB)) {
+            Rml::Element* target = navigation_target();
+            if (target != nullptr && target == context->GetFocusElement() && reveal_focus(target)) {
+                ++stats.events_processed;
+                return hold(held_keys, ev.code, META_INPUT_UI_HANDLED);
+            }
+        }
         uint32_t flags = 0u;
         if (typing && (escape || key_belongs_to_text_field(ev.code, ev.modifiers))) {
             flags |= META_INPUT_UI_TEXT;
@@ -1889,8 +1929,13 @@ struct UiSystem::Impl {
                 if (!finite || ev.code == META_MOUSE_MOTION_RELATIVE) {
                     return 0u;
                 }
-                mouse_x = static_cast<int>(std::lround(ev.analog_x));
-                mouse_y = static_cast<int>(std::lround(ev.analog_y));
+                const int x = static_cast<int>(std::lround(ev.analog_x));
+                const int y = static_cast<int>(std::lround(ev.analog_y));
+                if (!mouse_known || x != mouse_x || y != mouse_y) {
+                    hide_focus_highlight();
+                }
+                mouse_x = x;
+                mouse_y = y;
                 mouse_known = true;
                 context->ProcessMouseMove(mouse_x, mouse_y, mods);
                 ++stats.events_processed;
@@ -1900,6 +1945,7 @@ struct UiSystem::Impl {
                 return mouse_over_ui() ? uint32_t{META_INPUT_UI_POINTER} : 0u;
             }
             case META_INPUT_ACTION_PRESS: {
+                hide_focus_highlight();
                 const bool over = mouse_over_ui();
                 context->ProcessMouseButtonDown(static_cast<int>(ev.code), mods);
                 if (over) {
@@ -1943,6 +1989,7 @@ struct UiSystem::Impl {
                                              Rml::Vector2f{ev.analog_x, ev.analog_y}}};
         const Held* held = find_held(touches, finger);
         if (ev.action == META_INPUT_ACTION_PRESS && held == nullptr) {
+            hide_focus_highlight();
             const bool over = solid_at(ev.analog_x, ev.analog_y);
             if (over) {
                 context->ProcessTouchStart(list, mods);
@@ -2206,7 +2253,7 @@ bool UiSystem::focus_element(const std::string& element_id) {
         return false;
     }
     impl_->released_focus.reset();
-    impl_->focus_element(el);
+    impl_->focus_element(el, impl_->pad_driving);
     impl_->refresh_input_state_locked();
     return true;
 }

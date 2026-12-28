@@ -149,7 +149,11 @@ public:
     bool set_element_class(const std::string& element_id, const std::string& class_name,
                            bool active);
 
-    /** @brief Focuses the element matching `element_id` (enabling keyboard/gamepad menu nav). */
+    /**
+     * @brief Focuses the element matching `element_id` (enabling keyboard/gamepad menu nav).
+     *        It is highlighted (`:focus-visible`) only if the last input was a
+     *        gamepad's; otherwise the first gamepad or Enter/Space/Tab press shows it.
+     */
     bool focus_element(const std::string& element_id);
 
     /** @brief Releases UI focus back to gameplay (matching clicking outside the UI). */

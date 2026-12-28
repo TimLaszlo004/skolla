@@ -1899,6 +1899,64 @@ void test_gamepad_drives_menus_only() {
     CHECK(clicks == 1);
 }
 
+void test_focus_highlight_follows_the_input_device() {
+    meta::ui::UiSystem ui(800, 600, 1.0f);
+    CHECK(ui.load_document_rml(R"(
+<rml><head><style>
+  body { display: block; width: 400px; height: 400px; background-color: #000000; }
+  button { display: block; position: absolute; left: 50px; width: 100px; height: 30px;
+           tab-index: auto; background-color: #0000ff; }
+  button:focus-visible { background-color: #ff0000; }
+  #a { top: 50px; } #b { top: 100px; }
+</style></head><body><button id="a">Resume</button><button id="b">Quit</button></body></rml>)",
+                                "focus.rml"));
+    UiFrame frame;
+    int clicks = 0;
+    ui.set_event_callback([&](const std::string&, const std::string&) { ++clicks; });
+    CHECK(ui.bind_event("a", "click"));
+    frame.render(ui);
+    const auto highlighted = [&] {
+        frame.render(ui);
+        return std::any_of(frame.vertices.begin(), frame.vertices.end(),
+                           [](const MetaUIVertex& v) { return v.rgba == 0xFF0000FFu; });
+    };
+    const auto tap_key = [&](MetaKeyCode key) {
+        send(ui, make_key(key, META_INPUT_ACTION_PRESS));
+        send(ui, make_key(key, META_INPUT_ACTION_RELEASE));
+    };
+    const auto tap_pad = [&](MetaGamepadButton button) {
+        send(ui, make_pad_button(button, META_INPUT_ACTION_PRESS));
+        send(ui, make_pad_button(button, META_INPUT_ACTION_RELEASE));
+    };
+
+    // Keyboard or mouse in use: a menu opened from code shows no selection.
+    tap_key(META_KEY_ESCAPE);
+    CHECK(ui.focus_element("a"));
+    CHECK(!highlighted());
+
+    // Enter shows it first, and only then activates it.
+    tap_key(META_KEY_ENTER);
+    CHECK(highlighted() && clicks == 0);
+    tap_key(META_KEY_ENTER);
+    CHECK(clicks == 1);
+
+    // Moving the mouse removes the highlight.
+    send(ui, make_mouse_move(300.0f, 300.0f));
+    CHECK(!highlighted());
+
+    // The gamepad's first press shows it without moving; the next one moves.
+    tap_pad(META_GP_DPAD_DOWN);
+    CHECK(highlighted() && ui.focused_element_id() == "a");
+    tap_pad(META_GP_DPAD_DOWN);
+    CHECK(highlighted() && ui.focused_element_id() == "b");
+
+    // While a gamepad is driving, a focus set from code is shown at once.
+    ui.blur_focus();
+    CHECK(!highlighted());
+    CHECK(ui.focus_element("a"));
+    CHECK(highlighted());
+}
+
 void test_final_touches_camera_audio_timescale_tint_and_ui_bridge() {
     meta::MetaEngine engine(make_config());
 
@@ -2102,6 +2160,7 @@ int main() {
         {"additive_scene_load_and_scene_validation", test_additive_scene_load_and_scene_validation},
         {"ui_atlas_survives_other_engine", test_ui_atlas_survives_other_engine},
         {"gamepad_drives_menus_only", test_gamepad_drives_menus_only},
+        {"focus_highlight_follows_the_input_device", test_focus_highlight_follows_the_input_device},
         {"final_touches_camera_audio_timescale_tint_and_ui_bridge",
          test_final_touches_camera_audio_timescale_tint_and_ui_bridge},
         {"wasm_ui_events_report_the_control", test_wasm_ui_events_report_the_control},
