@@ -62,7 +62,9 @@ meta_engine_swap_and_poll(): atomic exchange mailbox_ -> read_idx_ (if newer)
   wait-free. Repeated polls without an intervening `step()` stay on `read_idx_`
   (never flip backward to stale frames).
 * **Durable Command Channel (Deltas):** Lifecycle (`REGISTER_ASSET`,
-  `UNREGISTER_ASSET`, `INSTANTIATE`, `DESTROY`) and `HAPTIC` commands travel on
+  `UNREGISTER_ASSET`, `INSTANTIATE`, `DESTROY`), `HAPTIC`, UI texture
+  (`CREATE_TEXTURE`, `RELEASE_TEXTURE`) and UI change (`UI_VIEWPORT`,
+  `UI_STATE`) commands travel on
   a separate wait-free atomic chunk chain stamped with `frame_index`. On
   `poll()`, chunks are buffered in a host-owned FIFO and released only once
   `chunk.frame_index <= read_snapshot.frame_index`, guaranteeing commands are
@@ -101,7 +103,8 @@ meta_engine_swap_and_poll(): atomic exchange mailbox_ -> read_idx_ (if newer)
 
 x86-64 builds require SSE4.2 and POPCNT only: AVX, AVX2, F16C, LZCNT, TZCNT and
 FMA are switched off in `CMakeLists.txt`. ARM builds use NEON. Release builds use
-link-time optimization (`-DMETA_ENABLE_LTO=OFF` to disable).
+link-time optimization (`-DMETA_ENABLE_LTO=OFF` to disable; RmlUi is built
+without it).
 
 ## Input, Pose & Haptic Contract
 
@@ -111,8 +114,11 @@ link-time optimization (`-DMETA_ENABLE_LTO=OFF` to disable).
   into `MetaPoseEvent` (48 B) in canonical RH Y-Up space.
 * **Canonical Namespaces (`meta_input_event.h`):**
   * `MetaInputDeviceType`: `KEYBOARD`, `MOUSE`, `GAMEPAD`, `TOUCH` (multi-touch
-    via `device_instance_id` finger id), `VR`, and `TEXT` (UTF-32 codepoints
-    for RmlUi text input / IME).
+    via `device_instance_id` finger id), `VR`, `TEXT` (UTF-32 codepoints
+    for RmlUi text input / IME), and `VIEWPORT` (host drawable size).
+  * Mouse `MOVE` is an absolute viewport position, or a raw delta with
+    `code = META_MOUSE_MOTION_RELATIVE` (mouse-look; never reaches the UI).
+    Positive scroll `y` scrolls content down.
   * Canonical enums: `MetaKeyCode` (USB HID Usage Page 0x07 aligned),
     `MetaMouseButton`, W3C-aligned `MetaGamepadButton` & `MetaGamepadAxis`
     (raw normalized values; deadzones/curves applied engine-side for
@@ -125,12 +131,65 @@ link-time optimization (`-DMETA_ENABLE_LTO=OFF` to disable).
   `secondary_id = (MetaHapticSlot << 16) | amplitude_u16`, `payload = duration_ms`)
   so binary data is never read unaligned from `string_arena`.
 * **Overflow:** a full `InputQueue` drops events (`META_ERR_QUEUE_FULL`). The
-  next `step()` logs it and releases all held keys, so a lost `RELEASE` cannot
-  leave a key stuck.
+  next `step()` logs it and releases all held keys (gameplay and UI, without
+  clicking anything), so a lost `RELEASE` cannot leave a key stuck.
 * **ABI Versioning & Evolution:** `meta_engine_create` checks `abi_version` and
   `struct_size`; `push_input` / `push_poses` check `event_stride`. Reserved
   fields are consumed before growing structs; host bindings ship in lockstep
   with the native library.
+
+## UI Contract
+
+**Input is never swallowed.** The UI sees each event first and writes
+`MetaInputEvent::ui_flags`; every gameplay system (C++ or WASM) still receives
+the event and decides what to ignore:
+
+| Flag | Meaning |
+|------|---------|
+| `META_INPUT_UI_POINTER` | pointer/touch on UI, or a drag that started there |
+| `META_INPUT_UI_TEXT`    | typing into a focused text field |
+| `META_INPUT_UI_HANDLED` | the UI acted on it (activated, scrolled, moved focus) |
+
+* A release carries exactly its press's flags (per key, button, finger), so
+  ignoring any mask never leaves something held. A key held when a text field
+  gains focus is still released to the game.
+* While typing, F1-F12 and Ctrl/Alt/Meta shortcuts other than the editing ones
+  stay unflagged. Escape leaves the field; so does clicking outside the UI.
+* The UI occupies a point if the element there, or an ancestor, is visible
+  (background, border, decorator, image) or interactive (form control, button,
+  bound listener, scrollable, draggable, `tab-index: auto`). Transparent
+  full-screen bodies, layout wrappers and plain text let input through.
+  `meta-pointer="block"` or `"pass"` overrides this.
+* Only fingers that start on the UI are forwarded to RmlUi, so a second finger
+  on the game does not disturb a UI gesture.
+* Hosts learn the current hover and focus from `META_CMD_UI_STATE`
+  (`META_UI_POINTER_OVER`, `META_UI_TEXT_FOCUS`); C++ code from
+  `ui_input_state()`. Gamepads do not navigate the UI yet.
+
+**Rendering through the C-ABI alone:**
+
+* Size: send `META_INPUT_VIEWPORT` at startup and on resize (it overrides the
+  scene's `ui_viewport`); `META_CMD_UI_VIEWPORT` reports the size in use.
+* Textures: `META_CMD_CREATE_TEXTURE` carries engine-generated pixels (the font
+  atlas); images arrive as `META_CMD_REGISTER_ASSET`. Both are announced by the
+  first frame that draws them. Everything is premultiplied alpha.
+* Clipping: rectangles come as scissors; transformed or rounded containers are
+  clipped on the CPU, so no stencil is needed. Under 3D transforms positions are
+  perspective-correct but texture coordinates are interpolated affinely.
+
+## Skeletal Animation
+
+* Bone matrices and clip tracks follow the skeleton's authoring order, even
+  though ozz stores joints depth-first. A programmatic clip for a skeleton that
+  is not listed depth-first must set `AnimationClipDesc::skeleton_id`.
+  Saved `.ozz` skeletons keep the order in a trailing block plain ozz ignores.
+* A `.ozz` skeleton from an offline tool is depth-first, which may differ from
+  the mesh's bone array. Give the mesh order as a text file of joint names:
+  `skeleton hero hero.ozz hero_bones.txt`.
+* `.ozz` files are trusted build outputs: truncation and implausible headers are
+  rejected, but ozz offers no validation of compressed key data.
+* Rigs are evaluated on up to 3 worker threads plus the simulation thread once
+  a frame has at least 1024 joints.
 
 ## C-ABI v2 Memory Layout Reference
 
@@ -141,11 +200,11 @@ in `include/meta_engine/` (valid in both C++20 and strict ISO C11).
 |-------------------------|---------------|-----------|-----------|-------|
 | `MetaEngineConfig`      | 40 B          | 8 B       | lifecycle | `3 * sizeof(void*) + 16`, zero padding |
 | `MetaRenderTransform`   | 64 B          | 16 B      | hot state | 1 full cache line; includes `render_handle`, `bone_offset`, `bone_count` |
-| `MetaRenderBatch`       | 16 B          | 16 B      | hot state | Contiguous slice per `(asset_id, cast_shadows)` |
+| `MetaRenderBatch`       | 16 B          | 16 B      | hot state | Contiguous slice per `(asset_id, cast_shadows, skinned)`; its bones are contiguous too |
 | `MetaBoneMatrix`        | 64 B          | 16 B      | animation | Column-major mat4 (Phase 4 ozz-animation) |
 | `MetaUIVertex`          | 20 B          | 4 B       | UI        | RmlUi screen-space vertex (Phase 4) |
 | `MetaUIDrawCommand`     | 28 B          | 4 B       | UI        | RmlUi indexed draw batch + scissor (Phase 4) |
-| `MetaCommand`           | 16 B          | 4 B       | durable   | Lifecycle, UTF-8 asset URI offset, or packed haptic |
+| `MetaCommand`           | 16 B          | 4 B       | durable   | Lifecycle, arena offset (URI, texture pixels), packed haptic, UI change |
 | `MetaFrameSnapshot`     | 104 B         | 8 B       | per-frame | `8 * sizeof(void*) + 40`, pointers grouped first, zero padding |
 | `MetaInputEvent`        | 32 B          | 16 B      | input     | Batched SPSC `InputQueue` (2048 slots) |
 | `MetaPoseEvent`         | 48 B          | 16 B      | XR poses  | Batched SPSC `PoseQueue` (512 slots) |

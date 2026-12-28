@@ -10,6 +10,7 @@
  *        and multi-engine + SimulationWorker TSan concurrency.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
@@ -28,6 +30,7 @@
 #include "animation/animation_system.h"
 #include "core/engine.h"
 #include "core/scene_loader.h"
+#include "core/simulation_worker.h" // META_HAS_THREADS
 #include "ecs/components.h"
 #include "meta_engine/meta_engine_c_api.h"
 #include "meta_engine/meta_input_event.h"
@@ -950,6 +953,7 @@ void test_phase4_scene_loader_and_rollback() {
     std::filesystem::remove_all(tmp_dir);
 }
 
+#if META_HAS_THREADS
 // ---------------------------------------------------------------------------
 // 13. Multi-Engine + SimulationWorker Concurrency (TSan-clean Verification)
 // ---------------------------------------------------------------------------
@@ -1039,6 +1043,736 @@ void test_phase4_concurrent_multi_engine_and_sim_worker() {
     CHECK(b_ok.load(std::memory_order_relaxed));
     CHECK(observed_valid > 0u);
 }
+#endif // META_HAS_THREADS
+
+// ===========================================================================
+// Regression tests
+// ===========================================================================
+
+/** @brief A scratch directory removed on scope exit. */
+struct TempDir {
+    std::filesystem::path path;
+    explicit TempDir(const char* name)
+        : path(std::filesystem::temp_directory_path() / name) {
+        std::filesystem::remove_all(path);
+        std::filesystem::create_directories(path);
+    }
+    ~TempDir() { std::filesystem::remove_all(path); }
+    [[nodiscard]] std::string file(const char* name) const { return (path / name).string(); }
+    void write(const char* name, const std::string& text) const {
+        std::ofstream(path / name, std::ios::binary) << text;
+    }
+};
+
+/** @brief Header-only PNG: enough for the engine to learn the image size. */
+std::string png_header(uint8_t size) {
+    const unsigned char h[26] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D',
+                                 'R', 0, 0, 0, size, 0, 0, 0, size, 8, 6};
+    return std::string(reinterpret_cast<const char*>(h), sizeof(h));
+}
+
+/** @brief root -> armL(x=-1), armR(x=+1); handL under armL. NOT listed depth-first. */
+meta::animation::SkeletonDesc make_branched_skeleton_desc() {
+    meta::animation::SkeletonDesc desc;
+    desc.joints.push_back({"root", -1, meta::math::TRS{}});
+    desc.joints.push_back({"armL", 0, meta::math::TRS{{-1.0f, 0.0f, 0.0f}}});
+    desc.joints.push_back({"armR", 0, meta::math::TRS{{1.0f, 0.0f, 0.0f}}});
+    desc.joints.push_back({"handL", 1, meta::math::TRS{{-1.0f, 0.0f, 0.0f}}});
+    return desc;
+}
+
+/** @brief Keeps every joint at rest except armR, raised to y=5. */
+meta::animation::AnimationClipDesc make_raise_arm_r_clip(uint32_t skeleton_id) {
+    meta::animation::AnimationClipDesc clip;
+    clip.duration = 1.0f;
+    clip.skeleton_id = skeleton_id;
+    clip.tracks.resize(4);
+    const float x[] = {0.0f, -1.0f, 1.0f, -1.0f};
+    for (size_t i = 0; i < 4; ++i) {
+        clip.tracks[i].translations = {{0.0f, {x[i], i == 2 ? 5.0f : 0.0f, 0.0f}}};
+    }
+    return clip;
+}
+
+void test_skeleton_keeps_authoring_joint_order() {
+    TempDir dir("meta_engine_phase4_order");
+    meta::MetaEngine engine(make_config());
+    const uint32_t skel = engine.create_skeleton(make_branched_skeleton_desc());
+    CHECK(skel != 0u);
+    const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
+    meta::SkinnedMesh sm{};
+    sm.skeleton_id = skel;
+    sm.layer_count = 0u;
+    sm.apply_inverse_bind = 0u;
+    CHECK(engine.attach_skinned_mesh(e, sm));
+
+    MetaFrameSnapshot snap{};
+    const auto evaluate = [&] {
+        engine.step(0.016f);
+        engine.swap_and_poll(&snap);
+    };
+    const float rest_x[] = {0.0f, -1.0f, 1.0f, -2.0f};
+    evaluate();
+    CHECK(snap.bone_matrix_count == 4u);
+    for (int i = 0; i < 4; ++i) {
+        CHECK_NEAR(snap.bone_matrices[i].m[12], rest_x[i], 1e-3f);
+    }
+
+    // Tracks authored in desc order reach the right joints.
+    auto& comp = engine.registry().get<meta::SkinnedMesh>(e);
+    comp.layer_count = 1u;
+    comp.layers[0].clip_id = engine.create_animation(make_raise_arm_r_clip(skel));
+    CHECK(comp.layers[0].clip_id != 0u);
+    evaluate();
+    for (int i = 0; i < 4; ++i) {
+        CHECK_NEAR(snap.bone_matrices[i].m[12], rest_x[i], 2e-3f);
+        CHECK_NEAR(snap.bone_matrices[i].m[13], i == 2 ? 5.0f : 0.0f, 5e-3f);
+    }
+
+    // Without the skeleton id the order is unknown: rejected, never misapplied.
+    comp.layers[0].clip_id = engine.create_animation(make_raise_arm_r_clip(0u));
+    evaluate();
+    CHECK_NEAR(snap.bone_matrices[2].m[13], 0.0f, 1e-3f);
+
+    // Inverse binds are given in the same order as the emitted bones.
+    MetaBoneMatrix inverse_binds[4]{};
+    for (auto& m : inverse_binds) {
+        m.m[0] = m.m[5] = m.m[10] = m.m[15] = 1.0f;
+    }
+    inverse_binds[2].m[12] = 10.0f;
+    CHECK(engine.set_skeleton_inverse_bind_matrices(skel, inverse_binds, 4u));
+    comp.apply_inverse_bind = 1u;
+    comp.layer_count = 0u;
+    evaluate();
+    CHECK_NEAR(snap.bone_matrices[2].m[12], 11.0f, 1e-3f);
+    CHECK_NEAR(snap.bone_matrices[3].m[12], -2.0f, 1e-3f);
+
+    // The order survives an .ozz round trip.
+    CHECK(engine.save_skeleton_file(skel, dir.file("s.ozz")));
+    const uint32_t loaded = engine.load_skeleton_file(dir.file("s.ozz"));
+    CHECK(loaded != 0u);
+    comp.skeleton_id = loaded;
+    comp.apply_inverse_bind = 0u;
+    evaluate();
+    for (int i = 0; i < 4; ++i) {
+        CHECK_NEAR(snap.bone_matrices[i].m[12], rest_x[i], 1e-3f);
+    }
+
+    // A mesh's own bone list selects and orders the output.
+    CHECK(!engine.set_skeleton_bone_order(loaded, {"handL", "nope"}));
+    CHECK(engine.set_skeleton_bone_order(loaded, {"handL", "root"}));
+    CHECK(engine.skeleton_bone_count(loaded) == 2u);
+    evaluate();
+    CHECK(snap.bone_matrix_count == 2u && snap.transforms[0].bone_count == 2u);
+    CHECK_NEAR(snap.bone_matrices[0].m[12], -2.0f, 1e-3f);
+    CHECK_NEAR(snap.bone_matrices[1].m[12], 0.0f, 1e-3f);
+}
+
+void test_truncated_archives_are_rejected() {
+    meta::animation::AnimationSystem system;
+    const uint32_t chain = system.create_skeleton(make_chain_skeleton_desc());
+    const uint32_t branched = system.create_skeleton(make_branched_skeleton_desc());
+    const uint32_t clip = system.create_animation(make_rotate_z90_clip());
+    std::vector<uint8_t> plain;
+    std::vector<uint8_t> ordered;
+    std::vector<uint8_t> animation;
+    CHECK(system.serialize_skeleton(chain, plain));
+    CHECK(system.serialize_skeleton(branched, ordered));
+    CHECK(system.serialize_animation(clip, animation));
+
+    for (size_t n = 1; n < plain.size(); ++n) {
+        CHECK(system.load_skeleton_memory(plain.data(), n) == 0u);
+    }
+    // Cutting exactly the appended 16-byte order block leaves a valid plain file.
+    for (size_t n = 1; n < ordered.size(); ++n) {
+        CHECK(n == ordered.size() - 16u || system.load_skeleton_memory(ordered.data(), n) == 0u);
+    }
+    for (size_t n = 1; n < animation.size(); ++n) {
+        CHECK(system.load_animation_memory(animation.data(), n) == 0u);
+    }
+    CHECK(system.load_skeleton_memory(plain.data(), plain.size()) != 0u);
+    CHECK(system.load_animation_memory(animation.data(), animation.size()) != 0u);
+}
+
+void test_reloaded_clip_does_not_reuse_sampling_cache() {
+    meta::animation::AnimationSystem system;
+    meta::animation::SkeletonDesc desc;
+    desc.joints.push_back({"root", -1, meta::math::TRS{}});
+    const uint32_t skel = system.create_skeleton(desc);
+    const auto bytes_of = [&](float y) {
+        meta::animation::AnimationClipDesc clip;
+        clip.tracks.resize(1);
+        for (int i = 0; i < 64; ++i) {
+            clip.tracks[0].translations.push_back({static_cast<float>(i) / 64.0f, {0.0f, y, 0.0f}});
+        }
+        const uint32_t id = system.create_animation(clip);
+        std::vector<uint8_t> bytes;
+        system.serialize_animation(id, bytes);
+        system.unload_animation(id);
+        return bytes;
+    };
+    const auto one = bytes_of(1.0f);
+    const auto seven = bytes_of(7.0f);
+    meta::SkinnedMesh sm{};
+    sm.skeleton_id = skel;
+    sm.apply_inverse_bind = 0u;
+    sm.layers[0].time = 0.9f;
+    std::vector<MetaBoneMatrix> bones;
+    bones.reserve(8);
+    for (int i = 0; i < 4; ++i) {
+        const auto& bytes = (i % 2 == 0) ? one : seven;
+        sm.layers[0].clip_id = system.load_animation_memory(bytes.data(), bytes.size());
+        bones.clear();
+        uint32_t offset = 0u;
+        uint32_t count = 0u;
+        CHECK(system.evaluate_entity(static_cast<entt::entity>(1), sm, bones, offset, count));
+        CHECK_NEAR(bones[0].m[13], (i % 2 == 0) ? 1.0f : 7.0f, 1e-2f);
+        CHECK(system.unload_animation(sm.layers[0].clip_id));
+    }
+}
+
+#if META_HAS_THREADS
+void test_parallel_rig_evaluation_matches_serial() {
+    constexpr int kJoints = 64;
+    constexpr int kRigs = 48; // 3072 joints: above the parallel threshold
+    meta::animation::SkeletonDesc desc;
+    meta::animation::AnimationClipDesc clip;
+    clip.duration = 1.0f;
+    clip.tracks.resize(kJoints);
+    for (int j = 0; j < kJoints; ++j) {
+        desc.joints.push_back({"j" + std::to_string(j), j - 1, meta::math::TRS{{0.0f, 0.1f, 0.0f}}});
+        clip.tracks[static_cast<size_t>(j)].translations = {{0.0f, {0.0f, 0.1f, 0.0f}}};
+        clip.tracks[static_cast<size_t>(j)].rotations = {
+            {0.0f, meta::math::quat_identity()},
+            {1.0f, meta::math::quat_from_axis_angle({0.0f, 0.0f, 1.0f}, 0.05f)}};
+    }
+
+    const auto run = [&](std::vector<MetaBoneMatrix>& out, bool* ok) {
+        meta::MetaEngine engine(make_config());
+        const uint32_t skel = engine.create_skeleton(desc);
+        const uint32_t anim = engine.create_animation(clip);
+        for (int i = 0; i < kRigs; ++i) {
+            // Interleaved assets: batching reorders the instances.
+            const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u + (i % 2));
+            meta::SkinnedMesh sm{};
+            sm.skeleton_id = skel;
+            sm.layers[0].clip_id = anim;
+            sm.layers[0].time = static_cast<float>(i) / kRigs;
+            sm.layers[0].playing = 0u;
+            engine.attach_skinned_mesh(e, sm);
+        }
+        MetaFrameSnapshot snap{};
+        for (int frame = 0; frame < 20; ++frame) {
+            engine.step(0.016f);
+            engine.swap_and_poll(&snap);
+        }
+        *ok = snap.bone_matrix_count == kRigs * kJoints && snap.batch_count == 2u;
+        for (uint32_t i = 0; *ok && i < snap.transform_count; ++i) {
+            // Contiguous in instance order.
+            *ok = snap.transforms[i].bone_offset == i * kJoints;
+        }
+        out.assign(snap.bone_matrices, snap.bone_matrices + snap.bone_matrix_count);
+    };
+
+    // Two engines at once also exercises the busy-pool fallback (TSan).
+    std::vector<MetaBoneMatrix> a;
+    std::vector<MetaBoneMatrix> b;
+    bool ok_a = false;
+    bool ok_b = false;
+    std::thread other([&] { run(b, &ok_b); });
+    run(a, &ok_a);
+    other.join();
+    CHECK(ok_a && ok_b);
+    CHECK(a.size() == b.size());
+    CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(MetaBoneMatrix)) == 0);
+
+    // Against single-rig (serial) evaluation of the same poses.
+    meta::animation::AnimationSystem system;
+    meta::SkinnedMesh sm{};
+    sm.skeleton_id = system.create_skeleton(desc);
+    sm.layers[0].clip_id = system.create_animation(clip);
+    std::vector<MetaBoneMatrix> single;
+    uint32_t checked = 0u;
+    for (int i = 0; i < kRigs; ++i) {
+        sm.layers[0].time = static_cast<float>(i) / kRigs;
+        single.clear();
+        uint32_t offset = 0u;
+        uint32_t count = 0u;
+        CHECK(system.evaluate_entity(static_cast<entt::entity>(i), sm, single, offset, count));
+        for (size_t at = 0; at + single.size() <= a.size(); at += single.size()) {
+            if (std::memcmp(&a[at], single.data(), single.size() * sizeof(MetaBoneMatrix)) == 0) {
+                ++checked;
+                break;
+            }
+        }
+    }
+    CHECK(checked == kRigs);
+}
+#endif // META_HAS_THREADS
+
+// ---------------------------------------------------------------------------
+// UI helpers
+// ---------------------------------------------------------------------------
+
+struct UiFrame {
+    std::vector<MetaUIVertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<MetaUIDrawCommand> commands;
+    void render(meta::ui::UiSystem& ui) {
+        vertices.clear();
+        indices.clear();
+        commands.clear();
+        ui.update_and_render(0.016f, vertices, indices, commands);
+    }
+};
+
+MetaInputEvent make_touch(uint32_t finger, float x, float y, MetaInputAction action) {
+    MetaInputEvent ev{};
+    ev.device_type = META_INPUT_TOUCH;
+    ev.device_instance_id = finger;
+    ev.analog_x = x;
+    ev.analog_y = y;
+    ev.action = static_cast<uint32_t>(action);
+    return ev;
+}
+
+/** @brief Sends one event and returns the ui_flags the UI gave it. */
+uint32_t send(meta::ui::UiSystem& ui, MetaInputEvent ev) {
+    std::vector<MetaInputEvent> events{ev};
+    ui.process_inputs(events);
+    return events[0].ui_flags;
+}
+
+void test_ui_input_flags_and_ownership() {
+    meta::ui::UiSystem ui(800, 600, 1.0f);
+    CHECK(ui.load_document_rml(R"(
+<rml><head><style>
+  body { display: block; margin: 0; width: 800px; height: 600px; font-size: 16px; }
+  div, button, input { display: block; position: absolute; left: 50px; width: 200px; height: 30px; }
+  #btn { top: 50px; background-color: #336699; }
+  #chat { top: 150px; background-color: #222222; }
+  #label { top: 250px; }
+  #vignette { top: 300px; background-color: #00000080; }
+  #blocker { top: 350px; }
+</style></head><body>
+  <button id="btn">Go</button>
+  <input id="chat" type="text" />
+  <div id="label">HP 100</div>
+  <div id="vignette" meta-pointer="pass"></div>
+  <div id="blocker" meta-pointer="block"></div>
+</body></rml>)"));
+    int clicks = 0;
+    ui.set_event_callback([&](const std::string&, const std::string&) { ++clicks; });
+    CHECK(ui.bind_event("btn", "click"));
+    UiFrame frame;
+    frame.render(ui);
+
+    const uint32_t pointer = META_INPUT_UI_POINTER;
+    const uint32_t text = META_INPUT_UI_TEXT;
+    const auto move = [&](float x, float y) { return send(ui, make_mouse_move(x, y)); };
+    const auto press = [&] {
+        return send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS));
+    };
+    const auto release = [&] {
+        return send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE));
+    };
+
+    // A full-screen transparent body and plain text do not block the game.
+    CHECK(move(600, 500) == 0u);
+    CHECK(press() == 0u);
+    CHECK(release() == 0u);
+    CHECK(move(60, 260) == 0u);
+    CHECK(move(60, 310) == 0u);       // meta-pointer="pass"
+    CHECK(move(60, 360) == pointer);  // meta-pointer="block"
+    CHECK((ui.input_state() & META_UI_POINTER_OVER) != 0u);
+
+    // A press on the UI keeps the pointer until released, wherever it goes.
+    CHECK(move(100, 65) == pointer);
+    CHECK(press() == pointer);
+    CHECK(move(600, 500) == pointer);
+    CHECK(release() == pointer);
+    // A game drag stays the game's while crossing the UI, and clicks nothing.
+    CHECK(press() == 0u);
+    CHECK(move(100, 65) == 0u);
+    CHECK((ui.input_state() & META_UI_POINTER_OVER) == 0u);
+    CHECK(release() == 0u);
+    CHECK(clicks == 0);
+
+    // A key already held when typing starts is released to the game.
+    const auto key = [&](MetaKeyCode code, MetaInputAction action, uint32_t mods = 0u) {
+        return send(ui, make_key(code, action, mods));
+    };
+    CHECK(key(META_KEY_W, META_INPUT_ACTION_PRESS) == 0u);
+    move(100, 165);
+    press();
+    release();
+    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) != 0u);
+    CHECK((key(META_KEY_W, META_INPUT_ACTION_RELEASE) & text) == 0u);
+
+    CHECK((key(META_KEY_A, META_INPUT_ACTION_PRESS) & text) != 0u);
+    CHECK((send(ui, make_text('a')) & text) != 0u);
+    CHECK((key(META_KEY_A, META_INPUT_ACTION_RELEASE) & text) != 0u);
+    CHECK((key(META_KEY_F1, META_INPUT_ACTION_PRESS) & text) == 0u);
+    CHECK((key(META_KEY_F1, META_INPUT_ACTION_RELEASE) & text) == 0u);
+    CHECK((key(META_KEY_S, META_INPUT_ACTION_PRESS, META_MOD_CTRL) & text) == 0u);
+    key(META_KEY_S, META_INPUT_ACTION_RELEASE, META_MOD_CTRL);
+    CHECK((key(META_KEY_A, META_INPUT_ACTION_PRESS, META_MOD_CTRL) & text) != 0u);
+    key(META_KEY_A, META_INPUT_ACTION_RELEASE);
+
+    // Home + Delete edit the field.
+    send(ui, make_text('x'));
+    send(ui, make_text('y'));
+    key(META_KEY_HOME, META_INPUT_ACTION_PRESS);
+    key(META_KEY_HOME, META_INPUT_ACTION_RELEASE);
+    key(META_KEY_DELETE, META_INPUT_ACTION_PRESS);
+    key(META_KEY_DELETE, META_INPUT_ACTION_RELEASE);
+    CHECK(ui.get_input_value("chat") == "y"); // Ctrl+A had selected "a"
+    key(META_KEY_END, META_INPUT_ACTION_PRESS);
+    key(META_KEY_END, META_INPUT_ACTION_RELEASE);
+    send(ui, make_text('z'));
+    CHECK(ui.get_input_value("chat") == "yz");
+
+    // Escape leaves the text box; its release matches its press.
+    CHECK((key(META_KEY_ESCAPE, META_INPUT_ACTION_PRESS) & text) != 0u);
+    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) == 0u);
+    CHECK((key(META_KEY_ESCAPE, META_INPUT_ACTION_RELEASE) & text) != 0u);
+    CHECK(key(META_KEY_Q, META_INPUT_ACTION_PRESS) == 0u);
+    key(META_KEY_Q, META_INPUT_ACTION_RELEASE);
+
+    // Clicking the game world also leaves it.
+    move(100, 165);
+    press();
+    release();
+    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) != 0u);
+    move(600, 500);
+    press();
+    release();
+    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) == 0u);
+
+    // Raw mouse-look motion never belongs to the UI.
+    move(100, 65);
+    MetaInputEvent look = make_mouse_move(3.0f, -2.0f);
+    look.code = META_MOUSE_MOTION_RELATIVE;
+    CHECK(send(ui, look) == 0u);
+
+    // Two fingers: one steering the game, one tapping a button.
+    move(600, 500);
+    CHECK(send(ui, make_touch(1, 600, 500, META_INPUT_ACTION_PRESS)) == 0u);
+    CHECK(send(ui, make_touch(2, 100, 65, META_INPUT_ACTION_PRESS)) == pointer);
+    CHECK(send(ui, make_touch(1, 620, 480, META_INPUT_ACTION_MOVE)) == 0u);
+    CHECK(send(ui, make_touch(2, 100, 65, META_INPUT_ACTION_RELEASE)) == pointer);
+    CHECK(send(ui, make_touch(1, 620, 480, META_INPUT_ACTION_RELEASE)) == 0u);
+    CHECK(clicks == 1);
+
+    // Lost input releases everything without clicking.
+    move(100, 65);
+    CHECK(press() == pointer);
+    ui.release_all_inputs();
+    frame.render(ui);
+    CHECK(ui.input_state() == META_UI_POINTER_OVER); // the cursor is still on the button
+    CHECK(release() == 0u);
+    CHECK(clicks == 1);
+}
+
+void test_engine_input_flags_reach_gameplay_and_overflow() {
+    meta::MetaEngine engine(make_config());
+    engine.enable_ui(800, 600, 1.0f);
+    CHECK(engine.load_ui_document_rml(
+        "<rml><head><style>body{display:block;margin:0;width:800px;height:600px;font-size:16px;}"
+        "input,button{display:block;position:absolute;left:10px;width:100px;height:30px;"
+        "background-color:#333;} input{top:10px;} button{top:60px;}</style></head>"
+        "<body><input type=\"text\" id=\"chat\"/><button id=\"btn\">x</button></body></rml>"));
+    int clicks = 0;
+    engine.set_ui_event_callback([&](const std::string&, const std::string&) { ++clicks; });
+    CHECK(engine.bind_ui_event("btn", "click"));
+    CHECK(engine.step(0.016f) == META_OK);
+
+    // The demo gameplay system ignores keys typed into the text box.
+    const float amplitude = engine.demo_state().amplitude;
+    const MetaInputEvent typing[] = {
+        make_mouse_move(20.0f, 20.0f),
+        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS),
+        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE),
+        make_key(META_KEY_W, META_INPUT_ACTION_PRESS),
+    };
+    CHECK(engine.push_input(typing, 4u) == META_OK);
+    CHECK(engine.step(0.1f) == META_OK);
+    CHECK_NEAR(engine.demo_state().amplitude, amplitude, 1e-6f);
+    CHECK((engine.ui_input_state() & META_UI_TEXT_FOCUS) != 0u);
+
+    // Queue overflow: the held button is released without clicking.
+    const MetaInputEvent down[] = {
+        make_mouse_move(20.0f, 70.0f),
+        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS),
+    };
+    CHECK(engine.push_input(down, 2u) == META_OK);
+    CHECK(engine.step(0.016f) == META_OK);
+    const std::vector<MetaInputEvent> flood(meta::InputQueue::kCapacity + 16u,
+                                            make_mouse_move(20.0f, 70.0f));
+    CHECK(engine.push_input(flood.data(), static_cast<uint32_t>(flood.size())) ==
+          META_ERR_QUEUE_FULL);
+    CHECK(engine.step(0.016f) == META_OK);
+    const MetaInputEvent up = make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE);
+    CHECK(engine.push_input(&up, 1u) == META_OK);
+    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(clicks == 0);
+}
+
+void test_ui_perspective_and_clip_masks() {
+    meta::ui::UiSystem ui(800, 600, 1.0f);
+    CHECK(ui.load_document_rml(R"(
+<rml><head><style>
+  body { display: block; margin: 0; width: 800px; height: 600px; }
+  div { display: block; }
+  #tilted { position: absolute; left: 500px; top: 100px; width: 200px; height: 200px;
+            background-color: #00ff00; transform: perspective(300px) rotateY(60deg); }
+  #round { position: absolute; left: 100px; top: 100px; width: 100px; height: 100px;
+           overflow: hidden; border-radius: 40px; }
+  #spun { position: absolute; left: 100px; top: 350px; width: 100px; height: 100px;
+          overflow: hidden; transform: rotate(45deg); }
+  .fill { width: 300px; height: 300px; }
+  #red { background-color: #ff0000; }
+  #blue { background-color: #0000ff; }
+</style></head><body>
+  <div id="tilted"></div>
+  <div id="round"><div id="red" class="fill"></div></div>
+  <div id="spun"><div id="blue" class="fill"></div></div>
+</body></rml>)"));
+    UiFrame frame;
+    frame.render(ui);
+
+    std::vector<MetaUIVertex> green;
+    uint32_t red = 0u;
+    uint32_t blue = 0u;
+    for (const uint32_t index : frame.indices) {
+        CHECK(index < frame.vertices.size());
+        const MetaUIVertex& v = frame.vertices[index];
+        if (v.rgba == 0xFF00FF00u) {
+            green.push_back(v);
+        } else if (v.rgba == 0xFF0000FFu) {
+            ++red;
+            // Inside the rounded rect (100..200, radius 40).
+            const float dx = std::max({140.0f - v.x, v.x - 160.0f, 0.0f});
+            const float dy = std::max({140.0f - v.y, v.y - 160.0f, 0.0f});
+            CHECK(std::sqrt(dx * dx + dy * dy) <= 40.75f);
+            CHECK(v.x >= 99.5f && v.x <= 200.5f && v.y >= 99.5f && v.y <= 200.5f);
+        } else if (v.rgba == 0xFFFF0000u) {
+            ++blue;
+            // Inside the square rotated 45 degrees about (150, 400).
+            const float rx = (v.x - 150.0f) * 0.70710678f + (v.y - 400.0f) * 0.70710678f;
+            const float ry = -(v.x - 150.0f) * 0.70710678f + (v.y - 400.0f) * 0.70710678f;
+            CHECK(std::fabs(rx) <= 50.5f && std::fabs(ry) <= 50.5f);
+        }
+    }
+    CHECK(red > 0u && blue > 0u && !green.empty());
+
+    // Perspective divide: the near and far edges differ in height.
+    float min_x = 1e9f, max_x = -1e9f;
+    for (const MetaUIVertex& v : green) {
+        min_x = std::min(min_x, v.x);
+        max_x = std::max(max_x, v.x);
+    }
+    const auto edge_height = [&](float x) {
+        float top = 1e9f, bottom = -1e9f;
+        for (const MetaUIVertex& v : green) {
+            if (std::fabs(v.x - x) < 0.5f) {
+                top = std::min(top, v.y);
+                bottom = std::max(bottom, v.y);
+            }
+        }
+        return bottom - top;
+    };
+    CHECK(std::fabs(edge_height(min_x) - edge_height(max_x)) > 20.0f);
+}
+
+void test_ui_binding_survives_destroyed_elements() {
+    meta::MetaEngine engine(make_config());
+    engine.enable_ui(640, 480, 1.0f);
+    CHECK(engine.load_ui_document_rml(
+        "<rml><body><div id=\"panel\"><button id=\"btn\">x</button></div></body></rml>"));
+    CHECK(engine.bind_ui_event("btn", "click"));
+    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.set_ui_element_text("panel", "<button id=\"btn2\">y</button>"));
+    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.bind_ui_event("btn2", "click")); // prunes the dead binding
+    CHECK(engine.set_ui_element_text("panel", "gone"));
+    CHECK(engine.step(0.016f) == META_OK);
+    engine.unload_all_ui_documents();             // UBSan verifies no dead element is touched
+}
+
+// The host log callback may call back into the UI: it never runs under its lock.
+meta::ui::UiSystem* g_probe_ui = nullptr;
+void reentrant_log(uint32_t /*level*/, const char* message, void* user_data) {
+    if (g_probe_ui != nullptr && std::strstr(message, "rmlui") != nullptr) {
+        (void)g_probe_ui->stats();
+        ++*static_cast<int*>(user_data);
+    }
+}
+
+void test_log_callback_runs_outside_ui_lock() {
+    meta::ui::UiSystem probe;
+    g_probe_ui = &probe;
+    int messages = 0;
+    MetaEngineConfig config = make_config();
+    config.log_callback = &reentrant_log;
+    config.log_user_data = &messages;
+    {
+        meta::MetaEngine engine(config);
+        engine.enable_ui(320, 240, 1.0f);
+        (void)engine.load_ui_document_rml(
+            "<rml><head><style>body{no-such-property: 1;}</style></head><body/></rml>");
+    }
+    g_probe_ui = nullptr;
+    CHECK(messages > 0);
+}
+
+// ---------------------------------------------------------------------------
+// The C-ABI alone is enough to render the UI and to size it.
+// ---------------------------------------------------------------------------
+void test_c_abi_ui_textures_viewport_and_state() {
+    TempDir dir("meta_engine_phase4_cabi");
+    dir.write("icon.png", png_header(32));
+    dir.write("hud.rml",
+              "<rml><head><style>body{display:block;margin:0;width:100%;height:100%;font-size:16px;}"
+              "img{display:block;width:32px;height:32px;}"
+              "div{display:block;width:100%;height:10px;background-color:#f00;}</style></head>"
+              "<body><div/><img src=\"icon.png\"/>Hi</body></rml>");
+    dir.write("meta_scene.txt", "ui_document hud.rml\n");
+    const std::string root = dir.path.string();
+    const MetaEngineConfig config = make_config(root.c_str());
+    void* engine = meta_engine_create(&config);
+    CHECK(engine != nullptr);
+
+    MetaFrameSnapshot snap{};
+    std::vector<uint32_t> textures;
+    std::string image_uri;
+    uint32_t atlas_lit = 0u;
+    uint32_t viewport_w = 0u, viewport_h = 0u, viewport_dp = 0u, state = 0u;
+    const auto frame = [&] {
+        meta_engine_step(engine, 0.016f);
+        meta_engine_swap_and_poll(engine, &snap);
+        for (uint32_t i = 0; i < snap.command_count; ++i) {
+            const MetaCommand& c = snap.commands[i];
+            if (c.type == META_CMD_CREATE_TEXTURE) {
+                const uint32_t w = c.secondary_id >> 16u;
+                const uint32_t h = c.secondary_id & 0xFFFFu;
+                if (w == 128u && h == 64u && c.payload + w * h * 4u <= snap.string_arena_size) {
+                    textures.push_back(c.handle_id);
+                    for (uint32_t p = 0; p < w * h; ++p) {
+                        atlas_lit += snap.string_arena[c.payload + p * 4u + 3u] != 0 ? 1u : 0u;
+                    }
+                }
+            } else if (c.type == META_CMD_REGISTER_ASSET) {
+                textures.push_back(c.handle_id);
+                image_uri = snap.string_arena + c.payload;
+            } else if (c.type == META_CMD_UI_VIEWPORT) {
+                viewport_w = c.handle_id;
+                viewport_h = c.secondary_id;
+                viewport_dp = c.payload;
+            } else if (c.type == META_CMD_UI_STATE) {
+                state = c.handle_id;
+            }
+        }
+    };
+    frame();
+    const auto widest = [&] {
+        float w = 0.0f;
+        for (uint32_t i = 0; i < snap.ui_vertex_count; ++i) {
+            w = std::max(w, snap.ui_vertices[i].x);
+        }
+        return w;
+    };
+    bool all_known = snap.ui_command_count > 0u;
+    for (uint32_t i = 0; i < snap.ui_command_count; ++i) {
+        const uint32_t id = snap.ui_commands[i].texture_id;
+        all_known = all_known &&
+                    (id == 0u || std::find(textures.begin(), textures.end(), id) != textures.end());
+    }
+    const bool initial_ok = all_known && textures.size() == 2u && atlas_lit > 500u &&
+                            image_uri == "icon.png" && viewport_w == 1280u && viewport_h == 720u &&
+                            viewport_dp == 1000u && std::fabs(widest() - 1280.0f) < 1.0f;
+
+    MetaInputEvent resize{};
+    resize.device_type = META_INPUT_VIEWPORT;
+    resize.analog_x = 400.0f;
+    resize.analog_y = 300.0f;
+    resize.code = 2000u;
+    const MetaInputEvent over = make_mouse_move(10.0f, 5.0f);
+    meta_engine_push_input(engine, &resize, 1u, sizeof(MetaInputEvent));
+    meta_engine_push_input(engine, &over, 1u, sizeof(MetaInputEvent));
+    frame();
+    const bool resized_ok = viewport_w == 400u && viewport_h == 300u && viewport_dp == 2000u &&
+                            std::fabs(widest() - 400.0f) < 1.0f &&
+                            (state & META_UI_POINTER_OVER) != 0u;
+    meta_engine_destroy(engine);
+    CHECK(initial_ok);
+    CHECK(resized_ok);
+}
+
+void test_additive_scene_load_and_scene_validation() {
+    TempDir dir("meta_engine_phase4_additive");
+    {
+        meta::animation::AnimationSystem exporter;
+        const uint32_t chain = exporter.create_skeleton(make_chain_skeleton_desc());
+        const uint32_t branched = exporter.create_skeleton(make_branched_skeleton_desc());
+        const uint32_t clip = exporter.create_animation(make_rotate_z90_clip());
+        CHECK(exporter.save_skeleton_file(chain, dir.file("chain.ozz")));
+        CHECK(exporter.save_skeleton_file(branched, dir.file("branched.ozz")));
+        CHECK(exporter.save_animation_file(clip, dir.file("spin.ozz")));
+    }
+    dir.write("a.rml", "<rml><body><button id=\"first\">a</button></body></rml>");
+    dir.write("b.rml", "<rml><body><div id=\"second\">b</div></body></rml>");
+    dir.write("bones.txt", "# mesh order\ntip\n\nroot\n");
+    dir.write("meta_scene.txt",
+              "asset 1 mesh.glb\nskeleton s chain.ozz\nanimation c spin.ozz\nui_document a.rml\n"
+              "entity one asset 1 skeleton s anim c\n");
+    dir.write("more.txt",
+              "asset 1 mesh.glb\nskeleton s branched.ozz\nui_document b.rml\nentity two asset 1 skeleton s\n");
+    dir.write("subset.txt", "asset 1 mesh.glb\nskeleton s chain.ozz bones.txt\nentity three asset 1 skeleton s\n");
+    // Three joints vs four.
+    dir.write("mismatch.txt",
+              "asset 1 mesh.glb\nskeleton s branched.ozz\nanimation c spin.ozz\nui_document b.rml\n"
+              "entity bad asset 1 skeleton s anim c\n");
+
+    const std::string root = dir.path.string();
+    meta::MetaEngine engine(make_config(root.c_str()));
+    CHECK(engine.bind_ui_event("first", "click"));
+    CHECK(meta::scene::load_scene_file(engine, dir.file("mismatch.txt")) == 0u);
+    CHECK(engine.get_ui_element_text("second").empty()); // rolled back
+
+    CHECK(meta::scene::load_scene_file(engine, dir.file("more.txt")) == 1u);
+    CHECK(meta::scene::load_scene_file(engine, dir.file("subset.txt")) == 1u);
+    CHECK(engine.get_ui_element_text("first") == "a");
+    CHECK(engine.get_ui_element_text("second") == "b");
+    CHECK(engine.step(0.016f) == META_OK);
+    MetaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(snap.transform_count == 3u);
+    CHECK(snap.bone_matrix_count == 3u + 4u + 2u);
+    CHECK(engine.animation_stats().skeletons_loaded == 3u);
+}
+
+/** @brief Destroying one engine leaves another's font atlas alone. */
+void test_ui_atlas_survives_other_engine() {
+    auto first = std::make_unique<meta::MetaEngine>(make_config());
+    meta::MetaEngine second(make_config());
+    for (meta::MetaEngine* engine : {first.get(), &second}) {
+        engine->enable_ui(320, 240, 1.0f);
+        CHECK(engine->load_ui_document_rml(
+            "<rml><head><style>body{display:block;font-size:16px;}</style></head>"
+            "<body>Hi</body></rml>"));
+        CHECK(engine->step(0.016f) == META_OK);
+    }
+    MetaFrameSnapshot snap{};
+    CHECK(second.swap_and_poll(&snap) == META_OK);
+    CHECK(snap.ui_command_count == 1u);
+    const uint32_t atlas = snap.ui_commands[0].texture_id;
+    first.reset();
+    CHECK(second.step(0.016f) == META_OK);
+    CHECK(second.swap_and_poll(&snap) == META_OK);
+    CHECK(snap.command_count == 0u);
+    CHECK(snap.ui_command_count == 1u && snap.ui_commands[0].texture_id == atlas);
+}
 
 struct TestCase {
     const char* name;
@@ -1061,7 +1795,21 @@ int main() {
         {"rmlui_canonical_input_events", test_rmlui_canonical_input_events},
         {"rmlui_external_texture_register_asset", test_rmlui_external_texture_register_asset},
         {"phase4_scene_loader_and_rollback", test_phase4_scene_loader_and_rollback},
+        {"skeleton_keeps_authoring_joint_order", test_skeleton_keeps_authoring_joint_order},
+        {"truncated_archives_are_rejected", test_truncated_archives_are_rejected},
+        {"reloaded_clip_does_not_reuse_sampling_cache", test_reloaded_clip_does_not_reuse_sampling_cache},
+        {"ui_input_flags_and_ownership", test_ui_input_flags_and_ownership},
+        {"engine_input_flags_reach_gameplay_and_overflow", test_engine_input_flags_reach_gameplay_and_overflow},
+        {"ui_perspective_and_clip_masks", test_ui_perspective_and_clip_masks},
+        {"ui_binding_survives_destroyed_elements", test_ui_binding_survives_destroyed_elements},
+        {"log_callback_runs_outside_ui_lock", test_log_callback_runs_outside_ui_lock},
+        {"c_abi_ui_textures_viewport_and_state", test_c_abi_ui_textures_viewport_and_state},
+        {"additive_scene_load_and_scene_validation", test_additive_scene_load_and_scene_validation},
+        {"ui_atlas_survives_other_engine", test_ui_atlas_survives_other_engine},
+#if META_HAS_THREADS
+        {"parallel_rig_evaluation_matches_serial", test_parallel_rig_evaluation_matches_serial},
         {"phase4_concurrent_multi_engine_and_sim_worker", test_phase4_concurrent_multi_engine_and_sim_worker},
+#endif
     };
 
     int passed = 0;

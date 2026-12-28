@@ -55,6 +55,7 @@ struct ParsedWasmSystem {
 struct ParsedNamedPath {
     std::string name;
     std::string path;
+    std::string bones_path; // skeletons only: optional bone order list
 };
 
 struct ParsedEntity {
@@ -196,6 +197,29 @@ std::string resolve_relative_to_scene(const std::filesystem::path& scene_dir,
     }
     const std::u8string u8_out = p.u8string();
     return std::string(reinterpret_cast<const char*>(u8_out.data()), u8_out.size());
+}
+
+/** @brief Reads joint names, one per line ('#' lines and blanks skipped). */
+bool read_bone_list(const std::string& path, std::vector<std::string>& out) {
+    const std::u8string u8_path(reinterpret_cast<const char8_t*>(path.data()), path.size());
+    std::ifstream file(std::filesystem::path{u8_path});
+    if (!file.is_open()) {
+        return false;
+    }
+    std::string line;
+    bool first_line = true;
+    while (std::getline(file, line)) {
+        if (first_line && line.starts_with("\xEF\xBB\xBF")) {
+            line.erase(0, 3);
+        }
+        first_line = false;
+        const size_t first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos || line[first] == '#') {
+            continue;
+        }
+        out.push_back(line.substr(first, line.find_last_not_of(" \t\r") - first + 1u));
+    }
+    return !out.empty();
 }
 
 } // namespace
@@ -348,14 +372,16 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             continue;
         }
 
-        if (t[0] == "skeleton" && t.size() == 3) {
+        if (t[0] == "skeleton" && (t.size() == 3 || t.size() == 4)) {
             if (!skeleton_names.insert(t[1]).second) {
                 META_LOG_ERROR("scene %s:%zu: duplicate skeleton name '%s'", path.c_str(), line_no,
                                t[1].c_str());
                 failed = true;
                 break;
             }
-            parsed_skeletons.push_back(ParsedNamedPath{t[1], resolve_relative_to_scene(scene_dir, t[2])});
+            parsed_skeletons.push_back(ParsedNamedPath{
+                t[1], resolve_relative_to_scene(scene_dir, t[2]),
+                t.size() == 4 ? resolve_relative_to_scene(scene_dir, t[3]) : std::string{}});
             continue;
         }
 
@@ -366,7 +392,8 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 failed = true;
                 break;
             }
-            parsed_animations.push_back(ParsedNamedPath{t[1], resolve_relative_to_scene(scene_dir, t[2])});
+            parsed_animations.push_back(
+                ParsedNamedPath{t[1], resolve_relative_to_scene(scene_dir, t[2]), {}});
             continue;
         }
 
@@ -736,11 +763,22 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     std::unordered_map<std::string, uint32_t> staged_anim_ids;
     if (!failed && (!parsed_skeletons.empty() || !parsed_animations.empty())) {
         staged_anim = std::make_unique<animation::AnimationSystem>();
+        if (const animation::AnimationSystem* existing = engine.animation_system()) {
+            staged_anim->reserve_ids_from(*existing);
+        }
         for (const ParsedNamedPath& s : parsed_skeletons) {
             const uint32_t sid = staged_anim->load_skeleton_file(s.path);
             if (sid == 0u) {
                 META_LOG_ERROR("scene %s: failed to load skeleton '%s' (%s)", path.c_str(),
                                s.name.c_str(), s.path.c_str());
+                failed = true;
+                break;
+            }
+            std::vector<std::string> bones;
+            if (!s.bones_path.empty() &&
+                (!read_bone_list(s.bones_path, bones) || !staged_anim->set_bone_order(sid, bones))) {
+                META_LOG_ERROR("scene %s: invalid bone list '%s' for skeleton '%s'", path.c_str(),
+                               s.bones_path.c_str(), s.name.c_str());
                 failed = true;
                 break;
             }
@@ -758,18 +796,44 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 staged_anim_ids.emplace(a.name, aid);
             }
         }
+        if (!failed) {
+            for (const ParsedEntity& ent : parsed_entities) {
+                if (!ent.anim_name.empty() &&
+                    !staged_anim->is_compatible(staged_skel_ids.at(ent.skeleton_name),
+                                                staged_anim_ids.at(ent.anim_name))) {
+                    META_LOG_ERROR("scene %s: entity '%s': animation '%s' does not fit skeleton '%s'",
+                                   path.c_str(), ent.name.c_str(), ent.anim_name.c_str(),
+                                   ent.skeleton_name.c_str());
+                    failed = true;
+                    break;
+                }
+            }
+        }
     }
 
-    // Pre-load and validate .rml UI documents into a staged UiSystem.
+    // Validate UI documents by loading them hidden, into the engine's UiSystem if
+    // it has one (keeping its documents and bindings), else into a new one.
     std::unique_ptr<ui::UiSystem> staged_ui;
+    ui::UiSystem* ui_target = engine.ui_system();
+    std::vector<ui::UiDocumentHandle> documents;
     if (!failed && (have_ui_viewport || !parsed_ui_documents.empty())) {
-        staged_ui = std::make_unique<ui::UiSystem>(ui_viewport_w, ui_viewport_h, ui_dp_ratio);
+        if (ui_target == nullptr) {
+            staged_ui = engine.make_ui_system(ui_viewport_w, ui_viewport_h, ui_dp_ratio);
+            ui_target = staged_ui.get();
+        }
         for (const std::string& doc_path : parsed_ui_documents) {
-            if (!staged_ui->load_document_file(doc_path, true)) {
+            const ui::UiDocumentHandle document = ui_target->open_document_file(doc_path);
+            if (document == nullptr) {
                 META_LOG_ERROR("scene %s: failed to load ui_document '%s'", path.c_str(),
                                doc_path.c_str());
                 failed = true;
                 break;
+            }
+            documents.push_back(document);
+        }
+        if (failed) {
+            for (const ui::UiDocumentHandle document : documents) {
+                ui_target->close_document(document);
             }
         }
     }
@@ -787,10 +851,15 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         engine.install_wasm_runtime(std::move(staged_wasm));
     }
     if (staged_anim) {
-        engine.install_animation_system(std::move(staged_anim));
+        engine.merge_animation_system(std::move(staged_anim));
     }
     if (staged_ui) {
         engine.install_ui_system(std::move(staged_ui));
+    } else if (have_ui_viewport) {
+        engine.set_ui_viewport(ui_viewport_w, ui_viewport_h, ui_dp_ratio);
+    }
+    for (const ui::UiDocumentHandle document : documents) {
+        ui_target->show_document(document);
     }
 
     if (have_limits) {

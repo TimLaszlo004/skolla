@@ -26,6 +26,12 @@ function(meta_ozz_configure_target target_name)
             -ffp-contract=off
             -Wno-ignored-attributes
         )
+        # Same x86 baseline as the engine and Jolt (universal Apple builds that
+        # include arm64 keep the compiler default).
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|x86)$"
+                AND NOT EMSCRIPTEN AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+            target_compile_options(${target_name} PRIVATE -msse4.2 -mpopcnt)
+        endif()
         if(META_ENABLE_ASAN)
             # ozz's MemoryStream calls memcpy(..., nullptr, 0) on empty buffers
             # during initial resize/read.

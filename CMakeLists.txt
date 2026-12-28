@@ -190,6 +190,10 @@ if(META_ENABLE_LTO)
     check_ipo_supported(RESULT META_IPO_SUPPORTED OUTPUT META_IPO_OUTPUT)
     if(META_IPO_SUPPORTED)
         set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON) # targets declared below
+        # ozz was declared above. (RmlUi stays without: no measurable gain, and
+        # link-time analysis floods the build with warnings from inside it.)
+        set_property(TARGET ozz_base ozz_animation ozz_animation_offline
+            PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
     else()
         message(WARNING "LTO not supported by this toolchain: ${META_IPO_OUTPUT}")
     endif()
@@ -229,6 +233,7 @@ add_library(meta_engine_core OBJECT
     src/core/scene_loader.cpp
     src/core/simulation_worker.cpp
     src/core/snapshot_manager.cpp
+    src/core/worker_pool.cpp
     src/ecs/hierarchy.cpp
     src/physics/physics_world.cpp
     src/ui/ui_system.cpp

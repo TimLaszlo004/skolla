@@ -125,6 +125,25 @@ namespace MetaEngine
         public const uint Instantiate = 3;
         public const uint Destroy = 4;
         public const uint Haptic = 5;
+        public const uint CreateTexture = 6;  // secondary_id = w<<16|h, payload = arena offset of RGBA8
+        public const uint ReleaseTexture = 7;
+        public const uint UiViewport = 8;     // handle_id = w, secondary_id = h, payload = dp*1000
+        public const uint UiState = 9;        // handle_id = MetaUIStateFlags
+    }
+
+    /// <summary>What the UI is doing (META_CMD_UI_STATE).</summary>
+    public static class MetaUIStateFlags
+    {
+        public const uint PointerOver = 1u << 0;
+        public const uint TextFocus = 1u << 1;
+    }
+
+    /// <summary>Set by the engine on events its gameplay systems receive.</summary>
+    public static class MetaInputUIFlags
+    {
+        public const uint Pointer = 1u << 0;
+        public const uint Text = 1u << 1;
+        public const uint Handled = 1u << 2;
     }
 
     public static class MetaHapticSlot
@@ -155,7 +174,7 @@ namespace MetaEngine
         public uint action;
         public uint modifiers;
         public uint device_instance_id;
-        public uint reserved0;
+        public uint ui_flags;          // hosts send 0
     }
 
     /// <summary>6DOF spatial pose sample, 48 bytes (meta_pose_event.h).</summary>
@@ -179,6 +198,7 @@ namespace MetaEngine
         public const uint Touch = 4;
         public const uint VR = 5;
         public const uint Text = 6;
+        public const uint Viewport = 7; // analog_x/y = drawable size in pixels
     }
 
     public static class MetaInputAction
@@ -218,6 +238,9 @@ namespace MetaEngine
         public const uint Backspace = 42;
         public const uint Tab = 43;
         public const uint Space = 44;
+        public const uint Home = 74;
+        public const uint Delete = 76;
+        public const uint End = 77;
         public const uint Right = 79;
         public const uint Left = 80;
         public const uint Down = 81;

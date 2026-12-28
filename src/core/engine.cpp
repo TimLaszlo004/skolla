@@ -74,8 +74,8 @@ MetaEngine::~MetaEngine() {
     // ECS registry, PhysicsWorld, AnimationSystem, UiSystem, or SnapshotManager.
     sim_worker_.stop();
     if (ui_system_) {
-        // Suppress UNREGISTER_ASSET emissions during full engine teardown.
-        ui_system_->set_asset_callbacks({}, {});
+        // Suppress texture release commands during full engine teardown.
+        ui_system_->set_host_callbacks({});
         ui_system_.reset();
     }
 }
@@ -111,19 +111,99 @@ void MetaEngine::ensure_animation_system_() {
     }
 }
 
-void MetaEngine::wire_ui_asset_callbacks_() {
+void MetaEngine::wire_ui_host_callbacks_() {
     if (!ui_system_) {
         return;
     }
-    ui_system_->set_asset_callbacks(
-        [this](uint32_t asset_id, std::string_view uri) { register_asset(asset_id, uri); },
-        [this](uint32_t asset_id) { unregister_asset(asset_id); });
+    ui::UiHostCallbacks callbacks;
+    callbacks.register_asset = [this](uint32_t asset_id, std::string_view uri) {
+        register_asset(asset_id, uri);
+    };
+    callbacks.unregister_asset = [this](uint32_t asset_id) { unregister_asset(asset_id); };
+    callbacks.create_texture = [this](uint32_t id, uint32_t width, uint32_t height,
+                                      const uint8_t* rgba) {
+        snapshots_.push_create_texture(id, width, height, rgba);
+        stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+    };
+    callbacks.release_texture = [this](uint32_t id) {
+        MetaCommand cmd{};
+        cmd.type = static_cast<uint32_t>(META_CMD_RELEASE_TEXTURE);
+        cmd.handle_id = id;
+        snapshots_.push_command(cmd);
+        stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+    };
+    ui_system_->set_host_callbacks(std::move(callbacks));
+}
+
+std::unique_ptr<ui::UiSystem> MetaEngine::make_ui_system(int32_t width, int32_t height,
+                                                         float dp_ratio) const {
+    apply_host_viewport_(width, height, dp_ratio);
+    auto ui = std::make_unique<ui::UiSystem>(width, height, dp_ratio);
+    ui->set_base_directory(project_root_);
+    return ui;
+}
+
+void MetaEngine::apply_host_viewport_(int32_t& width, int32_t& height,
+                                      float& dp_ratio) const noexcept {
+    if (host_viewport_) {
+        width = host_viewport_->width;
+        height = host_viewport_->height;
+        if (host_viewport_->dp_ratio > 0.0f) {
+            dp_ratio = host_viewport_->dp_ratio;
+        }
+    }
 }
 
 void MetaEngine::ensure_ui_system_() {
     if (!ui_system_) {
-        ui_system_ = std::make_unique<ui::UiSystem>();
-        wire_ui_asset_callbacks_();
+        install_ui_system(make_ui_system(1280, 720, 1.0f));
+    }
+}
+
+void MetaEngine::announce_ui_changes_() {
+    int32_t width = 0;
+    int32_t height = 0;
+    float dp_ratio = 1.0f;
+    ui_system_->get_viewport(width, height, dp_ratio);
+    const auto w = static_cast<uint32_t>(width);
+    const auto h = static_cast<uint32_t>(height);
+    const auto dp = static_cast<uint32_t>(std::lround(dp_ratio * 1000.0f));
+    if (w != announced_ui_width_ || h != announced_ui_height_ || dp != announced_ui_dp_milli_) {
+        MetaCommand cmd{};
+        cmd.type = static_cast<uint32_t>(META_CMD_UI_VIEWPORT);
+        cmd.handle_id = w;
+        cmd.secondary_id = h;
+        cmd.payload = dp;
+        snapshots_.push_command(cmd);
+        stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+        announced_ui_width_ = w;
+        announced_ui_height_ = h;
+        announced_ui_dp_milli_ = dp;
+    }
+    const uint32_t state = ui_system_->input_state();
+    if (state != announced_ui_state_) {
+        MetaCommand cmd{};
+        cmd.type = static_cast<uint32_t>(META_CMD_UI_STATE);
+        cmd.handle_id = state;
+        snapshots_.push_command(cmd);
+        stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+        announced_ui_state_ = state;
+    }
+}
+
+void MetaEngine::apply_viewport_events_() {
+    // Remembered even without a UI, for one created or loaded later.
+    for (const MetaInputEvent& ev : drained_events_) {
+        if (ev.device_type != META_INPUT_VIEWPORT || !(ev.analog_x >= 1.0f) ||
+            !(ev.analog_x <= 65535.0f) || !(ev.analog_y >= 1.0f) || !(ev.analog_y <= 65535.0f)) {
+            continue;
+        }
+        float dp_ratio = host_viewport_ ? host_viewport_->dp_ratio : 0.0f; // 0: unspecified
+        if (ev.code != 0u) {
+            dp_ratio = static_cast<float>(ev.code) / 1000.0f;
+        }
+        host_viewport_ = HostViewport{static_cast<int32_t>(std::lround(ev.analog_x)),
+                                      static_cast<int32_t>(std::lround(ev.analog_y)), dp_ratio};
     }
 }
 
@@ -210,6 +290,15 @@ bool MetaEngine::save_skeleton_file(uint32_t skeleton_id, const std::string& pat
     return animation_system_->save_skeleton_file(skeleton_id, path);
 }
 
+bool MetaEngine::set_skeleton_bone_order(uint32_t skeleton_id,
+                                         const std::vector<std::string>& joint_names) {
+    const log::SinkContext log_context(log_sink_);
+    if (!animation_system_) {
+        return false;
+    }
+    return animation_system_->set_bone_order(skeleton_id, joint_names);
+}
+
 bool MetaEngine::set_skeleton_inverse_bind_matrices(uint32_t skeleton_id,
                                                     const MetaBoneMatrix* matrices,
                                                     uint32_t count) {
@@ -274,8 +363,12 @@ bool MetaEngine::attach_skinned_mesh(entt::entity entity, const SkinnedMesh& ski
     return true;
 }
 
-void MetaEngine::install_animation_system(std::unique_ptr<animation::AnimationSystem> anim) noexcept {
-    animation_system_ = std::move(anim);
+void MetaEngine::merge_animation_system(std::unique_ptr<animation::AnimationSystem> staged) {
+    if (!animation_system_) {
+        animation_system_ = std::move(staged);
+    } else if (staged) {
+        animation_system_->absorb(std::move(*staged));
+    }
 }
 
 uint32_t MetaEngine::skeleton_joint_count(uint32_t skeleton_id) const noexcept {
@@ -283,6 +376,13 @@ uint32_t MetaEngine::skeleton_joint_count(uint32_t skeleton_id) const noexcept {
         return 0u;
     }
     return animation_system_->skeleton_joint_count(skeleton_id);
+}
+
+uint32_t MetaEngine::skeleton_bone_count(uint32_t skeleton_id) const noexcept {
+    if (!animation_system_) {
+        return 0u;
+    }
+    return animation_system_->skeleton_bone_count(skeleton_id);
 }
 
 float MetaEngine::animation_duration(uint32_t clip_id) const noexcept {
@@ -304,16 +404,16 @@ animation::AnimationStats MetaEngine::animation_stats() const noexcept {
 void MetaEngine::enable_ui(int32_t width, int32_t height, float dp_ratio) {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
-        ui_system_ = std::make_unique<ui::UiSystem>(width, height, dp_ratio);
-        wire_ui_asset_callbacks_();
+        install_ui_system(make_ui_system(width, height, dp_ratio));
     } else {
-        ui_system_->set_viewport(width, height, dp_ratio);
+        set_ui_viewport(width, height, dp_ratio);
     }
 }
 
 void MetaEngine::set_ui_viewport(int32_t width, int32_t height, float dp_ratio) {
     const log::SinkContext log_context(log_sink_);
     ensure_ui_system_();
+    apply_host_viewport_(width, height, dp_ratio);
     ui_system_->set_viewport(width, height, dp_ratio);
 }
 
@@ -416,9 +516,9 @@ bool MetaEngine::get_ui_generated_texture(uint32_t texture_id, ui::UiTextureData
     return ui_system_->get_generated_texture(texture_id, out);
 }
 
-void MetaEngine::install_ui_system(std::unique_ptr<ui::UiSystem> ui) noexcept {
+void MetaEngine::install_ui_system(std::unique_ptr<ui::UiSystem> ui) {
     ui_system_ = std::move(ui);
-    wire_ui_asset_callbacks_();
+    wire_ui_host_callbacks_();
 }
 
 ui::UiStats MetaEngine::ui_stats() const noexcept {
@@ -917,6 +1017,12 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
 
     // 2) Gameplay systems: Phase 1 demo systems + Phase 3 batched WASM systems
     //    + Phase 4 RmlUi canonical input dispatch.
+    //    The UI sees events first and annotates them (ui_flags); it never
+    //    removes any, so gameplay systems decide what to ignore.
+    for (MetaInputEvent& ev : drained_events_) {
+        ev.ui_flags = 0u;
+    }
+    apply_viewport_events_();
     if (ui_system_ != nullptr && !drained_events_.empty()) {
         ui_system_->process_inputs(drained_events_);
     }
@@ -932,6 +1038,9 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
         META_LOG_WARN("input queue overflow: %u events dropped, releasing held keys",
                       input_drops - seen_input_drops_);
         demo_state_.held_mask = 0u;
+        if (ui_system_ != nullptr) {
+            ui_system_->release_all_inputs();
+        }
         seen_input_drops_ = input_drops;
     }
 
@@ -1001,6 +1110,7 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     if (ui_system_ != nullptr) {
         ui_system_->update_and_render(delta_time, buffer.ui_vertices, buffer.ui_indices,
                                       buffer.ui_commands);
+        announce_ui_changes_();
     }
 
     // 6) Commit write buffer into the triple-buffer mailbox and publish any
@@ -1055,6 +1165,11 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
     const bool has_render_poses = !registry_.storage<RenderPose>().empty();
     const bool has_skinned = animation_system_ != nullptr &&
                              !registry_.storage<SkinnedMesh>().empty();
+    flatten_rigs_.clear();
+    if (has_skinned) {
+        animation_system_->begin_rigs();
+        flatten_rigs_.reserve(hint);
+    }
 
     for (const entt::entity e : view) {
         const auto& renderable = view.get<const Renderable>(e);
@@ -1069,13 +1184,13 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         }
         const uint32_t handle = view.get<const RenderHandle>(e).value;
 
-        uint32_t bone_offset = 0u;
         uint32_t bone_count = 0u;
+        uint32_t rig = animation::AnimationSystem::kNoRig;
         uint32_t entity_flags = renderable.flags & ~render_flags::kSkinned;
         if (has_skinned) {
             if (const auto* skinned = registry_.try_get<const SkinnedMesh>(e)) {
-                if (animation_system_->evaluate_entity(e, *skinned, buffer.bone_matrices,
-                                                       bone_offset, bone_count)) {
+                rig = animation_system_->queue_rig(e, *skinned, bone_count);
+                if (rig != animation::AnimationSystem::kNoRig) {
                     entity_flags |= render_flags::kSkinned;
                 }
             }
@@ -1124,11 +1239,14 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         out.asset_id = renderable.asset_id;
         out.flags = entity_flags;
         out.render_handle = handle;
-        out.bone_offset = bone_offset;
+        out.bone_offset = 0u; // assigned once the batch order is known
         out.bone_count = bone_count;
         out.reserved0 = 0u;
 
         flatten_bucket_indices_.push_back(bucket_idx);
+        if (has_skinned) {
+            flatten_rigs_.push_back(rig);
+        }
     }
 
     const size_t total = flatten_scratch_.size();
@@ -1146,6 +1264,9 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
             static_cast<uint32_t>(total),
             only.flags,
         });
+        if (has_skinned) {
+            evaluate_bones_(buffer, flatten_rigs_);
+        }
         return;
     }
 
@@ -1170,10 +1291,36 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
 
     // Scatter into contiguous batch slices.
     buffer.transforms.resize(total);
+    if (has_skinned) {
+        batched_rigs_.resize(total);
+    }
     for (size_t i = 0; i < total; ++i) {
         const uint32_t dest = batch_buckets_[flatten_bucket_indices_[i]].cursor++;
         buffer.transforms[dest] = flatten_scratch_[i];
+        if (has_skinned) {
+            batched_rigs_[dest] = flatten_rigs_[i];
+        }
     }
+    if (has_skinned) {
+        evaluate_bones_(buffer, batched_rigs_);
+    }
+}
+
+void MetaEngine::evaluate_bones_(SnapshotManager::FrameBuffer& buffer,
+                                 const std::vector<uint32_t>& rigs) {
+    // Offsets follow the instance order, so each batch's bones are contiguous.
+    uint32_t bones = 0u;
+    for (size_t i = 0; i < rigs.size(); ++i) {
+        if (rigs[i] == animation::AnimationSystem::kNoRig) {
+            continue;
+        }
+        MetaRenderTransform& transform = buffer.transforms[i];
+        transform.bone_offset = bones;
+        animation_system_->set_rig_offset(rigs[i], bones);
+        bones += transform.bone_count;
+    }
+    buffer.bone_matrices.resize(bones);
+    animation_system_->evaluate_rigs(buffer.bone_matrices.data());
 }
 
 MetaResult MetaEngine::swap_and_poll(MetaFrameSnapshot* out) {

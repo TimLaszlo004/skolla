@@ -86,6 +86,14 @@ public:
     void push_register_asset(uint32_t asset_id, std::string_view uri);
 
     /**
+     * @brief Appends a META_CMD_CREATE_TEXTURE command paired with its
+     *        width*height*4 RGBA bytes into the durable command chunk.
+     * @note Thread-safety: simulation/authoring thread only.
+     */
+    void push_create_texture(uint32_t texture_id, uint32_t width, uint32_t height,
+                             const uint8_t* rgba);
+
+    /**
      * @brief Publishes the completed write buffer into the triple-buffer
      *        mailbox and pushes any staged commands to the durable channel.
      * @param frame_index  Monotonic step index (>= 1).

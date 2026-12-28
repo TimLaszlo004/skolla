@@ -31,6 +31,15 @@ namespace MetaEngine
         public bool resolved;
     }
 
+    /// <summary>An engine-generated UI texture (RGBA8, premultiplied, top row first).</summary>
+    public sealed class MetaUITexture
+    {
+        public uint id;
+        public int width;
+        public int height;
+        public byte[] rgba;
+    }
+
     /// <summary>Decoded haptic request emitted by META_CMD_HAPTIC.</summary>
     public readonly struct MetaHapticRequest
     {
@@ -90,6 +99,19 @@ namespace MetaEngine
         public event Action<MetaAsset> OnAssetRegistered;
         public event Action<uint> OnAssetUnregistered;
         public event Action<MetaHapticRequest> OnHaptic;
+        public event Action<MetaUITexture> OnUITextureCreated;
+        public event Action<uint> OnUITextureReleased;
+
+        public readonly Dictionary<uint, MetaUITexture> UITextures = new Dictionary<uint, MetaUITexture>();
+        public Vector2Int UIViewport { get; private set; }
+        public float UIScale { get; private set; } = 1f;
+        private uint _uiState;
+
+        // For camera controls etc.: the engine itself never withholds input.
+        public bool IsPointerOverUI => (_uiState & MetaUIStateFlags.PointerOver) != 0;
+        public bool IsTextFieldFocused => (_uiState & MetaUIStateFlags.TextFocus) != 0;
+
+        private Vector2Int _sentViewport;
 
         [AOT.MonoPInvokeCallback(typeof(MetaLogCallback))]
         private static void OnNativeLog(uint level, IntPtr messageUtf8, IntPtr userData)
@@ -261,6 +283,7 @@ namespace MetaEngine
             {
                 return;
             }
+            ForwardViewport();
             ForwardKeyboard();
             if (!_asyncSimThread)
             {
@@ -271,6 +294,25 @@ namespace MetaEngine
             {
                 HasSnapshot = true;
                 ProcessCommands();
+            }
+        }
+
+        private unsafe void ForwardViewport()
+        {
+            var size = new Vector2Int(Screen.width, Screen.height);
+            if (size == _sentViewport || size.x <= 0 || size.y <= 0)
+            {
+                return;
+            }
+            var ev = new MetaInputEvent
+            {
+                device_type = MetaInputDevice.Viewport,
+                analog_x = size.x,
+                analog_y = size.y,
+            };
+            if (MetaNative.meta_engine_push_input(_engine, &ev, 1, (uint)sizeof(MetaInputEvent)) == MetaResult.Ok)
+            {
+                _sentViewport = size; // otherwise retried next frame
             }
         }
 
@@ -387,6 +429,37 @@ namespace MetaEngine
                             OnHaptic?.Invoke(new MetaHapticRequest(cmd.handle_id, slot, amplitude, cmd.payload));
                             break;
                         }
+                        case MetaCommandType.CreateTexture:
+                        {
+                            int width = (int)(cmd.secondary_id >> 16);
+                            int height = (int)(cmd.secondary_id & 0xFFFFu);
+                            long bytes = 4L * width * height;
+                            if (cmd.payload + bytes > Snapshot.string_arena_size)
+                            {
+                                Debug.LogError($"MetaHost: texture {cmd.handle_id} exceeds the arena");
+                                break;
+                            }
+                            var pixels = new byte[bytes];
+                            Marshal.Copy((IntPtr)(Snapshot.string_arena + cmd.payload), pixels, 0, (int)bytes);
+                            var texture = new MetaUITexture
+                            {
+                                id = cmd.handle_id, width = width, height = height, rgba = pixels,
+                            };
+                            UITextures[texture.id] = texture;
+                            OnUITextureCreated?.Invoke(texture);
+                            break;
+                        }
+                        case MetaCommandType.ReleaseTexture:
+                            UITextures.Remove(cmd.handle_id);
+                            OnUITextureReleased?.Invoke(cmd.handle_id);
+                            break;
+                        case MetaCommandType.UiViewport:
+                            UIViewport = new Vector2Int((int)cmd.handle_id, (int)cmd.secondary_id);
+                            UIScale = cmd.payload / 1000f;
+                            break;
+                        case MetaCommandType.UiState:
+                            _uiState = cmd.handle_id;
+                            break;
                         default:
                             Debug.LogWarning($"MetaHost: unknown command type {cmd.type}");
                             break;

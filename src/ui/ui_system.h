@@ -7,7 +7,8 @@
  *
  * Data flow:
  *  - Consumes canonical MetaInputEvent records (keyboard, mouse move/button/scroll,
- *    multi-touch, and META_INPUT_TEXT UTF-32 codepoints).
+ *    multi-touch, viewport size, and META_INPUT_TEXT UTF-32 codepoints) and
+ *    annotates each with MetaInputUIFlags; nothing is filtered out.
  *  - Evaluates HTML/CSS (RML/RCSS) layout and emits flat screen-space
  *    MetaUIVertex (20 B), uint32_t indices, and coalesced MetaUIDrawCommand (28 B)
  *    batches directly into SnapshotManager::FrameBuffer.
@@ -53,9 +54,20 @@ struct UiStats {
 using UiEventCallback =
     std::function<void(const std::string& event_type, const std::string& element_id)>;
 
-/** @brief Callbacks bridging external UI texture loads to the durable asset command channel. */
-using UiAssetRegisterCallback = std::function<void(uint32_t asset_id, std::string_view uri)>;
-using UiAssetUnregisterCallback = std::function<void(uint32_t asset_id)>;
+/**
+ * @brief Hooks bridging UI textures to the durable command channel. A texture is
+ *        announced when first drawn (never for a document that was only loaded).
+ */
+struct UiHostCallbacks {
+    std::function<void(uint32_t asset_id, std::string_view uri)> register_asset;
+    std::function<void(uint32_t asset_id)> unregister_asset;
+    std::function<void(uint32_t texture_id, uint32_t width, uint32_t height, const uint8_t* rgba)>
+        create_texture;
+    std::function<void(uint32_t texture_id)> release_texture;
+};
+
+/** @brief Opaque handle to a loaded document. */
+using UiDocumentHandle = void*;
 
 /**
  * @brief Owns a per-engine RmlUi Context, custom RenderInterface, and DOM bindings.
@@ -79,9 +91,11 @@ public:
     /** @brief Reads the active virtual UI viewport dimensions and dp ratio. */
     void get_viewport(int32_t& width, int32_t& height, float& dp_ratio) const noexcept;
 
-    /** @brief Connects external image texture loads to META_CMD_REGISTER_ASSET/UNREGISTER_ASSET. */
-    void set_asset_callbacks(UiAssetRegisterCallback on_register,
-                             UiAssetUnregisterCallback on_unregister);
+    /** @brief Connects UI textures to the host; empty callbacks silence them. */
+    void set_host_callbacks(UiHostCallbacks callbacks);
+
+    /** @brief Image URIs below `directory` are reported to the host relative to it. */
+    void set_base_directory(const std::string& directory);
 
     /**
      * @brief Pre-registers dimensions and host asset ID for an external UI texture URI
@@ -100,6 +114,15 @@ public:
     bool load_document_rml(const std::string& rml,
                            const std::string& source_url = "[memory]",
                            bool show = true);
+
+    /** @brief Loads a document without showing it; null on failure. */
+    [[nodiscard]] UiDocumentHandle open_document_file(const std::string& path);
+
+    /** @brief Shows a document returned by open_document_file(). */
+    void show_document(UiDocumentHandle document);
+
+    /** @brief Unloads one document (and any bindings inside it). */
+    void close_document(UiDocumentHandle document);
 
     /** @brief Unloads all loaded documents in this context. */
     void unload_all_documents();
@@ -130,9 +153,17 @@ public:
 
     /**
      * @brief Translates and dispatches a frame's canonical MetaInputEvent batch into RmlUi
-     *        (keyboard, mouse move/button/scroll, touch, and META_INPUT_TEXT UTF-32).
+     *        (keyboard, mouse move/button/scroll, touch, viewport, and META_INPUT_TEXT)
+     *        and sets each event's ui_flags.
      */
-    void process_inputs(const std::vector<MetaInputEvent>& events);
+    void process_inputs(std::vector<MetaInputEvent>& events);
+
+    /** @brief Releases every held key, button and finger without triggering clicks
+     *         (used after input events were lost). */
+    void release_all_inputs();
+
+    /** @brief Current MetaUIStateFlags, refreshed by process_inputs/update_and_render. */
+    [[nodiscard]] uint32_t input_state() const noexcept;
 
     /**
      * @brief Advances RmlUi deterministic clock, runs layout/animations, and writes

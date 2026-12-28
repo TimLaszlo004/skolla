@@ -100,14 +100,14 @@ meta_game_engine/
 ## 5. Exact C-ABI v2 Data Contracts
 
 Authoritative headers live in `include/meta_engine/`:
-* `meta_engine_c_api.h` — `META_ENGINE_ABI_VERSION` (`2u`), `MetaResult`, `MetaLogLevel`, `MetaLogCallback`, `MetaEngineConfig`, `MetaRenderFlags`, `MetaRenderTransform` (64 B), `MetaRenderBatch` (16 B), `MetaBoneMatrix` (64 B), `MetaUIVertex` (20 B), `MetaUIDrawCommand` (28 B), `MetaCommandType` (`REGISTER_ASSET`, `UNREGISTER_ASSET`, `INSTANTIATE`, `DESTROY`, `HAPTIC`), `MetaHapticSlot`, `MetaCommand` (16 B), `MetaFrameSnapshot` (`8 * sizeof(void*) + 40`, zero padding), and the 6 exported entry points:
+* `meta_engine_c_api.h` — `META_ENGINE_ABI_VERSION` (`2u`), `MetaResult`, `MetaLogLevel`, `MetaLogCallback`, `MetaEngineConfig`, `MetaRenderFlags`, `MetaRenderTransform` (64 B), `MetaRenderBatch` (16 B), `MetaBoneMatrix` (64 B), `MetaUIVertex` (20 B), `MetaUIDrawCommand` (28 B), `MetaCommandType` (`REGISTER_ASSET`, `UNREGISTER_ASSET`, `INSTANTIATE`, `DESTROY`, `HAPTIC`, `CREATE_TEXTURE`, `RELEASE_TEXTURE`, `UI_VIEWPORT`, `UI_STATE`), `MetaUIStateFlags`, `MetaHapticSlot`, `MetaCommand` (16 B), `MetaFrameSnapshot` (`8 * sizeof(void*) + 40`, zero padding), and the 6 exported entry points:
   * `META_API void*      meta_engine_create(const MetaEngineConfig* config)`
   * `META_API void       meta_engine_destroy(void* engine)`
   * `META_API MetaResult meta_engine_push_input(void* engine, const void* input_events, uint32_t count, uint32_t event_stride)`
   * `META_API MetaResult meta_engine_push_poses(void* engine, const void* pose_events, uint32_t count, uint32_t event_stride)`
   * `META_API MetaResult meta_engine_step(void* engine, float delta_time)`
   * `META_API MetaResult meta_engine_swap_and_poll(void* engine, MetaFrameSnapshot* out_snapshot)`
-* `meta_input_event.h` — `MetaInputEvent` (32 B, 16 B aligned) with `device_instance_id`, canonical W3C-aligned gamepad/mouse/VR enums, multi-touch (`META_INPUT_TOUCH`), and UTF-32 text (`META_INPUT_TEXT`).
+* `meta_input_event.h` — `MetaInputEvent` (32 B, 16 B aligned) with `device_instance_id`, canonical W3C-aligned gamepad/mouse/VR enums, multi-touch (`META_INPUT_TOUCH`), UTF-32 text (`META_INPUT_TEXT`), host window size (`META_INPUT_VIEWPORT`), and engine-written `ui_flags` (`MetaInputUIFlags`).
 * `meta_pose_event.h` — `MetaPoseEvent` (48 B, 16 B aligned) with `device_instance_id`, `MetaPoseSlot`, RH Y-up position/quaternion, and `MetaPoseFlags`.
 
 ---
@@ -149,7 +149,9 @@ Authoritative headers live in `include/meta_engine/`:
 ### Phase 4: UI & Skeletal Animation (Done)
 
 * Integrated `RmlUi` (`6.2`, `RMLUI_FONT_ENGINE=none`, strictly `PRIVATE` static `rmlui_core` with hidden visibility isolated behind pImpl in `src/ui/ui_system.cpp`; process-wide ref-counted & mutex-guarded singleton lifecycle safe across concurrent engines and `SimulationWorker`) with a custom `RenderInterface` writing straight into `FrameBuffer::ui_vertices`, `ui_indices`, and coalesced `ui_commands` (0xAABBGGRR color packing, scissor rects, CSS transforms, external texture `META_CMD_REGISTER_ASSET`), an embedded zero-dependency 8x8 bitmap `FontEngineInterface` generating a 128x64 RGBA premultiplied glyph atlas across all platforms (desktop/Android/iOS/WebGL), and full canonical keyboard/mouse/scroll/touch/`META_INPUT_TEXT` input translation.
-* Integrated `ozz-animation` (`0.16.0`, strictly `PRIVATE` static `ozz_base`/`ozz_animation`/`ozz_animation_offline` via `cmake/ozz/CMakeLists.txt` with hidden visibility and SSE2 baseline, isolated behind pImpl in `src/animation/animation_system.cpp`) to load/save `.ozz` archives or build rigs/clips programmatically, evaluate single- and multi-layer blended poses (`SamplingJob`, `BlendingJob`, `LocalToModelJob`, rest/custom inverse-bind matrices) with zero steady-state heap allocations, append flattened column-major `MetaBoneMatrix` arrays, separate skinned vs unskinned `MetaRenderBatch` slices, and populate `MetaRenderTransform::bone_offset` / `bone_count` / `META_RENDER_SKINNED`.
+* Integrated `ozz-animation` (`0.16.0`, strictly `PRIVATE` static `ozz_base`/`ozz_animation`/`ozz_animation_offline` via `cmake/ozz/CMakeLists.txt` with hidden visibility and the engine's SSE4.2 baseline, isolated behind pImpl in `src/animation/animation_system.cpp`) to load/save `.ozz` archives or build rigs/clips programmatically, evaluate single- and multi-layer blended poses (`SamplingJob`, `BlendingJob`, `LocalToModelJob`, rest/custom inverse-bind matrices) with zero steady-state heap allocations, append flattened column-major `MetaBoneMatrix` arrays, separate skinned vs unskinned `MetaRenderBatch` slices, and populate `MetaRenderTransform::bone_offset` / `bone_count` / `META_RENDER_SKINNED`.
+* UI never filters input: events are tagged (`ui_flags`, releases matching their press) and hosts get hover/focus, viewport and texture commands, so the C-ABI alone can render and size the UI (see `docs/architecture.md`, "UI Contract").
+* Bone matrices and clip tracks follow authoring joint order (optional mesh bone list per skeleton), rigs are evaluated in parallel above 1024 joints, and scene loads are additive.
 * Added transactional `skeleton`/`animation`/`ui_viewport`/`ui_document` scene directives in `scene_loader`, static-bundle merging (`META_BUILD_STATIC=ON`), and full Debug/Release/ASan/UBSan/TSan + 6-symbol export verification (`tests/test_phase4.cpp`).
 
 ### Phase 5: Reference Host Binding (Unity — Reference Done)

@@ -76,6 +76,22 @@ void SnapshotManager::push_register_asset(uint32_t asset_id, std::string_view ur
     chunk.commands.push_back(cmd);
 }
 
+void SnapshotManager::push_create_texture(uint32_t texture_id, uint32_t width, uint32_t height,
+                                          const uint8_t* rgba) {
+    CommandChunk& chunk = ensure_staging_chunk_();
+    const size_t bytes = static_cast<size_t>(width) * height * 4u;
+    const uint32_t offset = static_cast<uint32_t>(chunk.string_arena.size());
+    const char* pixels = reinterpret_cast<const char*>(rgba);
+    chunk.string_arena.insert(chunk.string_arena.end(), pixels, pixels + bytes);
+
+    MetaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(META_CMD_CREATE_TEXTURE);
+    cmd.handle_id = texture_id;
+    cmd.secondary_id = (width << 16u) | height;
+    cmd.payload = offset;
+    chunk.commands.push_back(cmd);
+}
+
 void SnapshotManager::commit_write(uint64_t frame_index) noexcept {
     FrameBuffer& fb = buffers_[write_idx_];
 
@@ -190,7 +206,8 @@ void SnapshotManager::poll(MetaFrameSnapshot* out) {
                                       chunk->string_arena.end());
         }
         for (MetaCommand cmd : chunk->commands) {
-            if (cmd.type == static_cast<uint32_t>(META_CMD_REGISTER_ASSET)) {
+            if (cmd.type == static_cast<uint32_t>(META_CMD_REGISTER_ASSET) ||
+                cmd.type == static_cast<uint32_t>(META_CMD_CREATE_TEXTURE)) {
                 cmd.payload += arena_base;
             }
             host_commands_.push_back(cmd);

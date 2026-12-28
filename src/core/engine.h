@@ -232,6 +232,9 @@ public:
     /** @brief Saves a loaded skeleton to a binary .ozz file on disk. */
     bool save_skeleton_file(uint32_t skeleton_id, const std::string& path) const;
 
+    /** @brief Selects the emitted joints and their order (to match a mesh's bones). */
+    bool set_skeleton_bone_order(uint32_t skeleton_id, const std::vector<std::string>& joint_names);
+
     /** @brief Overrides inverse-bind matrices on a loaded skeleton. */
     bool set_skeleton_inverse_bind_matrices(uint32_t skeleton_id, const MetaBoneMatrix* matrices,
                                             uint32_t count);
@@ -257,10 +260,19 @@ public:
     /** @brief Attaches a SkinnedMesh component to an existing renderable entity. */
     bool attach_skinned_mesh(entt::entity entity, const SkinnedMesh& skinned);
 
-    /** @brief Installs a pre-validated AnimationSystem (used by transactional scene_loader). */
-    void install_animation_system(std::unique_ptr<animation::AnimationSystem> anim) noexcept;
+    /** @brief The animation system, or null if nothing has needed it yet. */
+    [[nodiscard]] const animation::AnimationSystem* animation_system() const noexcept {
+        return animation_system_.get();
+    }
+
+    /**
+     * @brief Adds the assets of a pre-validated AnimationSystem (used by the
+     *        transactional scene_loader); already loaded assets are kept.
+     */
+    void merge_animation_system(std::unique_ptr<animation::AnimationSystem> staged);
 
     [[nodiscard]] uint32_t skeleton_joint_count(uint32_t skeleton_id) const noexcept;
+    [[nodiscard]] uint32_t skeleton_bone_count(uint32_t skeleton_id) const noexcept;
     [[nodiscard]] float    animation_duration(uint32_t clip_id) const noexcept;
     [[nodiscard]] animation::AnimationStats animation_stats() const noexcept;
 
@@ -269,7 +281,10 @@ public:
     /** @brief Eagerly initializes the headless RmlUi context with the given viewport. */
     void enable_ui(int32_t width = 1280, int32_t height = 720, float dp_ratio = 1.0f);
 
-    /** @brief Resizes the virtual UI viewport and density-independent pixel ratio. */
+    /**
+     * @brief Resizes the virtual UI viewport and density-independent pixel ratio.
+     *        A host's META_INPUT_VIEWPORT events override this.
+     */
     void set_ui_viewport(int32_t width, int32_t height, float dp_ratio = 1.0f);
 
     /** @brief Pre-registers external UI image dimensions and host asset ID (zero disk I/O). */
@@ -317,8 +332,23 @@ public:
     /** @brief Retrieves RGBA pixel data of an RmlUi-generated texture (e.g. font atlas). */
     bool get_ui_generated_texture(uint32_t texture_id, ui::UiTextureData& out) const;
 
-    /** @brief Installs a pre-validated UiSystem (used by transactional scene_loader). */
-    void install_ui_system(std::unique_ptr<ui::UiSystem> ui) noexcept;
+    /** @brief The UI system, or null if nothing has needed it yet. */
+    [[nodiscard]] ui::UiSystem* ui_system() noexcept { return ui_system_.get(); }
+
+    /**
+     * @brief Creates a UiSystem configured for this engine but not yet part of
+     *        it, for the scene_loader to validate documents in.
+     */
+    [[nodiscard]] std::unique_ptr<ui::UiSystem> make_ui_system(int32_t width, int32_t height,
+                                                              float dp_ratio) const;
+
+    /** @brief Installs a UiSystem from make_ui_system(); the engine must have none. */
+    void install_ui_system(std::unique_ptr<ui::UiSystem> ui);
+
+    /** @brief Current MetaUIStateFlags (what META_CMD_UI_STATE reports). */
+    [[nodiscard]] uint32_t ui_input_state() const noexcept {
+        return ui_system_ ? ui_system_->input_state() : 0u;
+    }
 
     [[nodiscard]] ui::UiStats ui_stats() const noexcept;
 
@@ -377,11 +407,14 @@ private:
     };
 
     MetaResult step_internal_(float delta_time);
+    void apply_viewport_events_();
+    void apply_host_viewport_(int32_t& width, int32_t& height, float& dp_ratio) const noexcept;
     void ensure_physics_world_();
     void ensure_wasm_runtime_();
     void ensure_animation_system_();
     void ensure_ui_system_();
-    void wire_ui_asset_callbacks_();
+    void wire_ui_host_callbacks_();
+    void announce_ui_changes_();
     void run_fixed_physics_step_(float fixed_dt);
     void sync_bodies_(); // composition, spawns, compound shapes
     void spawn_body_now_(entt::entity entity);
@@ -389,6 +422,7 @@ private:
     void on_destroy_physics_handle_(entt::registry& reg, entt::entity e) noexcept;
     void on_destroy_skinned_mesh_(entt::registry& reg, entt::entity e) noexcept;
     void flatten_renderables_(SnapshotManager::FrameBuffer& buffer);
+    void evaluate_bones_(SnapshotManager::FrameBuffer& buffer, const std::vector<uint32_t>& rigs);
     void try_load_project_scene_();
     uint32_t allocate_render_handle_() noexcept;
 
@@ -425,6 +459,8 @@ private:
     std::vector<MetaPoseEvent>             fixed_poses_;
     std::vector<MetaRenderTransform>       flatten_scratch_;
     std::vector<uint32_t>                  flatten_bucket_indices_;
+    std::vector<uint32_t> flatten_rigs_;  // rig index per flattened transform
+    std::vector<uint32_t> batched_rigs_;  // same, in final batch order
     std::vector<BatchBucket>               batch_buckets_;
     std::vector<uint32_t>                  active_buckets_;
     std::unordered_map<uint64_t, uint32_t> batch_lookup_;
@@ -450,6 +486,20 @@ private:
 
     std::string     project_root_;
     bool            compiled_mode_{false};
+
+    // Window size last reported by the host; overrides scene and API viewports.
+    struct HostViewport {
+        int32_t width;
+        int32_t height;
+        float   dp_ratio; // 0 = the host left it to the scene
+    };
+    std::optional<HostViewport> host_viewport_;
+
+    // UI state the host was last told about (META_CMD_UI_STATE / UI_VIEWPORT).
+    uint32_t announced_ui_state_{0};
+    uint32_t announced_ui_width_{0};
+    uint32_t announced_ui_height_{0};
+    uint32_t announced_ui_dp_milli_{0};
 
     // Destroyed right after sim_worker_ so RmlUi teardown runs while snapshots_,
     // stats_, and log_sink_ are all still alive.

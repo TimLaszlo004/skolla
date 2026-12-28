@@ -44,7 +44,9 @@ void update_wave_system(entt::registry& registry, DemoState& state, float dt,
     // a quick press+release within the same frame still registers once).
     uint32_t pressed_this_frame = 0u;
     for (const MetaInputEvent& e : input_events) {
-        if (e.device_type != META_INPUT_KEYBOARD) {
+        // Ignore keys the UI used (typing, activating a button). Releases
+        // carry their press's flags, so this never leaves a key held.
+        if (e.device_type != META_INPUT_KEYBOARD || e.ui_flags != 0u) {
             continue;
         }
         const uint32_t bit = key_to_bit(e.code);

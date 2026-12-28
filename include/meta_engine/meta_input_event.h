@@ -7,6 +7,11 @@
  * explicit `event_stride` checked against `sizeof(MetaInputEvent)` so ABI
  * drift fails fast instead of reading out-of-bounds memory.
  *
+ * UI interplay:
+ *  - The engine never swallows input because a UI is on screen. Every event
+ *    reaches gameplay systems; `ui_flags` says what the UI did with it, and
+ *    each system decides what to ignore (see MetaInputUIFlags).
+ *
  * Evolution policy:
  *  - Reserved fields are consumed before growing the struct.
  *  - Host bindings and the native library ship together and validate
@@ -56,8 +61,39 @@ typedef enum MetaInputDeviceType {
     META_INPUT_GAMEPAD  = 3, /**< Gamepad button/axis; `code` is MetaGamepadButton or MetaGamepadAxis. */
     META_INPUT_TOUCH    = 4, /**< Multi-touch; `device_instance_id` is finger id; screen px in analog_x/y. */
     META_INPUT_VR       = 5, /**< VR controller button/axis (6DOF poses use MetaPoseEvent). */
-    META_INPUT_TEXT     = 6  /**< Committed UTF-32 Unicode codepoint in `code` (for UI text boxes / IME). */
+    META_INPUT_TEXT     = 6, /**< Committed UTF-32 Unicode codepoint in `code` (for UI text boxes / IME). */
+    /**
+     * The host's drawable size changed: analog_x = width, analog_y = height (pixels),
+     * code = dp ratio * 1000 (0 = keep the current ratio). Sets the UI viewport,
+     * overriding a scene's `ui_viewport`; send on startup and on every resize.
+     */
+    META_INPUT_VIEWPORT = 7
 } MetaInputDeviceType;
+
+/**
+ * @brief Written by the engine into MetaInputEvent::ui_flags (hosts send 0).
+ *
+ * A release carries the same flags as the press it ends (per key, mouse button
+ * and touch finger), so ignoring events matching ANY mask never leaves a key or
+ * button stuck. A game that wants the UI to block it ignores `ui_flags != 0`;
+ * one that only cares about typing ignores META_INPUT_UI_TEXT; one that wants
+ * everything ignores the field.
+ */
+typedef enum MetaInputUIFlags {
+    /** Pointer/touch over visible or interactive UI, or a drag that started there. */
+    META_INPUT_UI_POINTER = 1u << 0,
+    /** Keyboard/text input used for typing into a focused text field. */
+    META_INPUT_UI_TEXT    = 1u << 1,
+    /** The UI acted on the event (activated a button, scrolled, moved focus, ...). */
+    META_INPUT_UI_HANDLED = 1u << 2
+} MetaInputUIFlags;
+
+/** @brief MetaInputEvent::code for a mouse META_INPUT_ACTION_MOVE. */
+typedef enum MetaMouseMotion {
+    META_MOUSE_MOTION_ABSOLUTE = 0, /**< analog_x/y = cursor position in viewport pixels. */
+    /** analog_x/y = raw delta (locked cursor, mouse-look); never reaches the UI. */
+    META_MOUSE_MOTION_RELATIVE = 1
+} MetaMouseMotion;
 
 /** @brief What happened to the control (MetaInputEvent::action). */
 typedef enum MetaInputAction {
@@ -65,7 +101,8 @@ typedef enum MetaInputAction {
     META_INPUT_ACTION_PRESS   = 1, /**< Key/button/touch pressed. */
     META_INPUT_ACTION_REPEAT  = 2, /**< OS key repeat. */
     META_INPUT_ACTION_MOVE    = 3, /**< Pointer/touch move or analog axis change. */
-    META_INPUT_ACTION_SCROLL  = 4  /**< Mouse wheel / trackpad scroll delta in analog_x/y. */
+    /** Mouse wheel / trackpad scroll delta in analog_x/y; positive y scrolls content down. */
+    META_INPUT_ACTION_SCROLL  = 4
 } MetaInputAction;
 
 /** @brief Keyboard modifier bitmask (MetaInputEvent::modifiers). */
@@ -140,10 +177,17 @@ typedef enum MetaKeyCode {
     META_KEY_F10         = 67,
     META_KEY_F11         = 68,
     META_KEY_F12         = 69,
+    META_KEY_INSERT      = 73,
+    META_KEY_HOME        = 74,
+    META_KEY_PAGE_UP     = 75,
+    META_KEY_DELETE      = 76,
+    META_KEY_END         = 77,
+    META_KEY_PAGE_DOWN   = 78,
     META_KEY_RIGHT       = 79,
     META_KEY_LEFT        = 80,
     META_KEY_DOWN        = 81,
     META_KEY_UP          = 82,
+    META_KEY_KP_ENTER    = 88,
     META_KEY_LEFT_CTRL   = 224,
     META_KEY_LEFT_SHIFT  = 225,
     META_KEY_LEFT_ALT    = 226,
@@ -229,12 +273,12 @@ typedef enum MetaVRAxis {
 typedef struct META_ALIGNAS(16) MetaInputEvent {
     uint32_t device_type;        /**< MetaInputDeviceType value. */
     uint32_t code;               /**< Canonical key/button/axis code or UTF-32 codepoint. */
-    float    analog_x;           /**< Mouse/touch X, scroll X, or normalized axis X. */
+    float    analog_x;           /**< Mouse/touch X (viewport pixels, top-left origin), scroll X, or axis X. */
     float    analog_y;           /**< Mouse/touch Y, scroll Y, or normalized axis Y. */
     uint32_t action;             /**< MetaInputAction value. */
     uint32_t modifiers;          /**< Bitwise OR of MetaInputModifier values. */
     uint32_t device_instance_id; /**< Gamepad index, VR controller id, or touch finger id. */
-    uint32_t reserved0;          /**< Reserved, must be 0. */
+    uint32_t ui_flags;           /**< Set by the engine: MetaInputUIFlags. Hosts send 0. */
 } MetaInputEvent;
 
 META_STATIC_ASSERT(sizeof(MetaInputEvent) == 32,

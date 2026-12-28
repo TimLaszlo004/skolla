@@ -26,13 +26,15 @@ internal C++ symbols hidden).
     position, unit quaternion, scale, `asset_id`, `flags`, `render_handle`,
     `bone_offset`, `bone_count`.
   * `MetaRenderBatch` (16 B, 16 B aligned) — contiguous slice of `transforms`
-    grouped by `(asset_id, cast_shadows)`.
+    grouped by `(asset_id, cast_shadows, skinned)`.
   * `MetaBoneMatrix` (64 B, 16 B aligned) — column-major mat4 (Phase 4).
   * `MetaUIVertex` (20 B) & `MetaUIDrawCommand` (28 B) — RmlUi overlay buffers
     (Phase 4).
 * **Durable Command Structs**
   * `MetaCommandType` — `REGISTER_ASSET`, `UNREGISTER_ASSET`, `INSTANTIATE`,
-    `DESTROY`, `HAPTIC`.
+    `DESTROY`, `HAPTIC`, `CREATE_TEXTURE`, `RELEASE_TEXTURE`, `UI_VIEWPORT`,
+    `UI_STATE`.
+  * `MetaUIStateFlags` — `POINTER_OVER`, `TEXT_FOCUS`.
   * `MetaHapticSlot` — `LOW_FREQ`, `HIGH_FREQ`, `BOTH`.
   * `MetaCommand` (16 B) — `type`, `handle_id`, `secondary_id` (asset id or
     packed `(slot << 16) | amplitude_u16`), `payload` (UTF-8 `string_arena`
@@ -46,7 +48,8 @@ internal C++ symbols hidden).
 
 ### `meta_input_event.h` — Canonical Raw Input Schema
 
-* `MetaInputDeviceType` (`KEYBOARD`, `MOUSE`, `GAMEPAD`, `TOUCH`, `VR`, `TEXT`),
+* `MetaInputDeviceType` (`KEYBOARD`, `MOUSE`, `GAMEPAD`, `TOUCH`, `VR`, `TEXT`,
+  `VIEWPORT`), `MetaInputUIFlags` (engine-written `ui_flags`), `MetaMouseMotion`,
   `MetaInputAction` (`RELEASE`, `PRESS`, `REPEAT`, `MOVE`, `SCROLL`),
   `MetaInputModifier`, and canonical enums (`MetaKeyCode` USB-HID aligned,
   `MetaMouseButton`, W3C-aligned `MetaGamepadButton`/`MetaGamepadAxis`,
@@ -99,7 +102,8 @@ internal C++ symbols hidden).
 
 * `FrameBuffer::clear()` — clears state vectors while keeping warmed capacity.
 * `begin_write()` — returns simulation-owned `buffers_[write_idx_]` cleared.
-* `push_command(cmd)` / `push_register_asset(id, uri)` — appends to a lazily
+* `push_command(cmd)` / `push_register_asset(id, uri)` /
+  `push_create_texture(id, w, h, rgba)` — appends to a lazily
   acquired/recycled `CommandChunk` (zero allocations on command-free frames).
 * `commit_write(frame_index)` — populates snapshot pointers, stamps
   `frame_index` on any non-empty `CommandChunk` and pushes it onto atomic
@@ -108,13 +112,13 @@ internal C++ symbols hidden).
 * `poll(out)` — swaps `read_idx_` with `mailbox_` only when `kDirtyBit` is set
   (never flips backward), steals `pending_cmd_head_`, reverses LIFO->FIFO into
   a host-owned pending queue, releases only chunks with
-  `chunk->frame_index <= read_frame`, patches `REGISTER_ASSET` arena offsets,
+  `chunk->frame_index <= read_frame`, patches arena offsets,
   recycles chunks via an SPSC ring, and fills `*out`.
 
 ### `demo_systems.h` / `demo_systems.cpp` — Phase 1 Placeholder Gameplay
 
 * `update_wave_system` — tracks held canonical `MetaKeyCode` keys from
-  `PRESS`/`RELEASE` edge events, integrates wave `phase += travel_speed * dt`
+  `PRESS`/`RELEASE` edge events (ignoring events the UI used), integrates wave `phase += travel_speed * dt`
   incrementally (continuous across speed changes), updates `DemoWave` Y.
 * `update_orbit_system` — advances wrapped `DemoOrbit` angles in local space.
 
@@ -129,6 +133,13 @@ internal C++ symbols hidden).
   `std::filesystem::path`, strips UTF-8 BOM (`EF BB BF`) on line 1, parses and
   validates the entire file into staging vectors first, and commits only if
   every line is valid (clean rollback on any error).
+
+### `worker_pool.h` / `worker_pool.cpp` — Fork/Join Pool
+
+* `WorkerPool::acquire()` — process-wide pool of up to 3 threads, joined when the
+  last owner releases it; null without threads.
+* `try_run(count, grain, fn, context)` — allocation-free parallel for; returns
+  false if another engine is using the pool.
 
 ### `simulation_worker.h` / `simulation_worker.cpp` — Dedicated Simulation Thread
 
@@ -160,6 +171,8 @@ internal C++ symbols hidden).
   `set_fixed_timestep`, `set_interpolation_enabled`, `set_fixed_step_callback`,
   `physics_stats`, `load_wasm_system_bytes`, `load_wasm_system_file`,
   `unload_wasm_system`, `load_wasm_schedule`, `install_wasm_runtime`,
+  `merge_animation_system`, `set_skeleton_bone_order`, `make_ui_system`,
+  `install_ui_system`, `ui_input_state`,
   `wasm_schedule`, `wasm_stage_metadata`, `wasm_stats`, `start_sim_worker`,
   `stop_sim_worker`, and race-free `stats()` snapshot copy.
 
@@ -298,6 +311,33 @@ internal C++ symbols hidden).
   header, adds an unused `memory.size` (otherwise wamrc freezes the memory size
   and the host cannot grow its transfer arena), and stamps the `meta.aot`
   section the runtime requires.
+
+---
+
+## Animation (`src/animation/`)
+
+### `animation_system.h` / `animation_system.cpp` — ozz-animation Backend
+
+* Skeleton and clip loading with truncation-safe archive reads, joint-order
+  mapping, `set_bone_order` and `set_inverse_bind_matrices`.
+* `reserve_ids_from` / `absorb` — additive, transactional scene loading.
+* `advance` then `begin_rigs` / `queue_rig` / `set_rig_offset` /
+  `evaluate_rigs` — two-phase evaluation so bones are laid out per batch.
+
+---
+
+## UI (`src/ui/`)
+
+### `ui_system.h` / `ui_system.cpp` — Headless RmlUi Backend
+
+* `RenderInterface` writing into the frame buffer (CPU transforms and clip
+  masks, texture announcements on first draw) and embedded 8x8 font engine.
+* `process_inputs` — routes events and sets `ui_flags`; `release_all_inputs`,
+  `input_state`.
+* `open_document_file` / `show_document` / `close_document` — lets the scene
+  loader validate documents before committing.
+* Holds one process-wide lock around RmlUi; its log messages are emitted after
+  unlocking.
 
 ---
 

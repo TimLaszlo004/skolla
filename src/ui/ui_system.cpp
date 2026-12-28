@@ -9,12 +9,14 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -322,6 +324,13 @@ Rml::Input::KeyIdentifier translate_key(uint32_t code) noexcept {
         case META_KEY_F10:         return KI_F10;
         case META_KEY_F11:         return KI_F11;
         case META_KEY_F12:         return KI_F12;
+        case META_KEY_INSERT:      return KI_INSERT;
+        case META_KEY_HOME:        return KI_HOME;
+        case META_KEY_PAGE_UP:     return KI_PRIOR;
+        case META_KEY_DELETE:      return KI_DELETE;
+        case META_KEY_END:         return KI_END;
+        case META_KEY_PAGE_DOWN:   return KI_NEXT;
+        case META_KEY_KP_ENTER:    return KI_NUMPADENTER;
         case META_KEY_RIGHT:       return KI_RIGHT;
         case META_KEY_LEFT:        return KI_LEFT;
         case META_KEY_DOWN:        return KI_DOWN;
@@ -340,6 +349,78 @@ Rml::Input::KeyIdentifier translate_key(uint32_t code) noexcept {
     }
 }
 
+/** @brief True if a key pressed while typing belongs to the focused text field. */
+bool key_belongs_to_text_field(uint32_t code, uint32_t mods) noexcept {
+    if (code >= META_KEY_LEFT_CTRL && code <= META_KEY_RIGHT_META) {
+        return true;
+    }
+    const bool command = (mods & (META_MOD_CTRL | META_MOD_META)) != 0u;
+    const bool alt = (mods & META_MOD_ALT) != 0u;
+    if (command && !alt) { // Ctrl+Alt is AltGr, i.e. typing
+        switch (code) {
+            case META_KEY_A: case META_KEY_C: case META_KEY_V: case META_KEY_X:
+            case META_KEY_Y: case META_KEY_Z:
+            case META_KEY_BACKSPACE: case META_KEY_DELETE:
+            case META_KEY_HOME: case META_KEY_END:
+            case META_KEY_LEFT: case META_KEY_RIGHT: case META_KEY_UP: case META_KEY_DOWN:
+                return true;
+            default:
+                return false; // game/application shortcut
+        }
+    }
+    if (alt && !command) {
+        return false;
+    }
+    // USB HID: letters..CapsLock and Insert..keypad; function keys stay out.
+    return (code >= META_KEY_A && code <= 57u) || (code >= META_KEY_INSERT && code <= 100u);
+}
+
+// ---------------------------------------------------------------------------
+// RmlUi is one global library, so every call into it holds g_rml_mutex. Log
+// messages raised meanwhile are queued and emitted after unlocking: no host
+// log callback may run under an engine lock.
+// ---------------------------------------------------------------------------
+std::mutex g_rml_mutex;
+
+struct PendingLog {
+    MetaLogLevel level;
+    std::string  message;
+};
+thread_local std::vector<PendingLog>* t_pending_logs = nullptr;
+
+void emit_log(MetaLogLevel level, const std::string& message) noexcept {
+    ::meta::log::emit(level, __FILE__, __LINE__, "%s", message.c_str());
+}
+
+void ui_log(MetaLogLevel level, const std::string& message) noexcept {
+    if (t_pending_logs == nullptr) {
+        emit_log(level, message);
+        return;
+    }
+    try {
+        t_pending_logs->push_back(PendingLog{level, message});
+    } catch (...) { // out of memory: drop the diagnostic
+    }
+}
+
+class RmlLock {
+public:
+    RmlLock() : lock_(g_rml_mutex) { t_pending_logs = &logs_; }
+    ~RmlLock() {
+        t_pending_logs = nullptr;
+        lock_.unlock();
+        for (const PendingLog& log : logs_) {
+            emit_log(log.level, log.message);
+        }
+    }
+    RmlLock(const RmlLock&) = delete;
+    RmlLock& operator=(const RmlLock&) = delete;
+
+private:
+    std::vector<PendingLog>      logs_;
+    std::unique_lock<std::mutex> lock_;
+};
+
 // ---------------------------------------------------------------------------
 // Process-global RmlUi interfaces (guarded by g_rml_mutex).
 // ---------------------------------------------------------------------------
@@ -351,21 +432,13 @@ public:
     double GetElapsedTime() override { return elapsed_time; }
 
     bool LogMessage(Rml::Log::Type type, const Rml::String& message) override {
-        switch (type) {
-            case Rml::Log::LT_ERROR:
-            case Rml::Log::LT_ASSERT:
-                META_LOG_ERROR("rmlui: %s", message.c_str());
-                break;
-            case Rml::Log::LT_WARNING:
-                META_LOG_WARN("rmlui: %s", message.c_str());
-                break;
-            case Rml::Log::LT_ALWAYS:
-            case Rml::Log::LT_INFO:
-            case Rml::Log::LT_DEBUG:
-            default:
-                META_LOG_INFO("rmlui: %s", message.c_str());
-                break;
+        MetaLogLevel level = META_LOG_LEVEL_INFO;
+        if (type == Rml::Log::LT_ERROR || type == Rml::Log::LT_ASSERT) {
+            level = META_LOG_LEVEL_ERROR;
+        } else if (type == Rml::Log::LT_WARNING) {
+            level = META_LOG_LEVEL_WARN;
         }
+        ui_log(level, "rmlui: " + message);
         return true; // never break into debugger in headless library
     }
 };
@@ -421,19 +494,16 @@ public:
 
 class HeadlessFontEngine final : public Rml::FontEngineInterface {
 public:
-    HeadlessFontEngine() : atlas_rgba_(build_bitmap_font_atlas()) {
-        init_atlas_source_();
-    }
+    HeadlessFontEngine() : atlas_rgba_(build_bitmap_font_atlas()) {}
 
     void Initialize() override {
         if (atlas_rgba_.empty()) {
             atlas_rgba_ = build_bitmap_font_atlas();
         }
-        init_atlas_source_();
     }
 
     void Shutdown() override {
-        atlas_source_ = Rml::CallbackTextureSource{};
+        atlas_sources_.clear();
         metrics_by_size_.clear();
         loaded_faces_.clear();
     }
@@ -503,7 +573,7 @@ public:
         const float top_y = position.y - metrics.ascent;
 
         Rml::TexturedMesh out_mesh;
-        out_mesh.texture = atlas_source_.GetTexture(render_manager);
+        out_mesh.texture = atlas_for_(render_manager);
 
         float cursor_x = position.x;
         size_t pos = 0;
@@ -536,18 +606,15 @@ public:
         return static_cast<int>(std::lround(cursor_x - position.x));
     }
 
-    int GetVersion(Rml::FontFaceHandle /*handle*/) override { return version_; }
+    int GetVersion(Rml::FontFaceHandle /*handle*/) override { return 1; }
 
-    void ReleaseFontResources() override {
-        // Release all per-RenderManager CallbackTexture references before any
-        // RenderManager is destroyed, then re-arm the source for active engines.
-        init_atlas_source_();
-        ++version_;
-    }
+    // Deliberately keeps the atlases: Rml::ReleaseRenderManagers() calls this
+    // for every context, which would re-upload other engines' textures.
+    void ReleaseFontResources() override {}
 
-    void reset_callback_textures() {
-        init_atlas_source_();
-        ++version_;
+    /** @brief Drops one context's atlas texture, leaving other engines' alone. */
+    void release_atlas(Rml::RenderManager* render_manager) {
+        atlas_sources_.erase(render_manager);
     }
 
 private:
@@ -555,13 +622,19 @@ private:
         return std::max(1.0f, std::round(static_cast<float>(px) * 0.6f)) + letter_spacing;
     }
 
-    void init_atlas_source_() {
-        atlas_source_ = Rml::CallbackTextureSource(
-            [this](const Rml::CallbackTextureInterface& iface) -> bool {
-                return iface.GenerateTexture(
-                    Rml::Span<const Rml::byte>(atlas_rgba_.data(), atlas_rgba_.size()),
-                    Rml::Vector2i{kAtlasWidth, kAtlasHeight});
-            });
+    // A source per RenderManager: a CallbackTextureSource can only release
+    // all of its textures at once.
+    Rml::Texture atlas_for_(Rml::RenderManager& render_manager) {
+        auto [it, inserted] = atlas_sources_.try_emplace(&render_manager);
+        if (inserted) {
+            it->second = Rml::CallbackTextureSource(
+                [this](const Rml::CallbackTextureInterface& iface) -> bool {
+                    return iface.GenerateTexture(
+                        Rml::Span<const Rml::byte>(atlas_rgba_.data(), atlas_rgba_.size()),
+                        Rml::Vector2i{kAtlasWidth, kAtlasHeight});
+                });
+        }
+        return it->second.GetTexture(render_manager);
     }
 
     const Rml::FontMetrics& ensure_metrics_(int px) {
@@ -582,14 +655,12 @@ private:
     }
 
     std::vector<uint8_t>                  atlas_rgba_;
-    Rml::CallbackTextureSource            atlas_source_;
+    std::unordered_map<Rml::RenderManager*, Rml::CallbackTextureSource> atlas_sources_;
     std::unordered_map<int, Rml::FontMetrics> metrics_by_size_;
     std::vector<Rml::String>              loaded_faces_;
-    int                                   version_{1};
 };
 
 // Process-wide RmlUi lifecycle state.
-std::mutex                           g_rml_mutex;
 uint32_t                             g_rml_ref_count = 0u;
 uint64_t                             g_next_context_id = 1u;
 std::unique_ptr<MetaSystemInterface> g_system_interface;
@@ -600,6 +671,55 @@ std::unique_ptr<HeadlessFontEngine>  g_font_engine;
 // Per-engine custom Rml::RenderInterface writing directly into FrameBuffer.
 // ---------------------------------------------------------------------------
 
+// Rml::Vertex and MetaUIVertex are both {float2, RGBA8, float2}, and on
+// little-endian targets the RGBA bytes already read as 0xAABBGGRR.
+static_assert(std::endian::native == std::endian::little);
+static_assert(std::is_trivially_copyable_v<Rml::Vertex>);
+static_assert(sizeof(Rml::Vertex) == sizeof(MetaUIVertex));
+static_assert(offsetof(Rml::Vertex, colour) == offsetof(MetaUIVertex, rgba));
+static_assert(offsetof(Rml::Vertex, tex_coord) == offsetof(MetaUIVertex, u));
+
+/** @brief Signed area of (a, b, p); >= 0 means p is inside edge a->b of a hull. */
+float edge_side(Rml::Vector2f a, Rml::Vector2f b, float px, float py) noexcept {
+    return (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+}
+
+/** @brief Monotone-chain convex hull, wound so that edge_side() >= 0 is inside. */
+void convex_hull(std::vector<Rml::Vector2f>& points, std::vector<Rml::Vector2f>& out) {
+    out.clear();
+    std::sort(points.begin(), points.end(), [](Rml::Vector2f a, Rml::Vector2f b) {
+        return a.x < b.x || (a.x == b.x && a.y < b.y);
+    });
+    if (points.size() < 3u) {
+        return;
+    }
+    const auto add = [&out](Rml::Vector2f p, size_t keep) {
+        while (out.size() >= keep && edge_side(out[out.size() - 2u], out.back(), p.x, p.y) <= 0.0f) {
+            out.pop_back();
+        }
+        out.push_back(p);
+    };
+    for (const Rml::Vector2f p : points) {
+        add(p, 2u);
+    }
+    const size_t lower = out.size() + 1u;
+    for (size_t i = points.size() - 1u; i-- > 0u;) {
+        add(points[i], lower);
+    }
+    out.pop_back(); // the last point repeats the first
+}
+
+MetaUIVertex lerp_vertex(const MetaUIVertex& a, const MetaUIVertex& b, float t) noexcept {
+    uint32_t rgba = 0u;
+    for (uint32_t shift = 0u; shift < 32u; shift += 8u) {
+        const float ca = static_cast<float>((a.rgba >> shift) & 0xFFu);
+        const float cb = static_cast<float>((b.rgba >> shift) & 0xFFu);
+        rgba |= static_cast<uint32_t>(std::lround(ca + (cb - ca) * t)) << shift;
+    }
+    return MetaUIVertex{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, rgba,
+                        a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t};
+}
+
 class MetaRenderInterface final : public Rml::RenderInterface {
 public:
     struct RegisteredTextureMeta {
@@ -609,13 +729,21 @@ public:
     };
 
     struct CompiledGeom {
-        std::vector<Rml::Vertex> vertices;
-        std::vector<uint32_t>    indices;
+        std::vector<MetaUIVertex> vertices;
+        std::vector<uint32_t>     indices;
     };
 
-    void set_asset_callbacks(UiAssetRegisterCallback on_reg, UiAssetUnregisterCallback on_unreg) {
-        on_asset_register_ = std::move(on_reg);
-        on_asset_unregister_ = std::move(on_unreg);
+    void set_host_callbacks(UiHostCallbacks callbacks) { host_ = std::move(callbacks); }
+
+    void set_base_directory(const std::string& directory) {
+        base_prefix_ = directory;
+        std::replace(base_prefix_.begin(), base_prefix_.end(), '\\', '/');
+        while (!base_prefix_.empty() && base_prefix_.back() == '/') {
+            base_prefix_.pop_back();
+        }
+        if (!base_prefix_.empty()) {
+            base_prefix_.push_back('/');
+        }
     }
 
     void register_texture_metadata(const std::string& uri, uint32_t asset_id,
@@ -638,6 +766,8 @@ public:
         scissor_w_ = -1;
         scissor_h_ = -1;
         has_transform_ = false;
+        clip_enabled_ = false;
+        clip_count_ = 0u;
     }
 
     void end_frame() noexcept {
@@ -647,16 +777,22 @@ public:
     }
 
     bool get_generated_texture(uint32_t texture_id, UiTextureData& out) const {
-        const auto it = generated_textures_.find(texture_id);
-        if (it == generated_textures_.end()) {
+        const auto it = textures_.find(texture_id);
+        if (it == textures_.end() || !it->second.generated) {
             return false;
         }
-        out = it->second;
+        out.width = it->second.width;
+        out.height = it->second.height;
+        out.rgba_premultiplied = it->second.rgba;
         return true;
     }
 
     uint32_t generated_texture_count() const noexcept {
-        return static_cast<uint32_t>(generated_textures_.size());
+        uint32_t count = 0u;
+        for (const auto& entry : textures_) {
+            count += entry.second.generated ? 1u : 0u;
+        }
+        return count;
     }
 
     Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex> vertices,
@@ -665,7 +801,8 @@ public:
             return 0;
         }
         CompiledGeom geom;
-        geom.vertices.assign(vertices.begin(), vertices.end());
+        geom.vertices.resize(vertices.size());
+        std::memcpy(geom.vertices.data(), vertices.data(), vertices.size() * sizeof(MetaUIVertex));
         geom.indices.reserve(indices.size());
         for (int idx : indices) {
             if (idx < 0 || static_cast<size_t>(idx) >= geom.vertices.size()) {
@@ -687,35 +824,19 @@ public:
         if (it == compiled_geom_.end() || it->second.indices.empty()) {
             return;
         }
-        const CompiledGeom& geom = it->second;
-        const uint32_t base_vertex = static_cast<uint32_t>(out_vertices_->size());
         const uint32_t index_offset = static_cast<uint32_t>(out_indices_->size());
-        const uint32_t index_count = static_cast<uint32_t>(geom.indices.size());
-
-        out_vertices_->reserve(out_vertices_->size() + geom.vertices.size());
-        for (const Rml::Vertex& v : geom.vertices) {
-            float x = v.position.x + translation.x;
-            float y = v.position.y + translation.y;
-            if (has_transform_) {
-                const Rml::Vector4f p = transform_ * Rml::Vector4f{x, y, 0.0f, 1.0f};
-                x = p.x;
-                y = p.y;
-            }
-            const uint32_t rgba =
-                (static_cast<uint32_t>(v.colour.red)   << 0u)  |
-                (static_cast<uint32_t>(v.colour.green) << 8u)  |
-                (static_cast<uint32_t>(v.colour.blue)  << 16u) |
-                (static_cast<uint32_t>(v.colour.alpha) << 24u);
-
-            out_vertices_->push_back(MetaUIVertex{x, y, rgba, v.tex_coord.x, v.tex_coord.y});
+        if (clip_enabled_ && clip_count_ > 0u) {
+            append_clipped_(it->second, translation);
+        } else {
+            append_(it->second, translation);
         }
-
-        out_indices_->reserve(out_indices_->size() + geom.indices.size());
-        for (const uint32_t idx : geom.indices) {
-            out_indices_->push_back(base_vertex + idx);
+        const uint32_t index_count = static_cast<uint32_t>(out_indices_->size()) - index_offset;
+        if (index_count == 0u) {
+            return;
         }
 
         const uint32_t tex_id = static_cast<uint32_t>(texture);
+        announce_(tex_id);
         const int32_t sx = scissor_enabled_ ? scissor_x_ : 0;
         const int32_t sy = scissor_enabled_ ? scissor_y_ : 0;
         const int32_t sw = scissor_enabled_ ? scissor_w_ : -1;
@@ -749,55 +870,74 @@ public:
 
     Rml::TextureHandle LoadTexture(Rml::Vector2i& texture_dimensions,
                                    const Rml::String& source) override {
+        const std::string uri =
+            !base_prefix_.empty() && source.starts_with(base_prefix_)
+                ? std::string(source.substr(base_prefix_.size()))
+                : std::string(source);
+
+        uint32_t id = 0u;
         // 1) Check explicitly pre-registered texture metadata first (zero disk I/O).
-        const auto meta_it = registered_meta_.find(source);
+        auto meta_it = registered_meta_.find(source);
+        if (meta_it == registered_meta_.end()) {
+            meta_it = registered_meta_.find(uri);
+        }
         if (meta_it != registered_meta_.end()) {
             texture_dimensions = Rml::Vector2i{meta_it->second.width, meta_it->second.height};
-            const uint32_t id = meta_it->second.asset_id;
-            external_textures_.emplace(id, source);
-            if (on_asset_register_) {
-                on_asset_register_(id, source);
+            id = meta_it->second.asset_id;
+        } else {
+            // 2) Lightweight header peek on disk (PNG / BMP) to stay non-blocking.
+            int32_t w = 0;
+            int32_t h = 0;
+            if (!peek_image_dimensions(source, w, h)) {
+                return 0;
             }
-            return static_cast<Rml::TextureHandle>(id);
+            texture_dimensions = Rml::Vector2i{w, h};
+            id = next_external_texture_id_++;
         }
-
-        // 2) Lightweight header peek on disk (PNG / BMP) to stay non-blocking.
-        int32_t w = 0;
-        int32_t h = 0;
-        if (!peek_image_dimensions(source, w, h)) {
-            return 0;
-        }
-        texture_dimensions = Rml::Vector2i{w, h};
-        const uint32_t id = next_external_texture_id_++;
-        external_textures_.emplace(id, source);
-        if (on_asset_register_) {
-            on_asset_register_(id, source);
-        }
+        Texture entry;
+        entry.width = static_cast<uint32_t>(texture_dimensions.x);
+        entry.height = static_cast<uint32_t>(texture_dimensions.y);
+        entry.uri = uri;
+        textures_.try_emplace(id, std::move(entry));
         return static_cast<Rml::TextureHandle>(id);
     }
 
     Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> source,
                                        Rml::Vector2i source_dimensions) override {
-        if (source.empty() || source_dimensions.x <= 0 || source_dimensions.y <= 0) {
+        if (source_dimensions.x <= 0 || source_dimensions.y <= 0 ||
+            source_dimensions.x > 0xFFFF || source_dimensions.y > 0xFFFF ||
+            source.size() != static_cast<size_t>(source_dimensions.x) *
+                                 static_cast<size_t>(source_dimensions.y) * 4u) {
             return 0;
         }
+        Texture entry;
+        entry.generated = true;
+        entry.width = static_cast<uint32_t>(source_dimensions.x);
+        entry.height = static_cast<uint32_t>(source_dimensions.y);
+        entry.rgba.assign(source.begin(), source.end());
         const uint32_t id = next_generated_texture_id_++;
-        UiTextureData data;
-        data.width = static_cast<uint32_t>(source_dimensions.x);
-        data.height = static_cast<uint32_t>(source_dimensions.y);
-        data.rgba_premultiplied.assign(source.begin(), source.end());
-        generated_textures_.emplace(id, std::move(data));
+        textures_.emplace(id, std::move(entry));
         return static_cast<Rml::TextureHandle>(id);
     }
 
     void ReleaseTexture(Rml::TextureHandle texture) override {
         const uint32_t id = static_cast<uint32_t>(texture);
-        if (generated_textures_.erase(id) > 0u) {
+        const auto it = textures_.find(id);
+        if (it == textures_.end()) {
             return;
         }
-        if (external_textures_.erase(id) > 0u && on_asset_unregister_) {
-            on_asset_unregister_(id);
+        if (it->second.announced) {
+            const auto& release = it->second.generated ? host_.release_texture
+                                                       : host_.unregister_asset;
+            if (release) {
+                try {
+                    release(id);
+                } catch (...) {
+                    ui_log(META_LOG_LEVEL_ERROR, "ui: failed to queue a texture release");
+                }
+            }
         }
+        textures_.erase(it);
     }
 
     void EnableScissorRegion(bool enable) override {
@@ -820,7 +960,142 @@ public:
         }
     }
 
+    // RmlUi clips transformed and rounded containers with a mask. Masks are
+    // applied here, by clipping triangles, so hosts need no stencil support.
+    void EnableClipMask(bool enable) override { clip_enabled_ = enable; }
+
+    void RenderToClipMask(Rml::ClipMaskOperation operation,
+                          Rml::CompiledGeometryHandle geometry,
+                          Rml::Vector2f translation) override {
+        if (operation != Rml::ClipMaskOperation::Intersect) {
+            clip_count_ = 0u;
+        }
+        if (operation == Rml::ClipMaskOperation::SetInverse) {
+            return; // only used by box shadows, which need render layers
+        }
+        const auto it = compiled_geom_.find(geometry);
+        if (it == compiled_geom_.end()) {
+            return;
+        }
+        clip_source_ = it->second.vertices;
+        transform_vertices_(clip_source_.data(), clip_source_.size(), translation);
+        hull_points_.clear();
+        for (const MetaUIVertex& v : clip_source_) {
+            hull_points_.push_back(Rml::Vector2f{v.x, v.y});
+        }
+        if (clip_polygons_.size() == clip_count_) {
+            clip_polygons_.emplace_back();
+        }
+        convex_hull(hull_points_, clip_polygons_[clip_count_]);
+        ++clip_count_;
+    }
+
 private:
+    struct Texture {
+        bool                 generated = false;
+        bool                 announced = false; // the host has been told about it
+        uint32_t             width = 0;
+        uint32_t             height = 0;
+        std::string          uri;  // external images
+        std::vector<uint8_t> rgba; // generated textures
+    };
+
+    void announce_(uint32_t id) noexcept {
+        const auto it = id != 0u ? textures_.find(id) : textures_.end();
+        if (it == textures_.end() || it->second.announced) {
+            return;
+        }
+        Texture& texture = it->second;
+        try {
+            if (texture.generated) {
+                if (!host_.create_texture) return;
+                host_.create_texture(id, texture.width, texture.height, texture.rgba.data());
+            } else {
+                if (!host_.register_asset) return;
+                host_.register_asset(id, texture.uri);
+            }
+            texture.announced = true;
+        } catch (...) { // retried by the next frame that draws it
+            ui_log(META_LOG_LEVEL_ERROR, "ui: failed to queue a texture for the host");
+        }
+    }
+
+    void transform_vertices_(MetaUIVertex* vertices, size_t count,
+                             Rml::Vector2f translation) const noexcept {
+        for (size_t i = 0; i < count; ++i) {
+            MetaUIVertex& v = vertices[i];
+            v.x += translation.x;
+            v.y += translation.y;
+            if (has_transform_) {
+                const Rml::Vector4f p = transform_ * Rml::Vector4f{v.x, v.y, 0.0f, 1.0f};
+                const float w = std::max(p.w, 1e-6f); // perspective divide
+                v.x = p.x / w;
+                v.y = p.y / w;
+            }
+        }
+    }
+
+    // No exact-size reserve() here: it would defeat geometric growth and copy
+    // the whole frame once per draw call.
+    void append_(const CompiledGeom& geom, Rml::Vector2f translation) {
+        const size_t vertex_base = out_vertices_->size();
+        out_vertices_->insert(out_vertices_->end(), geom.vertices.begin(), geom.vertices.end());
+        transform_vertices_(out_vertices_->data() + vertex_base, geom.vertices.size(),
+                            translation);
+
+        const size_t index_base = out_indices_->size();
+        out_indices_->resize(index_base + geom.indices.size());
+        uint32_t* indices = out_indices_->data() + index_base;
+        for (size_t i = 0; i < geom.indices.size(); ++i) {
+            indices[i] = static_cast<uint32_t>(vertex_base) + geom.indices[i];
+        }
+    }
+
+    /** @brief Sutherland-Hodgman clip of each triangle against every mask polygon. */
+    void append_clipped_(const CompiledGeom& geom, Rml::Vector2f translation) {
+        clip_source_ = geom.vertices;
+        transform_vertices_(clip_source_.data(), clip_source_.size(), translation);
+
+        for (size_t t = 0; t + 2u < geom.indices.size(); t += 3u) {
+            poly_.assign({clip_source_[geom.indices[t]], clip_source_[geom.indices[t + 1u]],
+                          clip_source_[geom.indices[t + 2u]]});
+            for (size_t c = 0; c < clip_count_ && !poly_.empty(); ++c) {
+                const std::vector<Rml::Vector2f>& hull = clip_polygons_[c];
+                if (hull.size() < 3u) {
+                    poly_.clear(); // a mask without area hides everything
+                }
+                for (size_t e = 0; e < hull.size() && !poly_.empty(); ++e) {
+                    const Rml::Vector2f a = hull[e];
+                    const Rml::Vector2f b = hull[(e + 1u) % hull.size()];
+                    clipped_.clear();
+                    for (size_t i = 0; i < poly_.size(); ++i) {
+                        const MetaUIVertex& cur = poly_[i];
+                        const MetaUIVertex& next = poly_[(i + 1u) % poly_.size()];
+                        const float d_cur = edge_side(a, b, cur.x, cur.y);
+                        const float d_next = edge_side(a, b, next.x, next.y);
+                        if (d_cur >= 0.0f) {
+                            clipped_.push_back(cur);
+                        }
+                        if ((d_cur >= 0.0f) != (d_next >= 0.0f)) {
+                            clipped_.push_back(lerp_vertex(cur, next, d_cur / (d_cur - d_next)));
+                        }
+                    }
+                    poly_.swap(clipped_);
+                }
+            }
+            if (poly_.size() < 3u) {
+                continue;
+            }
+            const uint32_t base = static_cast<uint32_t>(out_vertices_->size());
+            out_vertices_->insert(out_vertices_->end(), poly_.begin(), poly_.end());
+            for (uint32_t i = 2u; i < static_cast<uint32_t>(poly_.size()); ++i) {
+                out_indices_->push_back(base);
+                out_indices_->push_back(base + i - 1u);
+                out_indices_->push_back(base + i);
+            }
+        }
+    }
+
     std::vector<MetaUIVertex>*      out_vertices_{nullptr};
     std::vector<uint32_t>*          out_indices_{nullptr};
     std::vector<MetaUIDrawCommand>* out_commands_{nullptr};
@@ -833,6 +1108,14 @@ private:
     bool          has_transform_{false};
     Rml::Matrix4f transform_{Rml::Matrix4f::Identity()};
 
+    bool                                    clip_enabled_{false};
+    size_t                                  clip_count_{0};
+    std::vector<std::vector<Rml::Vector2f>> clip_polygons_; // first clip_count_ are active
+    std::vector<Rml::Vector2f>              hull_points_;
+    std::vector<MetaUIVertex>               clip_source_;
+    std::vector<MetaUIVertex>               poly_;
+    std::vector<MetaUIVertex>               clipped_;
+
     Rml::CompiledGeometryHandle                                next_geom_handle_{1};
     std::unordered_map<Rml::CompiledGeometryHandle, CompiledGeom> compiled_geom_;
 
@@ -841,12 +1124,11 @@ private:
     uint32_t next_generated_texture_id_{0x80000001u};
     uint32_t next_external_texture_id_{0x40000001u};
 
-    std::unordered_map<uint32_t, UiTextureData>         generated_textures_;
-    std::unordered_map<uint32_t, std::string>           external_textures_;
+    std::unordered_map<uint32_t, Texture>                  textures_;
     std::unordered_map<std::string, RegisteredTextureMeta> registered_meta_;
+    std::string                                            base_prefix_;
 
-    UiAssetRegisterCallback   on_asset_register_;
-    UiAssetUnregisterCallback on_asset_unregister_;
+    UiHostCallbacks host_;
 };
 
 // Event listener bridging RmlUi DOM events into a deferred callback queue
@@ -862,18 +1144,30 @@ public:
         queue_.emplace_back(event.GetType(), element_id_);
     }
 
+    // RmlUi destroys elements whenever the DOM changes: track ours.
+    void OnAttach(Rml::Element* element) override { element_ = element; }
+    void OnDetach(Rml::Element* /*element*/) override { element_ = nullptr; }
+
+    [[nodiscard]] Rml::Element* element() const noexcept { return element_; }
+
 private:
-    Queue&      queue_;
-    std::string element_id_;
+    Queue&        queue_;
+    std::string   element_id_;
+    Rml::Element* element_{nullptr};
 };
 
 } // namespace
 
 struct UiSystem::Impl {
     struct BoundListener {
-        Rml::Element*                        element = nullptr;
-        std::string                          event_type;
+        std::string                            event_type;
         std::unique_ptr<DeferredEventListener> listener;
+    };
+
+    /** @brief A held key, mouse button or finger and the flags its press got. */
+    struct Held {
+        uint32_t id;
+        uint32_t flags;
     };
 
     std::unique_ptr<MetaRenderInterface> render_interface;
@@ -890,11 +1184,19 @@ struct UiSystem::Impl {
     UiEventCallback                                 event_callback;
     UiStats                                         stats{};
 
+    std::vector<Held> held_keys;
+    std::vector<Held> held_buttons;
+    std::vector<Held> touches; // flags != 0: the finger is forwarded to RmlUi
+    int               mouse_x{0};
+    int               mouse_y{0};
+    bool              mouse_known{false};
+    uint32_t          input_state{0};
+
     Impl(int32_t width, int32_t height, float dp)
         : viewport_w(std::max(1, width)),
           viewport_h(std::max(1, height)),
           dp_ratio((std::isfinite(dp) && dp > 0.0f) ? dp : 1.0f) {
-        std::lock_guard<std::mutex> lock(g_rml_mutex);
+        RmlLock lock;
         if (g_rml_ref_count == 0u) {
             g_system_interface = std::make_unique<MetaSystemInterface>();
             g_file_interface = std::make_unique<MetaFileInterface>();
@@ -903,7 +1205,7 @@ struct UiSystem::Impl {
             Rml::SetFileInterface(g_file_interface.get());
             Rml::SetFontEngineInterface(g_font_engine.get());
             if (!Rml::Initialise()) {
-                META_LOG_ERROR("rmlui: Rml::Initialise() failed");
+                ui_log(META_LOG_LEVEL_ERROR, "rmlui: Rml::Initialise() failed");
                 g_font_engine.reset();
                 g_file_interface.reset();
                 g_system_interface.reset();
@@ -917,7 +1219,7 @@ struct UiSystem::Impl {
         context = Rml::CreateContext(context_name, Rml::Vector2i{viewport_w, viewport_h},
                                      render_interface.get());
         if (context == nullptr) {
-            META_LOG_ERROR("rmlui: Rml::CreateContext('%s') failed", context_name.c_str());
+            ui_log(META_LOG_LEVEL_ERROR, "rmlui: Rml::CreateContext('" + context_name + "') failed");
         } else {
             context->SetDensityIndependentPixelRatio(dp_ratio);
             context->SetDefaultScrollBehavior(Rml::ScrollBehavior::Instant, 1.0f);
@@ -925,17 +1227,19 @@ struct UiSystem::Impl {
     }
 
     ~Impl() {
-        std::lock_guard<std::mutex> lock(g_rml_mutex);
+        RmlLock lock;
         detach_all_listeners_locked();
+        Rml::RenderManager* render_manager = nullptr;
         if (context != nullptr) {
+            render_manager = &context->GetRenderManager();
             context->UnloadAllDocuments();
             Rml::RemoveContext(context_name);
             context = nullptr;
         }
         // Release callback textures and unused render managers BEFORE destroying
         // this context's RenderInterface (required by Rml::CreateContext contract).
-        if (g_font_engine) {
-            g_font_engine->reset_callback_textures();
+        if (g_font_engine && render_manager != nullptr) {
+            g_font_engine->release_atlas(render_manager);
         }
         Rml::ReleaseRenderManagers();
         render_interface.reset();
@@ -953,8 +1257,8 @@ struct UiSystem::Impl {
 
     void detach_all_listeners_locked() {
         for (BoundListener& b : listeners) {
-            if (b.element != nullptr && b.listener) {
-                b.element->RemoveEventListener(b.event_type, b.listener.get());
+            if (Rml::Element* element = b.listener->element()) {
+                element->RemoveEventListener(b.event_type, b.listener.get());
             }
         }
         listeners.clear();
@@ -975,6 +1279,289 @@ struct UiSystem::Impl {
         return nullptr;
     }
 
+    void set_viewport_locked(int32_t width, int32_t height, float dp) {
+        viewport_w = width;
+        viewport_h = height;
+        dp_ratio = dp;
+        if (context != nullptr) {
+            context->SetDimensions(Rml::Vector2i{width, height});
+            context->SetDensityIndependentPixelRatio(dp);
+        }
+    }
+
+    // ---- Pointer and focus queries ----
+
+    /** @brief True if the element can be seen or interacted with. */
+    bool paints_or_reacts(Rml::Element* element) const {
+        const Rml::String& tag = element->GetTagName();
+        if (tag == "button" || tag == "input" || tag == "select" || tag == "textarea" ||
+            tag == "a" || tag == "img" || tag == "handle") {
+            return true;
+        }
+        const auto& style = element->GetComputedValues();
+        if (style.tab_index() == Rml::Style::TabIndex::Auto ||
+            (style.drag() != Rml::Style::Drag::None && style.drag() != Rml::Style::Drag::Block)) {
+            return true;
+        }
+        for (const BoundListener& b : listeners) {
+            if (b.listener->element() == element) {
+                return true;
+            }
+        }
+        for (const auto& attribute : element->GetAttributes()) {
+            if (attribute.first.starts_with("data-event-") || attribute.first.starts_with("on")) {
+                return true;
+            }
+        }
+        const auto scrolls = [](Rml::Style::Overflow o) {
+            return o == Rml::Style::Overflow::Auto || o == Rml::Style::Overflow::Scroll;
+        };
+        if ((scrolls(style.overflow_y()) &&
+             element->GetScrollHeight() > element->GetClientHeight() + 0.5f) ||
+            (scrolls(style.overflow_x()) &&
+             element->GetScrollWidth() > element->GetClientWidth() + 0.5f)) {
+            return true;
+        }
+        if (style.opacity() <= 0.0f) {
+            return false;
+        }
+        return style.background_color().alpha > 0 || style.has_decorator() ||
+               (style.border_top_width() > 0.0f && style.border_top_color().alpha > 0) ||
+               (style.border_right_width() > 0.0f && style.border_right_color().alpha > 0) ||
+               (style.border_bottom_width() > 0.0f && style.border_bottom_color().alpha > 0) ||
+               (style.border_left_width() > 0.0f && style.border_left_color().alpha > 0);
+    }
+
+    /**
+     * @brief Does the UI occupy this point? Full-screen transparent bodies and
+     *        layout wrappers do not; meta-pointer="block|pass" overrides.
+     */
+    bool is_solid(Rml::Element* element) const {
+        const Rml::Element* root = context->GetRootElement();
+        for (; element != nullptr && element != root; element = element->GetParentNode()) {
+            const Rml::String mode = element->GetAttribute<Rml::String>("meta-pointer", "");
+            if (mode == "block") return true;
+            if (mode == "pass") return false;
+            if (paints_or_reacts(element)) return true;
+        }
+        return false;
+    }
+
+    bool solid_at(float x, float y) const {
+        return is_solid(context->GetElementAtPoint(Rml::Vector2f{x, y}));
+    }
+
+    // The hover element is RmlUi's own hit test of the cursor.
+    bool mouse_over_ui() const { return mouse_known && is_solid(context->GetHoverElement()); }
+
+    bool text_field_focused() const {
+        Rml::Element* focus = context->GetFocusElement();
+        if (focus == nullptr) {
+            return false;
+        }
+        const Rml::String& tag = focus->GetTagName();
+        if (tag != "textarea") {
+            if (tag != "input") {
+                return false;
+            }
+            const Rml::String type = focus->GetAttribute<Rml::String>("type", "text");
+            if (type == "checkbox" || type == "radio" || type == "range" || type == "button" ||
+                type == "submit") {
+                return false;
+            }
+        }
+        return focus->IsVisible(true);
+    }
+
+    void blur_text_field() {
+        if (text_field_focused()) {
+            context->GetFocusElement()->Blur();
+        }
+    }
+
+    // ---- Press/release ownership ----
+
+    static Held* find_held(std::vector<Held>& list, uint32_t id) noexcept {
+        for (Held& h : list) {
+            if (h.id == id) return &h;
+        }
+        return nullptr;
+    }
+
+    /** @brief Records a press; repeats also carry the original press's flags. */
+    static uint32_t hold(std::vector<Held>& list, uint32_t id, uint32_t flags) {
+        if (const Held* h = find_held(list, id)) {
+            return flags | h->flags;
+        }
+        list.push_back(Held{id, flags});
+        return flags;
+    }
+
+    /** @brief Forgets a press and returns its flags, which its release carries. */
+    static uint32_t take(std::vector<Held>& list, uint32_t id) noexcept {
+        Held* h = find_held(list, id);
+        if (h == nullptr) {
+            return 0u;
+        }
+        const uint32_t flags = h->flags;
+        *h = list.back();
+        list.pop_back();
+        return flags;
+    }
+
+    static uint32_t union_flags(const std::vector<Held>& list) noexcept {
+        uint32_t flags = 0u;
+        for (const Held& h : list) {
+            flags |= h.flags;
+        }
+        return flags;
+    }
+
+    // ---- Input routing: each returns the event's MetaInputUIFlags ----
+
+    uint32_t route_key(const MetaInputEvent& ev) {
+        const Rml::Input::KeyIdentifier key = translate_key(ev.code);
+        const int mods = translate_modifiers(ev.modifiers);
+        if (ev.action == META_INPUT_ACTION_RELEASE) {
+            context->ProcessKeyUp(key, mods);
+            ++stats.events_processed;
+            return take(held_keys, ev.code);
+        }
+        if (ev.action != META_INPUT_ACTION_PRESS && ev.action != META_INPUT_ACTION_REPEAT) {
+            return 0u;
+        }
+        const bool typing = text_field_focused();
+        const bool escape = ev.code == META_KEY_ESCAPE;
+        uint32_t flags = 0u;
+        if (typing && (escape || key_belongs_to_text_field(ev.code, ev.modifiers))) {
+            flags |= META_INPUT_UI_TEXT;
+        }
+        if (!context->ProcessKeyDown(key, mods)) {
+            flags |= META_INPUT_UI_HANDLED;
+        }
+        if (typing && escape) {
+            blur_text_field(); // Escape leaves the text box
+        }
+        ++stats.events_processed;
+        return hold(held_keys, ev.code, flags);
+    }
+
+    uint32_t route_text(const MetaInputEvent& ev) {
+        const uint32_t cp = ev.code;
+        if (cp == 0u || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+            return 0u;
+        }
+        uint32_t flags = text_field_focused() ? uint32_t{META_INPUT_UI_TEXT} : 0u;
+        if (!context->ProcessTextInput(static_cast<Rml::Character>(cp))) {
+            flags |= META_INPUT_UI_HANDLED;
+        }
+        ++stats.events_processed;
+        return flags;
+    }
+
+    uint32_t route_mouse(const MetaInputEvent& ev) {
+        const int mods = translate_modifiers(ev.modifiers);
+        const bool finite = std::isfinite(ev.analog_x) && std::isfinite(ev.analog_y);
+        switch (ev.action) {
+            case META_INPUT_ACTION_MOVE: {
+                if (!finite || ev.code == META_MOUSE_MOTION_RELATIVE) {
+                    return 0u;
+                }
+                mouse_x = static_cast<int>(std::lround(ev.analog_x));
+                mouse_y = static_cast<int>(std::lround(ev.analog_y));
+                mouse_known = true;
+                context->ProcessMouseMove(mouse_x, mouse_y, mods);
+                ++stats.events_processed;
+                if (!held_buttons.empty()) {
+                    return union_flags(held_buttons); // a drag stays with its owner
+                }
+                return mouse_over_ui() ? uint32_t{META_INPUT_UI_POINTER} : 0u;
+            }
+            case META_INPUT_ACTION_PRESS: {
+                const bool over = mouse_over_ui();
+                context->ProcessMouseButtonDown(static_cast<int>(ev.code), mods);
+                if (!over) {
+                    blur_text_field(); // clicking the game world leaves the text box
+                }
+                ++stats.events_processed;
+                return hold(held_buttons, ev.code, over ? uint32_t{META_INPUT_UI_POINTER} : 0u);
+            }
+            case META_INPUT_ACTION_RELEASE: {
+                context->ProcessMouseButtonUp(static_cast<int>(ev.code), mods);
+                ++stats.events_processed;
+                return take(held_buttons, ev.code);
+            }
+            case META_INPUT_ACTION_SCROLL: {
+                if (!finite) {
+                    return 0u;
+                }
+                uint32_t flags = mouse_over_ui() ? uint32_t{META_INPUT_UI_POINTER} : 0u;
+                if (!context->ProcessMouseWheel(Rml::Vector2f{ev.analog_x, ev.analog_y}, mods)) {
+                    flags |= META_INPUT_UI_HANDLED;
+                }
+                ++stats.events_processed;
+                return flags;
+            }
+            default:
+                return 0u;
+        }
+    }
+
+    // RmlUi emulates one mouse from touches, so only fingers that start on the
+    // UI are forwarded: a second finger on the game cannot disturb a UI gesture.
+    uint32_t route_touch(const MetaInputEvent& ev) {
+        if (!std::isfinite(ev.analog_x) || !std::isfinite(ev.analog_y)) {
+            return 0u;
+        }
+        const int mods = translate_modifiers(ev.modifiers);
+        const uint32_t finger = ev.device_instance_id;
+        const Rml::TouchList list{Rml::Touch{static_cast<Rml::TouchId>(finger),
+                                             Rml::Vector2f{ev.analog_x, ev.analog_y}}};
+        const Held* held = find_held(touches, finger);
+        if (ev.action == META_INPUT_ACTION_PRESS && held == nullptr) {
+            const bool over = solid_at(ev.analog_x, ev.analog_y);
+            if (over) {
+                context->ProcessTouchStart(list, mods);
+            } else if (union_flags(touches) == 0u) {
+                blur_text_field();
+            }
+            ++stats.events_processed;
+            return hold(touches, finger, over ? uint32_t{META_INPUT_UI_POINTER} : 0u);
+        }
+        if (held == nullptr) {
+            return 0u;
+        }
+        if (ev.action == META_INPUT_ACTION_RELEASE) {
+            const uint32_t flags = take(touches, finger);
+            if (flags != 0u) {
+                context->ProcessTouchEnd(list, mods);
+                if (union_flags(touches) == 0u && held_buttons.empty()) {
+                    context->ProcessMouseLeave(); // touch screens have no hover
+                }
+            }
+            ++stats.events_processed;
+            return flags;
+        }
+        const uint32_t flags = held->flags;
+        if (flags != 0u) {
+            context->ProcessTouchMove(list, mods);
+        }
+        ++stats.events_processed;
+        return flags;
+    }
+
+    void refresh_input_state_locked() {
+        uint32_t state = 0u;
+        if (union_flags(held_buttons) != 0u || union_flags(touches) != 0u ||
+            (held_buttons.empty() && mouse_over_ui())) {
+            state |= META_UI_POINTER_OVER;
+        }
+        if (text_field_focused()) {
+            state |= META_UI_TEXT_FOCUS;
+        }
+        input_state = state;
+    }
+
     void flush_pending_events(DeferredEventListener::Queue& local_events, UiEventCallback& cb_copy) {
         for (const auto& [ev_type, el_id] : local_events) {
             if (cb_copy) {
@@ -990,19 +1577,14 @@ UiSystem::UiSystem(int32_t width, int32_t height, float dp_ratio)
 UiSystem::~UiSystem() = default;
 
 void UiSystem::set_viewport(int32_t width, int32_t height, float dp_ratio) {
-    if (width <= 0 || height <= 0 || !std::isfinite(dp_ratio) || !(dp_ratio > 0.0f)) {
+    if (width <= 0 || height <= 0 || width > 0xFFFF || height > 0xFFFF ||
+        !std::isfinite(dp_ratio) || !(dp_ratio > 0.0f)) {
         META_LOG_WARN("ui: rejected invalid viewport (%d x %d, dp=%f)", width, height,
                       static_cast<double>(dp_ratio));
         return;
     }
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
-    impl_->viewport_w = width;
-    impl_->viewport_h = height;
-    impl_->dp_ratio = dp_ratio;
-    if (impl_->context != nullptr) {
-        impl_->context->SetDimensions(Rml::Vector2i{width, height});
-        impl_->context->SetDensityIndependentPixelRatio(dp_ratio);
-    }
+    RmlLock lock;
+    impl_->set_viewport_locked(width, height, dp_ratio);
 }
 
 void UiSystem::get_viewport(int32_t& width, int32_t& height, float& dp_ratio) const noexcept {
@@ -1011,59 +1593,88 @@ void UiSystem::get_viewport(int32_t& width, int32_t& height, float& dp_ratio) co
     dp_ratio = impl_->dp_ratio;
 }
 
-void UiSystem::set_asset_callbacks(UiAssetRegisterCallback on_register,
-                                   UiAssetUnregisterCallback on_unregister) {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+void UiSystem::set_host_callbacks(UiHostCallbacks callbacks) {
+    RmlLock lock;
     if (impl_->render_interface) {
-        impl_->render_interface->set_asset_callbacks(std::move(on_register),
-                                                     std::move(on_unregister));
+        impl_->render_interface->set_host_callbacks(std::move(callbacks));
+    }
+}
+
+void UiSystem::set_base_directory(const std::string& directory) {
+    RmlLock lock;
+    if (impl_->render_interface) {
+        impl_->render_interface->set_base_directory(directory);
     }
 }
 
 void UiSystem::register_texture_metadata(const std::string& uri, uint32_t asset_id,
                                          int32_t width, int32_t height) {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     if (impl_->render_interface) {
         impl_->render_interface->register_texture_metadata(uri, asset_id, width, height);
     }
 }
 
 bool UiSystem::load_font_face(const std::string& path, bool fallback) {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     if (impl_->context == nullptr) {
         return false;
     }
     return Rml::LoadFontFace(path, fallback);
 }
 
-bool UiSystem::load_document_file(const std::string& path, bool show) {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+UiDocumentHandle UiSystem::open_document_file(const std::string& path) {
+    RmlLock lock;
     if (impl_->context == nullptr || path.empty()) {
-        return false;
+        return nullptr;
     }
     g_system_interface->elapsed_time = impl_->elapsed_time;
     Rml::ElementDocument* doc = impl_->context->LoadDocument(path);
     if (doc == nullptr) {
-        META_LOG_ERROR("ui: failed to load RML document '%s'", path.c_str());
+        ui_log(META_LOG_LEVEL_ERROR, "ui: failed to load RML document '" + path + "'");
+        return nullptr;
+    }
+    impl_->stats.document_count = static_cast<uint32_t>(impl_->context->GetNumDocuments());
+    return doc;
+}
+
+void UiSystem::show_document(UiDocumentHandle document) {
+    RmlLock lock;
+    if (document != nullptr) {
+        static_cast<Rml::ElementDocument*>(document)->Show();
+    }
+}
+
+void UiSystem::close_document(UiDocumentHandle document) {
+    RmlLock lock;
+    if (document != nullptr && impl_->context != nullptr) {
+        static_cast<Rml::ElementDocument*>(document)->Close();
+        impl_->context->Update(); // destroys it
+        impl_->stats.document_count = static_cast<uint32_t>(impl_->context->GetNumDocuments());
+    }
+}
+
+bool UiSystem::load_document_file(const std::string& path, bool show) {
+    const UiDocumentHandle document = open_document_file(path);
+    if (document == nullptr) {
         return false;
     }
     if (show) {
-        doc->Show();
+        show_document(document);
     }
-    impl_->stats.document_count = static_cast<uint32_t>(impl_->context->GetNumDocuments());
     return true;
 }
 
 bool UiSystem::load_document_rml(const std::string& rml, const std::string& source_url,
                                  bool show) {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     if (impl_->context == nullptr || rml.empty()) {
         return false;
     }
     g_system_interface->elapsed_time = impl_->elapsed_time;
     Rml::ElementDocument* doc = impl_->context->LoadDocumentFromMemory(rml, source_url);
     if (doc == nullptr) {
-        META_LOG_ERROR("ui: failed to parse RML document '%s'", source_url.c_str());
+        ui_log(META_LOG_LEVEL_ERROR, "ui: failed to parse RML document '" + source_url + "'");
         return false;
     }
     if (show) {
@@ -1074,7 +1685,7 @@ bool UiSystem::load_document_rml(const std::string& rml, const std::string& sour
 }
 
 void UiSystem::unload_all_documents() {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     impl_->detach_all_listeners_locked();
     if (impl_->context != nullptr) {
         impl_->context->UnloadAllDocuments();
@@ -1084,7 +1695,7 @@ void UiSystem::unload_all_documents() {
 }
 
 bool UiSystem::set_element_text(const std::string& element_id, const std::string& rml_or_text) {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     Rml::Element* el = impl_->find_element_locked(element_id);
     if (el == nullptr) {
         return false;
@@ -1094,7 +1705,7 @@ bool UiSystem::set_element_text(const std::string& element_id, const std::string
 }
 
 std::string UiSystem::get_element_text(const std::string& element_id) const {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     Rml::Element* el = impl_->find_element_locked(element_id);
     if (el == nullptr) {
         return {};
@@ -1103,7 +1714,7 @@ std::string UiSystem::get_element_text(const std::string& element_id) const {
 }
 
 std::string UiSystem::get_input_value(const std::string& element_id) const {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     Rml::Element* el = impl_->find_element_locked(element_id);
     if (el == nullptr) {
         return {};
@@ -1116,7 +1727,7 @@ std::string UiSystem::get_input_value(const std::string& element_id) const {
 
 bool UiSystem::set_element_property(const std::string& element_id, const std::string& property,
                                     const std::string& value) {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     Rml::Element* el = impl_->find_element_locked(element_id);
     if (el == nullptr) {
         return false;
@@ -1126,7 +1737,7 @@ bool UiSystem::set_element_property(const std::string& element_id, const std::st
 
 bool UiSystem::get_element_scroll(const std::string& element_id,
                                   float& out_scroll_left, float& out_scroll_top) const {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     Rml::Element* el = impl_->find_element_locked(element_id);
     if (el == nullptr) {
         return false;
@@ -1137,23 +1748,27 @@ bool UiSystem::get_element_scroll(const std::string& element_id,
 }
 
 void UiSystem::set_event_callback(UiEventCallback cb) {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     impl_->event_callback = std::move(cb);
 }
 
 bool UiSystem::bind_event(const std::string& element_id, const std::string& event_type) {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     Rml::Element* el = impl_->find_element_locked(element_id);
     if (el == nullptr || event_type.empty()) {
         return false;
     }
+    // Drop bindings whose elements have since been destroyed.
+    std::erase_if(impl_->listeners, [](const Impl::BoundListener& b) {
+        return b.listener->element() == nullptr;
+    });
     auto listener = std::make_unique<DeferredEventListener>(impl_->pending_events, element_id);
     el->AddEventListener(event_type, listener.get());
-    impl_->listeners.push_back(Impl::BoundListener{el, event_type, std::move(listener)});
+    impl_->listeners.push_back(Impl::BoundListener{event_type, std::move(listener)});
     return true;
 }
 
-void UiSystem::process_inputs(const std::vector<MetaInputEvent>& events) {
+void UiSystem::process_inputs(std::vector<MetaInputEvent>& events) {
     if (events.empty()) {
         return;
     }
@@ -1161,78 +1776,38 @@ void UiSystem::process_inputs(const std::vector<MetaInputEvent>& events) {
     DeferredEventListener::Queue local_events;
     UiEventCallback cb_copy;
     {
-        std::lock_guard<std::mutex> lock(g_rml_mutex);
+        RmlLock lock;
         if (impl_->context == nullptr) {
             return;
         }
         g_system_interface->elapsed_time = impl_->elapsed_time;
 
-        for (const MetaInputEvent& ev : events) {
-            const int mods = translate_modifiers(ev.modifiers);
+        for (MetaInputEvent& ev : events) {
+            ev.ui_flags = 0u;
             switch (static_cast<MetaInputDeviceType>(ev.device_type)) {
-                case META_INPUT_KEYBOARD: {
-                    const Rml::Input::KeyIdentifier ki = translate_key(ev.code);
-                    if (ev.action == META_INPUT_ACTION_PRESS ||
-                        ev.action == META_INPUT_ACTION_REPEAT) {
-                        impl_->context->ProcessKeyDown(ki, mods);
-                        ++impl_->stats.events_processed;
-                    } else if (ev.action == META_INPUT_ACTION_RELEASE) {
-                        impl_->context->ProcessKeyUp(ki, mods);
-                        ++impl_->stats.events_processed;
+                case META_INPUT_KEYBOARD:
+                    ev.ui_flags = impl_->route_key(ev);
+                    break;
+                case META_INPUT_TEXT:
+                    ev.ui_flags = impl_->route_text(ev);
+                    break;
+                case META_INPUT_MOUSE:
+                    ev.ui_flags = impl_->route_mouse(ev);
+                    break;
+                case META_INPUT_TOUCH:
+                    ev.ui_flags = impl_->route_touch(ev);
+                    break;
+                case META_INPUT_VIEWPORT:
+                    if (ev.analog_x >= 1.0f && ev.analog_x <= 65535.0f &&
+                        ev.analog_y >= 1.0f && ev.analog_y <= 65535.0f) {
+                        impl_->set_viewport_locked(
+                            static_cast<int32_t>(std::lround(ev.analog_x)),
+                            static_cast<int32_t>(std::lround(ev.analog_y)),
+                            ev.code != 0u ? static_cast<float>(ev.code) / 1000.0f
+                                          : impl_->dp_ratio);
+                        impl_->context->Update(); // later events hit-test the new layout
                     }
                     break;
-                }
-                case META_INPUT_MOUSE: {
-                    if (ev.action == META_INPUT_ACTION_MOVE) {
-                        if (std::isfinite(ev.analog_x) && std::isfinite(ev.analog_y)) {
-                            impl_->context->ProcessMouseMove(
-                                static_cast<int>(std::lround(ev.analog_x)),
-                                static_cast<int>(std::lround(ev.analog_y)), mods);
-                            ++impl_->stats.events_processed;
-                        }
-                    } else if (ev.action == META_INPUT_ACTION_PRESS) {
-                        impl_->context->ProcessMouseButtonDown(static_cast<int>(ev.code), mods);
-                        ++impl_->stats.events_processed;
-                    } else if (ev.action == META_INPUT_ACTION_RELEASE) {
-                        impl_->context->ProcessMouseButtonUp(static_cast<int>(ev.code), mods);
-                        ++impl_->stats.events_processed;
-                    } else if (ev.action == META_INPUT_ACTION_SCROLL) {
-                        if (std::isfinite(ev.analog_x) && std::isfinite(ev.analog_y)) {
-                            impl_->context->ProcessMouseWheel(
-                                Rml::Vector2f{ev.analog_x, ev.analog_y}, mods);
-                            ++impl_->stats.events_processed;
-                        }
-                    }
-                    break;
-                }
-                case META_INPUT_TOUCH: {
-                    if (std::isfinite(ev.analog_x) && std::isfinite(ev.analog_y)) {
-                        Rml::TouchList touches;
-                        touches.push_back(Rml::Touch{
-                            static_cast<Rml::TouchId>(ev.device_instance_id),
-                            Rml::Vector2f{ev.analog_x, ev.analog_y},
-                        });
-                        if (ev.action == META_INPUT_ACTION_PRESS) {
-                            impl_->context->ProcessTouchStart(touches, mods);
-                            ++impl_->stats.events_processed;
-                        } else if (ev.action == META_INPUT_ACTION_MOVE) {
-                            impl_->context->ProcessTouchMove(touches, mods);
-                            ++impl_->stats.events_processed;
-                        } else if (ev.action == META_INPUT_ACTION_RELEASE) {
-                            impl_->context->ProcessTouchEnd(touches, mods);
-                            ++impl_->stats.events_processed;
-                        }
-                    }
-                    break;
-                }
-                case META_INPUT_TEXT: {
-                    const uint32_t cp = ev.code;
-                    if (cp > 0u && cp <= 0x10FFFFu && !(cp >= 0xD800u && cp <= 0xDFFFu)) {
-                        impl_->context->ProcessTextInput(static_cast<Rml::Character>(cp));
-                        ++impl_->stats.events_processed;
-                    }
-                    break;
-                }
                 case META_INPUT_GAMEPAD:
                 case META_INPUT_VR:
                 default:
@@ -1240,12 +1815,47 @@ void UiSystem::process_inputs(const std::vector<MetaInputEvent>& events) {
             }
         }
 
+        impl_->refresh_input_state_locked();
         impl_->stats.mouse_interacting = impl_->context->IsMouseInteracting();
         local_events.swap(impl_->pending_events);
         cb_copy = impl_->event_callback;
     }
 
     impl_->flush_pending_events(local_events, cb_copy);
+}
+
+void UiSystem::release_all_inputs() {
+    RmlLock lock;
+    if (impl_->context == nullptr) {
+        return;
+    }
+    if (!impl_->held_buttons.empty()) {
+        // Leaving first means the button releases cannot click anything.
+        impl_->context->ProcessMouseLeave();
+        for (const Impl::Held& button : impl_->held_buttons) {
+            impl_->context->ProcessMouseButtonUp(static_cast<int>(button.id), 0);
+        }
+        if (impl_->mouse_known) {
+            impl_->context->ProcessMouseMove(impl_->mouse_x, impl_->mouse_y, 0);
+        }
+    }
+    for (const Impl::Held& key : impl_->held_keys) {
+        impl_->context->ProcessKeyUp(translate_key(key.id), 0);
+    }
+    for (const Impl::Held& touch : impl_->touches) {
+        if (touch.flags != 0u) {
+            impl_->context->ProcessTouchCancel(Rml::TouchList{
+                Rml::Touch{static_cast<Rml::TouchId>(touch.id), Rml::Vector2f{0.0f, 0.0f}}});
+        }
+    }
+    impl_->held_buttons.clear();
+    impl_->held_keys.clear();
+    impl_->touches.clear();
+    impl_->refresh_input_state_locked();
+}
+
+uint32_t UiSystem::input_state() const noexcept {
+    return impl_->input_state;
 }
 
 void UiSystem::update_and_render(float delta_time,
@@ -1255,7 +1865,7 @@ void UiSystem::update_and_render(float delta_time,
     DeferredEventListener::Queue local_events;
     UiEventCallback cb_copy;
     {
-        std::lock_guard<std::mutex> lock(g_rml_mutex);
+        RmlLock lock;
         if (impl_->context == nullptr || !impl_->render_interface) {
             return;
         }
@@ -1265,6 +1875,7 @@ void UiSystem::update_and_render(float delta_time,
         g_system_interface->elapsed_time = impl_->elapsed_time;
 
         impl_->context->Update();
+        impl_->refresh_input_state_locked(); // the layout may have moved under the cursor
 
         impl_->render_interface->begin_frame(out_vertices, out_indices, out_commands);
         impl_->context->Render();
@@ -1285,7 +1896,7 @@ void UiSystem::update_and_render(float delta_time,
 }
 
 bool UiSystem::get_generated_texture(uint32_t texture_id, UiTextureData& out) const {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     if (!impl_->render_interface) {
         return false;
     }
@@ -1293,7 +1904,7 @@ bool UiSystem::get_generated_texture(uint32_t texture_id, UiTextureData& out) co
 }
 
 UiStats UiSystem::stats() const noexcept {
-    std::lock_guard<std::mutex> lock(g_rml_mutex);
+    RmlLock lock;
     return impl_->stats;
 }
 
