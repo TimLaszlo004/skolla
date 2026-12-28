@@ -205,8 +205,18 @@ public:
      */
     bool load_wasm_schedule(const std::string& baked_graph_path = {});
 
-    /** @brief Installs a pre-validated WasmRuntime (used by transactional scene_loader). */
-    void install_wasm_runtime(std::unique_ptr<wasm::WasmRuntime> runtime) noexcept;
+    /**
+     * @brief Adds the systems of a pre-loaded WasmRuntime (used by the
+     *        transactional scene_loader); running systems are kept.
+     * @return false, changing nothing, if they clash or cannot be scheduled.
+     */
+    bool merge_wasm_runtime(std::unique_ptr<wasm::WasmRuntime> staged,
+                            const std::string& baked_graph_path);
+
+    /** @brief True if any WASM system is loaded. */
+    [[nodiscard]] bool has_wasm_systems() const noexcept {
+        return wasm_runtime_ && !wasm_runtime_->empty();
+    }
 
     /** @brief Returns active WASM execution schedule (variable or fixed stage). */
     [[nodiscard]] wasm::ExecutionSchedule wasm_schedule(bool fixed_step = false) const;
@@ -344,6 +354,11 @@ public:
 
     /** @brief Installs a UiSystem from make_ui_system(); the engine must have none. */
     void install_ui_system(std::unique_ptr<ui::UiSystem> ui);
+
+    /** @brief Id of the focused UI element, for code reacting to menu navigation. */
+    [[nodiscard]] std::string get_ui_focused_element_id() const {
+        return ui_system_ ? ui_system_->focused_element_id() : std::string{};
+    }
 
     /** @brief Current MetaUIStateFlags (what META_CMD_UI_STATE reports). */
     [[nodiscard]] uint32_t ui_input_state() const noexcept {

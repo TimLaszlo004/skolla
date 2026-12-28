@@ -99,6 +99,15 @@ meta_engine_swap_and_poll(): atomic exchange mailbox_ -> read_idx_ (if newer)
 * WebGL has no threads (no simulation worker or physics job threads) and no C++
   exception handling (a C++ exception aborts).
 
+## Unity Host
+
+`MetaHost.Frame()` forwards the window size and all Input System devices
+(`MetaInputForwarder`: keyboard, text, mouse, touch, gamepads). `MetaUIRenderer`
+draws the overlay from `OnGUI` with `Resources/MetaUI.shader`, one submesh and
+scissor per draw command, uploading engine vertices unchanged. In linear color
+projects it converts to linear only where the output is re-encoded (the WebGL
+player); set `TargetIsLinear` for other such targets.
+
 ## CPU Baseline
 
 x86-64 builds require SSE4.2 and POPCNT only: AVX, AVX2, F16C, LZCNT, TZCNT and
@@ -163,8 +172,23 @@ the event and decides what to ignore:
 * Only fingers that start on the UI are forwarded to RmlUi, so a second finger
   on the game does not disturb a UI gesture.
 * Hosts learn the current hover and focus from `META_CMD_UI_STATE`
-  (`META_UI_POINTER_OVER`, `META_UI_TEXT_FOCUS`); C++ code from
-  `ui_input_state()`. Gamepads do not navigate the UI yet.
+  (`META_UI_POINTER_OVER`, `META_UI_TEXT_FOCUS`, `META_UI_NAV_FOCUS`); C++
+  code from `ui_input_state()` and `get_ui_focused_element_id()`.
+* Every document has a default font size (12px, RmlUi's own initial value), so
+  text renders without any `font-*` property.
+
+**Gamepad.** It drives the UI only while a menu has focus: the focused element
+has `tab-index: auto`, or the focused document contains an `autofocus` element.
+A HUD without either never takes the gamepad.
+
+* D-pad and left stick move between `tab-index: auto` elements (RCSS `nav-*`
+  and widgets first, then spatially), repeating while held. A activates. B
+  leaves a text field; otherwise it reaches the game unflagged, so closing a
+  menu is the game's decision.
+* A stick deflected before a menu opened stays the game's until centred, and
+  centred values are never flagged, so a filtering game always sees the return.
+* Clicking outside the UI hands keyboard and gamepad back to the game until the
+  UI is clicked again or focus changes.
 
 **Rendering through the C-ABI alone:**
 
@@ -186,8 +210,9 @@ the event and decides what to ignore:
 * A `.ozz` skeleton from an offline tool is depth-first, which may differ from
   the mesh's bone array. Give the mesh order as a text file of joint names:
   `skeleton hero hero.ozz hero_bones.txt`.
-* `.ozz` files are trusted build outputs: truncation and implausible headers are
-  rejected, but ozz offers no validation of compressed key data.
+* `.ozz` files are validated on load (ozz itself does not): truncation, headers,
+  joint hierarchy, rest poses and the compressed key data, so a damaged file is
+  rejected rather than read out of bounds.
 * Rigs are evaluated on up to 3 worker threads plus the simulation thread once
   a frame has at least 1024 joints.
 
@@ -241,6 +266,12 @@ in `include/meta_engine/` (valid in both C++20 and strict ISO C11).
 To load a scene or WASM systems while running, the host creates **another
 engine** for that project folder and steps/polls it beside the ones already
 running. Engines share no simulation state.
+
+Loading a further scene into a running engine (C++ `load_scene_file`) adds to
+it, transactionally: skeletons, UI documents and WASM systems are kept, running
+systems keep their guest memory, and new systems may be ordered `after` them. A
+module already loaded under the same name is skipped; a different one with that
+name fails the load.
 
 * `meta_engine_create` may run on a loader thread; other engines keep stepping.
   Nothing is published until the new engine's first step, which delivers its

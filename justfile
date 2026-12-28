@@ -91,13 +91,13 @@ build-ios:
     cmake -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64
     cmake --build build-ios --config Release --target meta_engine_bundle
 
-# Deploy the C# bindings, demo materials and scene into the Unity demo.
+# Deploy the C# bindings, demo materials, shader, scene and UI into the Unity demo.
 sync-unity-scripts:
     test -d {{unity_project}}/Assets
     mkdir -p {{unity_project}}/Assets/MetaEngine/Scripts {{unity_project}}/Assets/MetaEngine/Resources {{unity_project}}/Assets/StreamingAssets
     cp bindings/unity/*.cs {{unity_project}}/Assets/MetaEngine/Scripts/
     cp bindings/unity/Resources/* {{unity_project}}/Assets/MetaEngine/Resources/
-    cp bindings/unity/meta_scene.txt {{unity_project}}/Assets/StreamingAssets/meta_scene.txt
+    cp bindings/unity/meta_scene.txt bindings/unity/hud.rml {{unity_project}}/Assets/StreamingAssets/
 
 # Build Release and deploy the Linux plugin (plus scripts) into the Unity demo.
 sync-unity: build-release sync-unity-scripts

@@ -293,7 +293,8 @@ typedef enum MetaCommandType {
  */
 typedef enum MetaUIStateFlags {
     META_UI_POINTER_OVER = 1u << 0, /**< Cursor or a UI touch is on visible/interactive UI. */
-    META_UI_TEXT_FOCUS   = 1u << 1  /**< A text field has keyboard focus. */
+    META_UI_TEXT_FOCUS   = 1u << 1, /**< A text field has keyboard focus. */
+    META_UI_NAV_FOCUS    = 1u << 2  /**< A menu has focus: the gamepad drives the UI. */
 } MetaUIStateFlags;
 
 /**

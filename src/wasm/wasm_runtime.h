@@ -105,6 +105,16 @@ public:
     /** @brief Unloads a loaded system by name (invokes optional `wasm_system_shutdown`). */
     bool unload_system(std::string_view name);
 
+    /**
+     * @brief Moves the systems of `staged` into this runtime (additive scene
+     *        loading). Running systems keep their guest memory. A module already
+     *        loaded under the same name is skipped; a different one is rejected.
+     * @param baked_graph_path  Schedule table for the union; empty keeps the current one.
+     * @return false, with both runtimes unchanged, on a name clash or if the
+     *         union cannot be scheduled.
+     */
+    bool adopt(WasmRuntime& staged, const std::string& baked_graph_path = {});
+
     /** @brief Unloads all systems and resets active schedules. */
     void clear();
 

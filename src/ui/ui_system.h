@@ -153,14 +153,17 @@ public:
 
     /**
      * @brief Translates and dispatches a frame's canonical MetaInputEvent batch into RmlUi
-     *        (keyboard, mouse move/button/scroll, touch, viewport, and META_INPUT_TEXT)
-     *        and sets each event's ui_flags.
+     *        (keyboard, mouse move/button/scroll, touch, gamepad navigation, viewport,
+     *        and META_INPUT_TEXT) and sets each event's ui_flags.
      */
     void process_inputs(std::vector<MetaInputEvent>& events);
 
     /** @brief Releases every held key, button and finger without triggering clicks
      *         (used after input events were lost). */
     void release_all_inputs();
+
+    /** @brief Id of the element with focus (empty if none or it has no id). */
+    [[nodiscard]] std::string focused_element_id() const;
 
     /** @brief Current MetaUIStateFlags, refreshed by process_inputs/update_and_render. */
     [[nodiscard]] uint32_t input_state() const noexcept;

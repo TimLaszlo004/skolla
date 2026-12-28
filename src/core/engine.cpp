@@ -237,8 +237,14 @@ bool MetaEngine::load_wasm_schedule(const std::string& baked_graph_path) {
     return wasm_runtime_->rebuild_schedule(baked_graph_path);
 }
 
-void MetaEngine::install_wasm_runtime(std::unique_ptr<wasm::WasmRuntime> runtime) noexcept {
-    wasm_runtime_ = std::move(runtime);
+bool MetaEngine::merge_wasm_runtime(std::unique_ptr<wasm::WasmRuntime> staged,
+                                    const std::string& baked_graph_path) {
+    const log::SinkContext log_context(log_sink_);
+    if (!has_wasm_systems()) {
+        wasm_runtime_ = std::move(staged); // scheduled by the caller
+        return true;
+    }
+    return !staged || wasm_runtime_->adopt(*staged, baked_graph_path);
 }
 
 wasm::ExecutionSchedule MetaEngine::wasm_schedule(bool fixed_step) const {

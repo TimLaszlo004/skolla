@@ -170,9 +170,9 @@ internal C++ symbols hidden).
   `apply_force`, `set_linear_velocity`, `set_angular_velocity`, `teleport_body`, `set_gravity`,
   `set_fixed_timestep`, `set_interpolation_enabled`, `set_fixed_step_callback`,
   `physics_stats`, `load_wasm_system_bytes`, `load_wasm_system_file`,
-  `unload_wasm_system`, `load_wasm_schedule`, `install_wasm_runtime`,
+  `unload_wasm_system`, `load_wasm_schedule`, `merge_wasm_runtime`,
   `merge_animation_system`, `set_skeleton_bone_order`, `make_ui_system`,
-  `install_ui_system`, `ui_input_state`,
+  `install_ui_system`, `ui_input_state`, `get_ui_focused_element_id`,
   `wasm_schedule`, `wasm_stage_metadata`, `wasm_stats`, `start_sim_worker`,
   `stop_sim_worker`, and race-free `stats()` snapshot copy.
 
@@ -298,6 +298,8 @@ internal C++ symbols hidden).
   driven by the smallest one; bit-identical records are not scattered.
   Repeating faults are logged on the first and every 600th occurrence. In
   Compiled Mode an unusable `.aot` falls back to its `.wasm` sibling.
+* `adopt(staged, graph)` — adds another runtime's systems (additive scene
+  loading), keeping running instances; all or nothing.
 * Guest calls run under `WasmSystemConfig::instruction_budget` (scene token
   `instruction_budget`): WAMR instruction metering when interpreted, the
   `meta.fuel` global for AOT. An exhausted system is disabled
@@ -321,6 +323,8 @@ internal C++ symbols hidden).
 * Skeleton and clip loading with truncation-safe archive reads, joint-order
   mapping, `set_bone_order` and `set_inverse_bind_matrices`.
 * `reserve_ids_from` / `absorb` — additive, transactional scene loading.
+* `ozz_validate.h` / `.cpp` — `validate_animation_data` checks the invariants
+  ozz's sampler relies on (the one file using ozz's private key layouts).
 * `advance` then `begin_rigs` / `queue_rig` / `set_rig_offset` /
   `evaluate_rigs` — two-phase evaluation so bones are laid out per batch.
 
@@ -332,12 +336,23 @@ internal C++ symbols hidden).
 
 * `RenderInterface` writing into the frame buffer (CPU transforms and clip
   masks, texture announcements on first draw) and embedded 8x8 font engine.
-* `process_inputs` — routes events and sets `ui_flags`; `release_all_inputs`,
-  `input_state`.
+* `process_inputs` — routes events (including gamepad navigation) and sets
+  `ui_flags`; `release_all_inputs`, `input_state`, `focused_element_id`.
 * `open_document_file` / `show_document` / `close_document` — lets the scene
   loader validate documents before committing.
 * Holds one process-wide lock around RmlUi; its log messages are emitted after
   unlocking.
+
+---
+
+## Unity Bindings (`bindings/unity/`)
+
+* `MetaNative.cs` — C-ABI mirror. `MetaHost.cs` — engine lifetime, `Frame()`,
+  command handling and UI state.
+* `MetaInputForwarder.cs` — Input System to `MetaInputEvent`.
+* `MetaInstancedRenderer.cs` — batched instance drawing.
+* `MetaUIRenderer.cs` + `Resources/MetaUI.shader` — UI overlay drawing.
+* `MetaUnityDemo.cs`, `meta_scene.txt`, `hud.rml` — the demo.
 
 ---
 

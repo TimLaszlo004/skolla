@@ -73,6 +73,10 @@ typedef enum MetaInputDeviceType {
 /**
  * @brief Written by the engine into MetaInputEvent::ui_flags (hosts send 0).
  *
+ * The gamepad reaches the UI only while a menu has focus (META_UI_NAV_FOCUS):
+ * D-pad and left stick move it, A activates, B leaves a text field. Centred
+ * stick values are never flagged, so a filtering game always sees them.
+ *
  * A release carries the same flags as the press it ends (per key, mouse button
  * and touch finger), so ignoring events matching ANY mask never leaves a key or
  * button stuck. A game that wants the UI to block it ignores `ui_flags != 0`;

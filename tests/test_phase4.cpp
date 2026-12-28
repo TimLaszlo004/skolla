@@ -1774,6 +1774,131 @@ void test_ui_atlas_survives_other_engine() {
     CHECK(snap.ui_command_count == 1u && snap.ui_commands[0].texture_id == atlas);
 }
 
+MetaInputEvent make_pad_button(MetaGamepadButton button, MetaInputAction action) {
+    MetaInputEvent ev{};
+    ev.device_type = META_INPUT_GAMEPAD;
+    ev.code = static_cast<uint32_t>(button);
+    ev.action = static_cast<uint32_t>(action);
+    return ev;
+}
+
+MetaInputEvent make_stick(float x, float y) {
+    MetaInputEvent ev{};
+    ev.device_type = META_INPUT_GAMEPAD;
+    ev.code = META_GP_AXIS_LEFT_STICK;
+    ev.action = META_INPUT_ACTION_MOVE;
+    ev.analog_x = x;
+    ev.analog_y = y; // up is positive
+    return ev;
+}
+
+void test_gamepad_drives_menus_only() {
+    meta::ui::UiSystem ui(800, 600, 1.0f);
+    CHECK(ui.load_document_rml(R"(
+<rml><head><style>
+  body { display: block; width: 100px; height: 40px; }
+  button { display: block; position: absolute; left: 600px; top: 500px; width: 80px; height: 30px; }
+</style></head><body><button id="hud">Map</button></body></rml>)"));
+    UiFrame frame;
+    frame.render(ui);
+    const auto press = [&](MetaGamepadButton b) {
+        return send(ui, make_pad_button(b, META_INPUT_ACTION_PRESS));
+    };
+    const auto release = [&](MetaGamepadButton b) {
+        return send(ui, make_pad_button(b, META_INPUT_ACTION_RELEASE));
+    };
+    const uint32_t handled = META_INPUT_UI_HANDLED;
+
+    // A HUD never takes the gamepad.
+    CHECK(press(META_GP_DPAD_DOWN) == 0u);
+    CHECK(release(META_GP_DPAD_DOWN) == 0u);
+    CHECK(send(ui, make_stick(0.0f, -1.0f)) == 0u);
+
+    int clicks = 0;
+    std::string clicked;
+    ui.set_event_callback([&](const std::string&, const std::string& id) {
+        ++clicks;
+        clicked = id;
+    });
+    CHECK(ui.load_document_rml(R"(
+<rml><head><style>
+  body { display: block; position: absolute; left: 0px; top: 0px; width: 400px; height: 400px;
+         background-color: #00000080; }
+  button, input { display: block; position: absolute; left: 50px; width: 100px; height: 30px;
+                  tab-index: auto; }
+  #a { top: 50px; } #b { top: 100px; } #c { top: 150px; } #name { top: 200px; }
+</style></head><body>
+  <button id="a" autofocus>Resume</button>
+  <button id="b">Options</button>
+  <button id="c">Quit</button>
+  <input id="name" type="text" />
+</body></rml>)", "menu.rml"));
+    CHECK(ui.bind_event("b", "click"));
+    frame.render(ui);
+    CHECK((ui.input_state() & META_UI_NAV_FOCUS) != 0u);
+    CHECK(ui.focused_element_id() == "a");
+
+    // The stick deflected before the menu opened stays the game's until centred.
+    CHECK(send(ui, make_stick(0.0f, -1.0f)) == 0u);
+    CHECK(ui.focused_element_id() == "a");
+    CHECK(send(ui, make_stick(0.0f, 0.0f)) == 0u);
+
+    CHECK(press(META_GP_DPAD_DOWN) == handled);
+    CHECK(release(META_GP_DPAD_DOWN) == handled);
+    CHECK(ui.focused_element_id() == "b");
+    CHECK(press(META_GP_SOUTH) == handled);
+    CHECK(release(META_GP_SOUTH) == handled);
+    CHECK(clicks == 1 && clicked == "b");
+
+    CHECK(send(ui, make_stick(0.0f, -0.4f)) == handled); // deflected, below engage
+    CHECK(ui.focused_element_id() == "b");
+    CHECK(send(ui, make_stick(0.0f, -0.9f)) == handled);
+    CHECK(ui.focused_element_id() == "c");
+    CHECK(send(ui, make_stick(0.0f, 0.1f)) == 0u); // centred values are never flagged
+    CHECK(send(ui, make_stick(0.0f, 0.9f)) == handled);
+    CHECK(ui.focused_element_id() == "b");
+    CHECK(send(ui, make_stick(0.0f, 0.0f)) == 0u);
+
+    // Holding a direction repeats; the menu keeps it at its edge.
+    CHECK(press(META_GP_DPAD_UP) == handled);
+    CHECK(ui.focused_element_id() == "a");
+    CHECK(press(META_GP_DPAD_UP) == handled);
+    CHECK(release(META_GP_DPAD_UP) == handled);
+    CHECK(press(META_GP_DPAD_DOWN) == handled);
+    for (int i = 0; i < 40; ++i) {
+        frame.render(ui); // 0.64 s
+    }
+    CHECK(release(META_GP_DPAD_DOWN) == handled);
+    CHECK(ui.focused_element_id() == "name");
+
+    // B leaves a text field; otherwise "back" is the game's to decide.
+    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) != 0u);
+    CHECK(press(META_GP_EAST) == handled);
+    CHECK(release(META_GP_EAST) == handled);
+    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) == 0u);
+    CHECK(press(META_GP_EAST) == 0u);
+    CHECK(release(META_GP_EAST) == 0u);
+    CHECK(press(META_GP_START) == 0u);
+    release(META_GP_START);
+
+    // Clicking the menu's background keeps the menu; the D-pad returns to it.
+    send(ui, make_mouse_move(300.0f, 300.0f));
+    send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS));
+    send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE));
+    CHECK(press(META_GP_DPAD_DOWN) == handled);
+    release(META_GP_DPAD_DOWN);
+    CHECK(ui.focused_element_id() == "a");
+
+    // Clicking the game world gives the gamepad back.
+    send(ui, make_mouse_move(700.0f, 300.0f));
+    CHECK(send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS)) == 0u);
+    send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE));
+    CHECK((ui.input_state() & META_UI_NAV_FOCUS) == 0u);
+    CHECK(press(META_GP_DPAD_DOWN) == 0u);
+    CHECK(release(META_GP_DPAD_DOWN) == 0u);
+    CHECK(clicks == 1);
+}
+
 struct TestCase {
     const char* name;
     void (*fn)();
@@ -1806,6 +1931,7 @@ int main() {
         {"c_abi_ui_textures_viewport_and_state", test_c_abi_ui_textures_viewport_and_state},
         {"additive_scene_load_and_scene_validation", test_additive_scene_load_and_scene_validation},
         {"ui_atlas_survives_other_engine", test_ui_atlas_survives_other_engine},
+        {"gamepad_drives_menus_only", test_gamepad_drives_menus_only},
 #if META_HAS_THREADS
         {"parallel_rig_evaluation_matches_serial", test_parallel_rig_evaluation_matches_serial},
         {"phase4_concurrent_multi_engine_and_sim_worker", test_phase4_concurrent_multi_engine_and_sim_worker},

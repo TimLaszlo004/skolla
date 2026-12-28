@@ -22,6 +22,7 @@ namespace MetaEngine
         private MetaHost _host;
         private string _projectRoot;
         private MetaInstancedRenderer _renderer;
+        private MetaUIRenderer _ui;
         private Camera _camera;
 
         private float _cameraAngle;
@@ -49,17 +50,20 @@ namespace MetaEngine
             // cannot open as a file: copy the scene out first.
             if (_projectRoot.Contains("://"))
             {
-                using var request = UnityWebRequest.Get($"{_projectRoot}/meta_scene.txt");
-                yield return request.SendWebRequest();
+                string source = _projectRoot;
                 _projectRoot = Application.temporaryCachePath;
-                if (request.result == UnityWebRequest.Result.Success)
+                foreach (string file in new[] { "meta_scene.txt", "hud.rml" })
                 {
-                    File.WriteAllBytes(Path.Combine(_projectRoot, "meta_scene.txt"),
-                        request.downloadHandler.data);
-                }
-                else
-                {
-                    Debug.LogError($"[MetaDemo] cannot load meta_scene.txt: {request.error}");
+                    using var request = UnityWebRequest.Get($"{source}/{file}");
+                    yield return request.SendWebRequest();
+                    if (request.result == UnityWebRequest.Result.Success)
+                    {
+                        File.WriteAllBytes(Path.Combine(_projectRoot, file), request.downloadHandler.data);
+                    }
+                    else
+                    {
+                        Debug.LogError($"[MetaDemo] cannot load {file}: {request.error}");
+                    }
                 }
             }
 
@@ -72,12 +76,15 @@ namespace MetaEngine
             _host = new MetaHost(_projectRoot, compiledMode: false);
             _host.OnAssetRegistered += ResolveAsset;
             _host.OnAssetUnregistered += id => _renderer.RemoveVisual(id);
+            _ui?.Dispose();
+            _ui = new MetaUIRenderer(_host, _projectRoot);
 
             Debug.Log($"[MetaDemo] engine created (ABI v{MetaAbi.Version}), project root: {_projectRoot}");
         }
 
         private void OnDestroy()
         {
+            _ui?.Dispose();
             _host?.Dispose();
             _renderer?.Dispose();
             foreach (var obj in _owned)
@@ -88,6 +95,11 @@ namespace MetaEngine
 
         private void ResolveAsset(MetaAsset asset)
         {
+            string extension = Path.GetExtension(asset.name).ToLowerInvariant();
+            if (extension == ".png" || extension == ".jpg" || extension == ".bmp")
+            {
+                return; // a UI image, loaded by MetaUIRenderer
+            }
             if (!_visuals.TryGetValue(asset.name, out var visual))
             {
                 if (!TryCreateVisual(asset.name, out visual))
@@ -201,13 +213,15 @@ namespace MetaEngine
             }
             float dt = Time.deltaTime;
             var keyboard = Keyboard.current;
-            if (keyboard != null && keyboard.rKey.wasPressedThisFrame)
+            // Typing an "r" into the UI must not restart.
+            if (keyboard != null && keyboard.rKey.wasPressedThisFrame && !_host.IsTextFieldFocused)
             {
                 _host.Dispose();
                 CreateHost();
             }
             _host.Frame(dt);
             _renderer.Render(ref _host.Snapshot);
+            _ui.Upload(ref _host.Snapshot);
             UpdateCamera(dt);
 
             _fpsAccum += dt;
@@ -251,6 +265,11 @@ namespace MetaEngine
                 "W/S or Up/Down: wave amplitude   A/D or Left/Right: wave speed   R: restart physics");
             GUI.Label(new Rect(12f, 122f, 900f, 22f),
                 "Jolt physics in the engine: crates & balls are dynamic, the red ball is a kinematic sweeper");
+
+            if (Event.current.type == EventType.Repaint)
+            {
+                _ui.Draw(Screen.width, Screen.height);
+            }
         }
     }
 }

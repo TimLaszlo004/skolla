@@ -727,6 +727,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     // staging WasmRuntime BEFORE mutating `engine` so any bad module or cyclic
     // schedule rolls back cleanly with zero partial scene state left behind.
     std::unique_ptr<wasm::WasmRuntime> staged_wasm;
+    std::string staged_graph;
     if (!failed && !parsed_wasm_systems.empty()) {
         staged_wasm = std::make_unique<wasm::WasmRuntime>(engine.is_compiled_mode());
         for (const ParsedWasmSystem& ws : parsed_wasm_systems) {
@@ -738,8 +739,8 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             }
         }
         if (!failed) {
-            std::string graph_path = parsed_wasm_graph;
-            if (graph_path.empty()) {
+            staged_graph = parsed_wasm_graph;
+            if (staged_graph.empty()) {
                 // Auto-discover default baked schedule alongside meta_scene.txt.
                 const std::string default_graph =
                     resolve_relative_to_scene(scene_dir, "meta_systems.graph");
@@ -747,10 +748,12 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                                            default_graph.size());
                 std::error_code ec;
                 if (std::filesystem::exists(std::filesystem::path{u8_def}, ec)) {
-                    graph_path = default_graph;
+                    staged_graph = default_graph;
                 }
             }
-            if (!staged_wasm->rebuild_schedule(graph_path)) {
+            // With systems already running, the union is scheduled on commit:
+            // these may depend on those.
+            if (!engine.has_wasm_systems() && !staged_wasm->rebuild_schedule(staged_graph)) {
                 META_LOG_ERROR("scene %s: invalid WASM system dependency schedule", path.c_str());
                 failed = true;
             }
@@ -847,8 +850,12 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     entt::registry& registry = engine.registry();
     uint32_t created = 0u;
 
-    if (staged_wasm) {
-        engine.install_wasm_runtime(std::move(staged_wasm));
+    if (staged_wasm && !engine.merge_wasm_runtime(std::move(staged_wasm), staged_graph)) {
+        for (const ui::UiDocumentHandle document : documents) {
+            ui_target->close_document(document);
+        }
+        META_LOG_ERROR("scene load aborted (rolled back): %s", path.c_str());
+        return 0u;
     }
     if (staged_anim) {
         engine.merge_animation_system(std::move(staged_anim));

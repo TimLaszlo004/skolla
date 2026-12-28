@@ -19,7 +19,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 namespace MetaEngine
 {
@@ -61,7 +60,11 @@ namespace MetaEngine
     {
         private IntPtr _engine = IntPtr.Zero;
         private readonly bool _asyncSimThread;
-        private readonly MetaInputEvent[] _inputScratch = new MetaInputEvent[32];
+        private readonly MetaInputEvent[] _inputScratch = new MetaInputEvent[256];
+        private MetaInputForwarder _input; // created by the first Frame(), on the main thread
+
+        /// <summary>Forward Unity input in Frame() (off for hosts that push their own).</summary>
+        public bool ForwardInput { get; set; } = true;
 
         // Keep delegate alive in a static field so the GC never collects the
         // native function pointer passed into MetaEngineConfig.
@@ -110,6 +113,7 @@ namespace MetaEngine
         // For camera controls etc.: the engine itself never withholds input.
         public bool IsPointerOverUI => (_uiState & MetaUIStateFlags.PointerOver) != 0;
         public bool IsTextFieldFocused => (_uiState & MetaUIStateFlags.TextFocus) != 0;
+        public bool IsMenuFocused => (_uiState & MetaUIStateFlags.NavFocus) != 0;
 
         private Vector2Int _sentViewport;
 
@@ -233,6 +237,8 @@ namespace MetaEngine
 
         public void Dispose()
         {
+            _input?.Dispose();
+            _input = null;
             if (_engine != IntPtr.Zero)
             {
                 MetaNative.meta_engine_destroy(_engine);
@@ -284,7 +290,10 @@ namespace MetaEngine
                 return;
             }
             ForwardViewport();
-            ForwardKeyboard();
+            if (ForwardInput)
+            {
+                ForwardUnityInput();
+            }
             if (!_asyncSimThread)
             {
                 MetaNative.meta_engine_step(_engine, deltaTime);
@@ -316,55 +325,19 @@ namespace MetaEngine
             }
         }
 
-        private unsafe void ForwardKeyboard()
+        private unsafe void ForwardUnityInput()
         {
-            var kb = Keyboard.current;
-            if (kb == null)
+            _input ??= new MetaInputForwarder();
+            List<MetaInputEvent> events = _input.Collect();
+            for (int start = 0; start < events.Count; start += _inputScratch.Length)
             {
-                return;
-            }
-
-            uint count = 0;
-            void PushEdge(uint code, UnityEngine.InputSystem.Controls.KeyControl key)
-            {
-                if (key.wasPressedThisFrame && count < _inputScratch.Length)
-                {
-                    _inputScratch[count++] = new MetaInputEvent
-                    {
-                        device_type = MetaInputDevice.Keyboard,
-                        code = code,
-                        action = MetaInputAction.Press,
-                        device_instance_id = 0,
-                    };
-                }
-                if (key.wasReleasedThisFrame && count < _inputScratch.Length)
-                {
-                    _inputScratch[count++] = new MetaInputEvent
-                    {
-                        device_type = MetaInputDevice.Keyboard,
-                        code = code,
-                        action = MetaInputAction.Release,
-                        device_instance_id = 0,
-                    };
-                }
-            }
-
-            PushEdge(MetaKeyCode.W, kb.wKey);
-            PushEdge(MetaKeyCode.S, kb.sKey);
-            PushEdge(MetaKeyCode.A, kb.aKey);
-            PushEdge(MetaKeyCode.D, kb.dKey);
-            PushEdge(MetaKeyCode.Up, kb.upArrowKey);
-            PushEdge(MetaKeyCode.Down, kb.downArrowKey);
-            PushEdge(MetaKeyCode.Left, kb.leftArrowKey);
-            PushEdge(MetaKeyCode.Right, kb.rightArrowKey);
-
-            if (count > 0)
-            {
+                int count = Math.Min(events.Count - start, _inputScratch.Length);
+                events.CopyTo(start, _inputScratch, 0, count);
                 fixed (MetaInputEvent* ptr = _inputScratch)
                 {
-                    MetaNative.meta_engine_push_input(_engine, ptr, count, (uint)sizeof(MetaInputEvent));
+                    MetaNative.meta_engine_push_input(_engine, ptr, (uint)count, (uint)sizeof(MetaInputEvent));
                 }
-                InputsForwarded += count;
+                InputsForwarded += (uint)count;
             }
         }
 

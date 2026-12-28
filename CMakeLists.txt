@@ -225,8 +225,12 @@ endfunction()
 # Internal core objects (compiled once with PIC, reused by the shared C-ABI
 # library and by internal white-box test/demo targets).
 # ---------------------------------------------------------------------------
+# The validator reads ozz's private compressed key layouts.
+set_source_files_properties(src/animation/ozz_validate.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${OZZ_ROOT_DIR}/src")
 add_library(meta_engine_core OBJECT
     src/animation/animation_system.cpp
+    src/animation/ozz_validate.cpp
     src/core/demo_systems.cpp
     src/core/engine.cpp
     src/core/log.cpp

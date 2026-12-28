@@ -4,6 +4,7 @@
  */
 
 #include "animation/animation_system.h"
+#include "animation/ozz_validate.h"
 
 #include <algorithm>
 #include <array>
@@ -132,7 +133,7 @@ constexpr size_t kMaxArchiveBytes = 1u << 30;
 // Archive layout: endianness byte, NUL-terminated tag, uint32 version, payload.
 // The element counts are checked before ozz allocates from them: a corrupt
 // count would otherwise drive a huge allocation that ozz does not check. The
-// compressed key data itself is trusted, as ozz offers no way to validate it.
+// key data is checked after loading (validate_animation_data).
 bool plausible_skeleton_archive(CheckedReadStream& stream, ozz::io::IArchive& archive) {
     const int start = stream.Tell();
     stream.Seek(static_cast<int>(sizeof("ozz-skeleton")), ozz::io::Stream::kCurrent);
@@ -170,8 +171,10 @@ bool plausible_animation_archive(CheckedReadStream& stream, ozz::io::IArchive& a
     for (int i = 0; ok && i < 11; ++i) {
         uint32_t count = 0u;
         archive >> count;
-        // Timepoints and T/R/S keys (1..4) always exist in a built clip.
-        ok = static_cast<size_t>(count) <= stream.Size() && (i < 1 || i > 4 || count > 0u);
+        // Timepoints and T/R/S keys (1..4) always exist in a built clip, and
+        // timepoints are addressed by 16-bit indices.
+        ok = static_cast<size_t>(count) <= stream.Size() && (i < 1 || i > 4 || count > 0u) &&
+             (i != 1 || count <= 0xFFFFu);
     }
     ok = ok && !stream.truncated();
     stream.Seek(start, ozz::io::Stream::kSet);
@@ -843,6 +846,10 @@ uint32_t AnimationSystem::load_animation_memory(const uint8_t* data, size_t size
     archive >> *anim;
     if (stream.truncated() || anim->num_tracks() <= 0) {
         META_LOG_ERROR("animation: truncated or empty animation archive");
+        return 0u;
+    }
+    if (!validate_animation_data(*anim)) {
+        META_LOG_ERROR("animation: corrupt key data in animation archive");
         return 0u;
     }
     return impl_->register_animation(std::move(anim), true);

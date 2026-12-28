@@ -14,6 +14,9 @@ asset 7 crate
 asset 8 ball
 asset 9 sweeper
 
+# RmlUi overlay (laid out at the window size the host reports).
+ui_document hud.rml
+
 # 40x40 instanced wave field (1,600 cubes in a single pre-grouped batch)
 wave_grid 40 40 1.25 1
 

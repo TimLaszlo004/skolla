@@ -243,6 +243,15 @@ constexpr uint64_t kFaultLogInterval = 600u;
  * @brief Synced component storages, resolved once per stage: registry.get<T>()
  *        would repeat a type-map lookup for every entity and component.
  */
+/** @brief FNV-1a, to recognise a module that is already loaded. */
+[[maybe_unused]] uint64_t hash_bytes(const uint8_t* data, size_t size) noexcept {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < size; ++i) {
+        hash = (hash ^ data[i]) * 0x100000001b3ull;
+    }
+    return hash;
+}
+
 struct ComponentPools {
     explicit ComponentPools(entt::registry& reg)
         : local(reg.storage<LocalTransform>()),
@@ -498,6 +507,7 @@ struct WasmRuntime::Impl {
         SystemNodeMetadata   meta;
         MetaWasmSystemDesc   desc{};
         std::vector<uint8_t> binary; // MUST outlive wasm_module_t!
+        uint64_t             source_hash = 0u; // of the bytes as loaded (binary is patched)
 
         wasm_module_t        module = nullptr;
         wasm_module_inst_t   inst = nullptr;
@@ -686,6 +696,7 @@ struct WasmRuntime::Impl {
 
         auto sys = std::make_unique<LoadedSystem>();
         sys->binary.assign(data, data + size);
+        sys->source_hash = hash_bytes(data, size);
         std::vector<const char*> load_hooks;
         if (pkg == Wasm_Module_Bytecode) {
             load_hooks = defer_load_hooks(sys->binary);
@@ -949,6 +960,48 @@ struct WasmRuntime::Impl {
         schedule_dirty = true;
         refresh_counts();
         return true;
+    }
+
+    bool adopt(Impl& staged, const std::string& graph_path) {
+        std::vector<size_t> incoming; // indices into staged.systems
+        for (size_t i = 0; i < staged.systems.size(); ++i) {
+            const LoadedSystem& candidate = *staged.systems[i];
+            const auto loaded =
+                std::find_if(systems.begin(), systems.end(), [&candidate](const auto& s) {
+                    return s->meta.name == candidate.meta.name;
+                });
+            if (loaded == systems.end()) {
+                incoming.push_back(i);
+            } else if ((*loaded)->source_hash != candidate.source_hash) {
+                META_LOG_ERROR("wasm: a different system named '%s' is already loaded",
+                               candidate.meta.name.c_str());
+                return false;
+            }
+        }
+        if (incoming.empty()) {
+            return true;
+        }
+
+        const std::string previous_graph = baked_graph_path;
+        const size_t before = systems.size();
+        systems.reserve(before + incoming.size());
+        for (const size_t i : incoming) {
+            systems.push_back(std::move(staged.systems[i]));
+        }
+        refresh_counts();
+        if (rebuild_schedule(graph_path.empty() ? previous_graph : graph_path)) {
+            std::erase(staged.systems, nullptr);
+            staged.refresh_counts();
+            staged.schedule_dirty = true;
+            return true;
+        }
+        for (size_t k = 0; k < incoming.size(); ++k) {
+            staged.systems[incoming[k]] = std::move(systems[before + k]);
+        }
+        systems.resize(before);
+        refresh_counts();
+        (void)rebuild_schedule(previous_graph);
+        return false;
     }
 
     bool load_system_file(const std::string& path, const WasmSystemConfig& cfg) {
@@ -1758,6 +1811,7 @@ struct WasmRuntime::Impl {
         return false;
     }
     bool unload_system(std::string_view) { return false; }
+    bool adopt(Impl&, const std::string&) { return true; } // nothing can be loaded
     bool rebuild_schedule(const std::string&) { return true; }
     void execute_stage(bool, MetaEngine&, float, uint64_t, const std::vector<MetaInputEvent>&,
                        const std::vector<MetaPoseEvent>&) {}
@@ -1779,6 +1833,10 @@ bool WasmRuntime::load_system_bytes(const uint8_t* data, size_t size,
 
 bool WasmRuntime::load_system_file(const std::string& path, const WasmSystemConfig& config) {
     return impl_->load_system_file(path, config);
+}
+
+bool WasmRuntime::adopt(WasmRuntime& staged, const std::string& baked_graph_path) {
+    return impl_->adopt(*staged.impl_, baked_graph_path);
 }
 
 bool WasmRuntime::unload_system(std::string_view name) {

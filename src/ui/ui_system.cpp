@@ -1184,9 +1184,35 @@ struct UiSystem::Impl {
     UiEventCallback                                 event_callback;
     UiStats                                         stats{};
 
-    std::vector<Held> held_keys;
-    std::vector<Held> held_buttons;
-    std::vector<Held> touches; // flags != 0: the finger is forwarded to RmlUi
+    enum class Direction : uint8_t { Up, Down, Left, Right, None };
+
+    /** @brief A left stick away from centre, and who it belongs to until it returns. */
+    struct Stick {
+        uint32_t  device;
+        bool      ui_owned;
+        Direction direction;
+    };
+
+    /** @brief A held direction, moving the focus again periodically. */
+    struct Repeat {
+        uint32_t  source;
+        Direction direction;
+        float     timer;
+    };
+
+    static constexpr float kStickEngage = 0.5f;
+    static constexpr float kStickRelease = 0.3f;
+    static constexpr float kRepeatDelay = 0.4f;
+    static constexpr float kRepeatInterval = 0.12f;
+    static constexpr uint32_t kStickSource = 0x80000000u;
+
+    std::vector<Held>   held_keys;
+    std::vector<Held>   held_buttons;
+    std::vector<Held>   touches; // flags != 0: the finger is forwarded to RmlUi
+    std::vector<Held>   pad_buttons; // id = device << 8 | button
+    std::vector<Stick>  sticks;
+    std::vector<Repeat> repeats;
+    Rml::ObserverPtr<Rml::Element> released_focus; // see release_focus()
     int               mouse_x{0};
     int               mouse_y{0};
     bool              mouse_known{false};
@@ -1223,6 +1249,11 @@ struct UiSystem::Impl {
         } else {
             context->SetDensityIndependentPixelRatio(dp_ratio);
             context->SetDefaultScrollBehavior(Rml::ScrollBehavior::Instant, 1.0f);
+            // RmlUi only resolves a font once some font property is set; until
+            // then text is invisible and arrow keys on an input read out of
+            // bounds. This is its own initial value, so no layout changes.
+            context->GetRootElement()->SetProperty("font-size", "12px");
+            context->Update(); // computed before any document inherits it
         }
     }
 
@@ -1379,6 +1410,258 @@ struct UiSystem::Impl {
         }
     }
 
+    /**
+     * @brief Hands keyboard and gamepad back to the game (a click on the world).
+     *
+     * RmlUi cannot unfocus a document, so focus falls back to its body and the
+     * gamepad ignores it until the focus changes or the UI is clicked again.
+     */
+    void release_focus() {
+        if (!text_field_focused() && navigation_target() == nullptr) {
+            return;
+        }
+        while (Rml::Element* focus = context->GetFocusElement()) {
+            if (focus == focus->GetOwnerDocument()) {
+                break;
+            }
+            focus->Blur();
+            if (context->GetFocusElement() == focus) {
+                break;
+            }
+        }
+        if (Rml::Element* focus = context->GetFocusElement()) {
+            released_focus = focus->GetObserverPtr();
+        }
+    }
+
+    // ---- Gamepad navigation ----
+
+    /** @brief `tab-index: auto` is RmlUi's opt-in for keyboard-style focus. */
+    static bool is_navigable(Rml::Element* element) {
+        return element->GetComputedValues().tab_index() == Rml::Style::TabIndex::Auto &&
+               !element->HasAttribute("disabled") && element->IsVisible(true);
+    }
+
+    static void collect_navigable(Rml::Element* parent, std::vector<Rml::Element*>& out) {
+        for (int i = 0; i < parent->GetNumChildren(); ++i) {
+            Rml::Element* child = parent->GetChild(i);
+            if (is_navigable(child)) {
+                out.push_back(child);
+            }
+            collect_navigable(child, out);
+        }
+    }
+
+    static Rml::Element* find_autofocus(Rml::Element* parent) {
+        for (int i = 0; i < parent->GetNumChildren(); ++i) {
+            Rml::Element* child = parent->GetChild(i);
+            if (child->HasAttribute("autofocus") && is_navigable(child)) {
+                return child;
+            }
+            if (Rml::Element* found = find_autofocus(child)) {
+                return found;
+            }
+        }
+        return nullptr;
+    }
+
+    /**
+     * @brief Where the gamepad acts, or null if it belongs to the game: the
+     *        focused navigable element, else the `autofocus` element of the
+     *        focused document (a menu whose background was clicked).
+     */
+    Rml::Element* navigation_target() const {
+        Rml::Element* focus = context->GetFocusElement();
+        if (focus == nullptr || focus == released_focus.get()) {
+            return nullptr;
+        }
+        if (is_navigable(focus)) {
+            return focus;
+        }
+        Rml::ElementDocument* document = focus->GetOwnerDocument();
+        if (document == nullptr || !document->IsVisible()) {
+            return nullptr;
+        }
+        return find_autofocus(document);
+    }
+
+    static void focus_element(Rml::Element* element) {
+        if (element->Focus(true)) {
+            element->ScrollIntoView(Rml::ScrollIntoViewOptions{Rml::ScrollAlignment::Nearest,
+                                                               Rml::ScrollAlignment::Nearest});
+        }
+    }
+
+    static Rml::Vector2f center_of(Rml::Element* element) {
+        return element->GetAbsoluteOffset(Rml::BoxArea::Border) +
+               element->GetBox().GetSize(Rml::BoxArea::Border) * 0.5f;
+    }
+
+    /** @brief Moves the focus; false if the gamepad is not driving the UI. */
+    bool navigate(Direction direction) {
+        Rml::Element* target = navigation_target();
+        if (target == nullptr) {
+            return false;
+        }
+        if (context->GetFocusElement() != target) {
+            focus_element(target); // back into the menu
+            return true;
+        }
+        // Widgets (sliders, drop-downs) and nav-* properties come first.
+        static constexpr Rml::Input::KeyIdentifier kArrows[] = {
+            Rml::Input::KI_UP, Rml::Input::KI_DOWN, Rml::Input::KI_LEFT, Rml::Input::KI_RIGHT};
+        const Rml::Input::KeyIdentifier key = kArrows[static_cast<size_t>(direction)];
+        const bool consumed = !context->ProcessKeyDown(key, 0);
+        context->ProcessKeyUp(key, 0);
+        if (consumed || context->GetFocusElement() != target) {
+            return true;
+        }
+
+        const Rml::Vector2f axis{
+            direction == Direction::Left ? -1.0f : direction == Direction::Right ? 1.0f : 0.0f,
+            direction == Direction::Up ? -1.0f : direction == Direction::Down ? 1.0f : 0.0f};
+        std::vector<Rml::Element*> candidates;
+        collect_navigable(target->GetOwnerDocument(), candidates);
+        const Rml::Vector2f from = center_of(target);
+        Rml::Element* best = nullptr;
+        float best_score = 0.0f;
+        for (Rml::Element* candidate : candidates) {
+            const Rml::Vector2f delta = center_of(candidate) - from;
+            const float ahead = delta.x * axis.x + delta.y * axis.y;
+            if (candidate == target || ahead < 1.0f) {
+                continue;
+            }
+            const float aside = std::fabs(delta.x * axis.y - delta.y * axis.x);
+            const float score = ahead + 2.0f * aside;
+            if (best == nullptr || score < best_score) {
+                best = candidate;
+                best_score = score;
+            }
+        }
+        if (best != nullptr) {
+            focus_element(best);
+        }
+        return true; // the menu keeps the direction even at its edge
+    }
+
+    void start_repeat(uint32_t source, Direction direction) {
+        stop_repeat(source);
+        repeats.push_back(Repeat{source, direction, kRepeatDelay});
+    }
+
+    void stop_repeat(uint32_t source) noexcept {
+        std::erase_if(repeats, [source](const Repeat& r) { return r.source == source; });
+    }
+
+    void advance_repeats(float delta_time) {
+        for (Repeat& repeat : repeats) {
+            repeat.timer -= delta_time;
+            while (repeat.timer <= 0.0f) {
+                navigate(repeat.direction);
+                repeat.timer += kRepeatInterval;
+            }
+        }
+    }
+
+    uint32_t route_stick(const MetaInputEvent& ev) {
+        if (!std::isfinite(ev.analog_x) || !std::isfinite(ev.analog_y)) {
+            return 0u;
+        }
+        const uint32_t device = ev.device_instance_id;
+        const float x = ev.analog_x;
+        const float y = -ev.analog_y; // canonical stick y points up
+        const float magnitude = std::sqrt(x * x + y * y);
+        auto stick = std::find_if(sticks.begin(), sticks.end(),
+                                  [device](const Stick& s) { return s.device == device; });
+        if (magnitude < kStickRelease) {
+            if (stick != sticks.end()) {
+                sticks.erase(stick);
+                stop_repeat(kStickSource | device);
+            }
+            return 0u; // never flagged: the game must see the stick return
+        }
+        if (stick == sticks.end()) {
+            sticks.push_back(Stick{device, navigation_target() != nullptr, Direction::None});
+            stick = sticks.end() - 1;
+        }
+        if (!stick->ui_owned) {
+            return 0u;
+        }
+        const Direction direction = std::fabs(x) > std::fabs(y)
+                                        ? (x < 0.0f ? Direction::Left : Direction::Right)
+                                        : (y < 0.0f ? Direction::Up : Direction::Down);
+        if (magnitude < kStickEngage) {
+            stick->direction = Direction::None;
+            stop_repeat(kStickSource | device);
+        } else if (direction != stick->direction) {
+            stick->direction = direction;
+            navigate(direction);
+            start_repeat(kStickSource | device, direction);
+        }
+        return META_INPUT_UI_HANDLED;
+    }
+
+    uint32_t route_gamepad(const MetaInputEvent& ev) {
+        if (ev.action == META_INPUT_ACTION_MOVE) {
+            ++stats.events_processed;
+            return ev.code == META_GP_AXIS_LEFT_STICK ? route_stick(ev) : 0u;
+        }
+        const uint32_t id = (ev.device_instance_id << 8u) | (ev.code & 0xFFu);
+        if (ev.action == META_INPUT_ACTION_RELEASE) {
+            stop_repeat(id);
+            const uint32_t flags = take(pad_buttons, id);
+            if (ev.code == META_GP_SOUTH && flags != 0u) {
+                context->ProcessKeyUp(Rml::Input::KI_RETURN, 0);
+            }
+            ++stats.events_processed;
+            return flags;
+        }
+        if (ev.action != META_INPUT_ACTION_PRESS) {
+            return 0u;
+        }
+        ++stats.events_processed;
+        if (const Held* held = find_held(pad_buttons, id)) {
+            return held->flags;
+        }
+        uint32_t flags = 0u;
+        Direction direction = Direction::None;
+        switch (ev.code) {
+            case META_GP_DPAD_UP:    direction = Direction::Up; break;
+            case META_GP_DPAD_DOWN:  direction = Direction::Down; break;
+            case META_GP_DPAD_LEFT:  direction = Direction::Left; break;
+            case META_GP_DPAD_RIGHT: direction = Direction::Right; break;
+            case META_GP_SOUTH:
+                if (Rml::Element* target = navigation_target()) {
+                    if (context->GetFocusElement() != target) {
+                        focus_element(target);
+                    } else {
+                        context->ProcessKeyDown(Rml::Input::KI_RETURN, 0); // clicks it
+                    }
+                    flags = META_INPUT_UI_HANDLED;
+                }
+                break;
+            case META_GP_EAST:
+                if (text_field_focused()) {
+                    blur_text_field();
+                    flags = META_INPUT_UI_HANDLED;
+                } else if (navigation_target() != nullptr) {
+                    // "Back" stays the game's decision unless the UI uses it.
+                    if (!context->ProcessKeyDown(Rml::Input::KI_ESCAPE, 0)) {
+                        flags = META_INPUT_UI_HANDLED;
+                    }
+                    context->ProcessKeyUp(Rml::Input::KI_ESCAPE, 0);
+                }
+                break;
+            default:
+                break;
+        }
+        if (direction != Direction::None && navigate(direction)) {
+            flags = META_INPUT_UI_HANDLED;
+            start_repeat(id, direction);
+        }
+        return hold(pad_buttons, id, flags);
+    }
+
     // ---- Press/release ownership ----
 
     static Held* find_held(std::vector<Held>& list, uint32_t id) noexcept {
@@ -1480,8 +1763,10 @@ struct UiSystem::Impl {
             case META_INPUT_ACTION_PRESS: {
                 const bool over = mouse_over_ui();
                 context->ProcessMouseButtonDown(static_cast<int>(ev.code), mods);
-                if (!over) {
-                    blur_text_field(); // clicking the game world leaves the text box
+                if (over) {
+                    released_focus.reset();
+                } else {
+                    release_focus(); // clicking the game world leaves menus and text boxes
                 }
                 ++stats.events_processed;
                 return hold(held_buttons, ev.code, over ? uint32_t{META_INPUT_UI_POINTER} : 0u);
@@ -1522,8 +1807,9 @@ struct UiSystem::Impl {
             const bool over = solid_at(ev.analog_x, ev.analog_y);
             if (over) {
                 context->ProcessTouchStart(list, mods);
+                released_focus.reset();
             } else if (union_flags(touches) == 0u) {
-                blur_text_field();
+                release_focus();
             }
             ++stats.events_processed;
             return hold(touches, finger, over ? uint32_t{META_INPUT_UI_POINTER} : 0u);
@@ -1558,6 +1844,9 @@ struct UiSystem::Impl {
         }
         if (text_field_focused()) {
             state |= META_UI_TEXT_FOCUS;
+        }
+        if (navigation_target() != nullptr) {
+            state |= META_UI_NAV_FOCUS;
         }
         input_state = state;
     }
@@ -1809,6 +2098,8 @@ void UiSystem::process_inputs(std::vector<MetaInputEvent>& events) {
                     }
                     break;
                 case META_INPUT_GAMEPAD:
+                    ev.ui_flags = impl_->route_gamepad(ev);
+                    break;
                 case META_INPUT_VR:
                 default:
                     break;
@@ -1848,10 +2139,27 @@ void UiSystem::release_all_inputs() {
                 Rml::Touch{static_cast<Rml::TouchId>(touch.id), Rml::Vector2f{0.0f, 0.0f}}});
         }
     }
+    for (const Impl::Held& button : impl_->pad_buttons) {
+        if ((button.id & 0xFFu) == META_GP_SOUTH && button.flags != 0u) {
+            impl_->context->ProcessKeyUp(Rml::Input::KI_RETURN, 0);
+        }
+    }
     impl_->held_buttons.clear();
     impl_->held_keys.clear();
     impl_->touches.clear();
+    impl_->pad_buttons.clear();
+    impl_->sticks.clear();
+    impl_->repeats.clear();
     impl_->refresh_input_state_locked();
+}
+
+std::string UiSystem::focused_element_id() const {
+    RmlLock lock;
+    if (impl_->context == nullptr) {
+        return {};
+    }
+    const Rml::Element* focus = impl_->context->GetFocusElement();
+    return focus != nullptr ? std::string(focus->GetId()) : std::string{};
 }
 
 uint32_t UiSystem::input_state() const noexcept {
@@ -1874,6 +2182,9 @@ void UiSystem::update_and_render(float delta_time,
         }
         g_system_interface->elapsed_time = impl_->elapsed_time;
 
+        if (std::isfinite(delta_time) && delta_time > 0.0f) {
+            impl_->advance_repeats(delta_time); // held D-pad or stick
+        }
         impl_->context->Update();
         impl_->refresh_input_state_locked(); // the layout may have moved under the cursor
 

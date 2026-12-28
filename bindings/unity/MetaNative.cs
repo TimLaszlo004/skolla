@@ -136,6 +136,29 @@ namespace MetaEngine
     {
         public const uint PointerOver = 1u << 0;
         public const uint TextFocus = 1u << 1;
+        public const uint NavFocus = 1u << 2; // a menu has focus: the gamepad drives the UI
+    }
+
+    public static class MetaInputModifier
+    {
+        public const uint Shift = 1u << 0;
+        public const uint Ctrl = 1u << 1;
+        public const uint Alt = 1u << 2;
+        public const uint Meta = 1u << 3;
+    }
+
+    public static class MetaMouseMotion
+    {
+        public const uint Absolute = 0;
+        public const uint Relative = 1;
+    }
+
+    public static class MetaGamepadAxis
+    {
+        public const uint LeftStick = 0;
+        public const uint RightStick = 1;
+        public const uint LeftTrigger = 2;
+        public const uint RightTrigger = 3;
     }
 
     /// <summary>Set by the engine on events its gameplay systems receive.</summary>
