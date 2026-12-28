@@ -75,6 +75,63 @@ void MetaEngine::ensure_physics_world_() {
     }
 }
 
+void MetaEngine::ensure_wasm_runtime_() {
+    if (!wasm_runtime_) {
+        wasm_runtime_ = std::make_unique<wasm::WasmRuntime>(compiled_mode_);
+    }
+}
+
+bool MetaEngine::load_wasm_system_bytes(const uint8_t* data, size_t size,
+                                        const wasm::WasmSystemConfig& config) {
+    ensure_wasm_runtime_();
+    return wasm_runtime_->load_system_bytes(data, size, config);
+}
+
+bool MetaEngine::load_wasm_system_file(const std::string& path,
+                                       const wasm::WasmSystemConfig& config) {
+    ensure_wasm_runtime_();
+    return wasm_runtime_->load_system_file(path, config);
+}
+
+bool MetaEngine::unload_wasm_system(std::string_view name) {
+    if (!wasm_runtime_) {
+        return false;
+    }
+    return wasm_runtime_->unload_system(name);
+}
+
+bool MetaEngine::load_wasm_schedule(const std::string& baked_graph_path) {
+    if (!wasm_runtime_) {
+        return true;
+    }
+    return wasm_runtime_->rebuild_schedule(baked_graph_path);
+}
+
+void MetaEngine::install_wasm_runtime(std::unique_ptr<wasm::WasmRuntime> runtime) noexcept {
+    wasm_runtime_ = std::move(runtime);
+}
+
+wasm::ExecutionSchedule MetaEngine::wasm_schedule(bool fixed_step) const {
+    if (!wasm_runtime_) {
+        return {};
+    }
+    return wasm_runtime_->active_schedule(fixed_step);
+}
+
+std::vector<wasm::SystemNodeMetadata> MetaEngine::wasm_stage_metadata(bool fixed_step) const {
+    if (!wasm_runtime_) {
+        return {};
+    }
+    return wasm_runtime_->stage_metadata(fixed_step);
+}
+
+wasm::WasmRuntimeStats MetaEngine::wasm_stats() const noexcept {
+    if (!wasm_runtime_) {
+        return {};
+    }
+    return wasm_runtime_->stats();
+}
+
 void MetaEngine::enable_physics(const physics::PhysicsWorldConfig& config) {
     physics_config_ = config;
     if (!physics_world_) {
@@ -464,24 +521,33 @@ void MetaEngine::run_fixed_physics_step_(float fixed_dt) {
     //    high-refresh hosts (120/144/240 Hz) interpolate Prev -> World by alpha.
     hierarchy::snapshot_previous_transforms(registry_, traversal_scratch_);
 
-    // 2) Optional deterministic fixed-rate gameplay/physics callback. It can
-    //    write any transform, so everything is propagated after it.
+    // 2) Optional deterministic fixed-rate gameplay/physics logic (C++ callback
+    //    and/or fixed-step WASM systems). Either can write any transform, so
+    //    everything is propagated after them.
     const bool has_callback = static_cast<bool>(fixed_step_callback_);
-    if (has_callback) {
-        fixed_step_callback_(*this, fixed_dt);
+    const bool has_fixed_wasm = wasm_runtime_ != nullptr && wasm_runtime_->has_fixed_systems();
+    const bool has_fixed_logic = has_callback || has_fixed_wasm;
+    if (has_fixed_logic) {
+        if (has_callback) {
+            fixed_step_callback_(*this, fixed_dt);
+        }
+        if (has_fixed_wasm) {
+            wasm_runtime_->execute_fixed_systems(*this, fixed_dt, frame_counter_, drained_events_,
+                                                 drained_poses_);
+        }
         hierarchy::commit_fixed_step_locals(registry_);
         hierarchy::update_world_transforms(registry_, traversal_scratch_);
         if (!registry_.storage<RigidBody>().empty()) {
-            ensure_physics_world_(); // the callback may have added the first body
+            ensure_physics_world_(); // fixed logic may have added the first body
         }
     }
 
     // 3) Two-way internal sync: EnTT (Kinematic/Spawn/Teleport) -> Jolt ->
     //    Fixed Step -> EnTT (Dynamic Transforms) -> Hierarchy propagation.
-    //    Without a callback only physics moves anything between ticks, so all
+    //    Without fixed logic only physics moves anything between ticks, so all
     //    passes are limited to what it moved.
     if (physics_world_) {
-        if (has_callback) {
+        if (has_fixed_logic) {
             sync_bodies_();
             physics_world_->apply_pose_changes(registry_, true);
             physics_world_->track_kinematic_motion(registry_, true);
@@ -525,9 +591,13 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
         stats_.poses_processed.fetch_add(drained_p, std::memory_order_relaxed);
     }
 
-    // 2) Placeholder gameplay systems (WASM batch runtime in Phase 3).
+    // 2) Gameplay systems: Phase 1 demo systems + Phase 3 batched WASM systems.
     demo::update_wave_system(registry_, demo_state_, delta_time, drained_events_);
     demo::update_orbit_system(registry_, delta_time);
+    if (wasm_runtime_ != nullptr && wasm_runtime_->has_variable_systems()) {
+        wasm_runtime_->execute_variable_systems(*this, delta_time, frame_counter_, drained_events_,
+                                                drained_poses_);
+    }
     if (input_drops != seen_input_drops_) {
         // A dropped RELEASE would leave its key held forever. Release all
         // keys AFTER the batch, so a queued PRESS cannot set them again.
@@ -547,7 +617,8 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     //    Only initializes Jolt lazily once a RigidBody exists (or enable_physics
     //    was explicitly called), keeping pure non-physics scenes zero-cost.
     const bool has_rigid_bodies = !registry_.storage<RigidBody>().empty();
-    if (physics_world_ != nullptr || has_rigid_bodies || fixed_step_callback_) {
+    const bool has_fixed_wasm = wasm_runtime_ != nullptr && wasm_runtime_->has_fixed_systems();
+    if (physics_world_ != nullptr || has_rigid_bodies || fixed_step_callback_ || has_fixed_wasm) {
         if (has_rigid_bodies) {
             ensure_physics_world_();
         }

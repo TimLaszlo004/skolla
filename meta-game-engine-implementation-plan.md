@@ -139,11 +139,12 @@ Authoritative headers live in `include/meta_engine/`:
 * Portability: x86 baseline is SSE4.2 (no AVX/AVX2); Release builds use LTO.
 * Optional dedicated `SimulationWorker` thread (`META_CONFIG_ASYNC_SIM_THREAD` via `MetaEngineConfig::flags` or `start_sim_worker()`/`stop_sim_worker()`) driving simulation concurrently with host `swap_and_poll()`, verified clean under Debug, Release, ASan/UBSan, and TSan. The worker publishes at 60 Hz, so high-refresh hosts need synchronous mode for per-frame interpolation.
 
-### Phase 3: WASM System Execution
+### Phase 3: WASM System Execution (Done)
 
-* Embed `WAMR` or `Wasmtime`.
-* Implement component-dependency graph loader (with runtime fallback when baked optimization metadata is absent).
-* Implement bulk linear-memory gather/scatter sync (respecting read-only vs read-write slices), single-call `wasm_system_update`, and command read-back.
+* Embedded `WAMR` (`WAMR-2.4.6`, Fast Interpreter + AOT, `WAMR_DISABLE_HW_BOUND_CHECK=1`, zero libc/WASI sandboxing, `WASM_RUNTIME_API_EXTERN=` hidden visibility) via `FetchContent` and `cmake/wamr/CMakeLists.txt` as a strictly `PRIVATE` static dependency isolated behind pImpl in `src/wasm/wasm_runtime.cpp` (strictly 6 exported C-ABI symbols verified; merges cleanly into `static/libmeta_engine.a` when `META_BUILD_STATIC=ON`; clean stub when `META_ENABLE_WASM=OFF` on Emscripten/WebGL).
+* Defined pure ISO C11/C++20 POD linear-memory guest ABI (`src/wasm/wasm_abi.h`) and 64-byte `ScriptData` ECS component for zero-host-FFI bulk sync of `LocalTransform`, read-only `WorldTransform`, `Renderable`, `RigidBody` velocity, `ScriptData`, `MetaInputEvent[]`, `MetaPoseEvent[]`, and deferred `MetaWasmCommand[]` + string arena.
+* Implemented component-dependency graph (`src/wasm/dependency_graph.h/.cpp`): loads and strictly validates precalculated `meta_systems.graph` tables (version, 1:1 system set, read/write mask parity, intra-wave conflict freedom, explicit `run_after`/`run_before` ordering) with automatic fallback to deterministic runtime DAG scheduling (cycle-checked, priority-ordered, conflict-free waves, disjoint `script_kind` optimization) plus offline `serialize_schedule()`.
+* Implemented bulk linear-memory gather/scatter sync (scattering strictly `write_mask` slices only), single-call `wasm_system_update(dt, entity_count)` for both variable-rate and 60 Hz fixed-step WASM systems, trap containment + NaN sanitization, guest internal `memory.grow` pointer re-fetch safety, zero steady-state heap allocations, transactional `wasm_system`/`wasm_graph`/`script` directives in `scene_loader`, and full Debug/Release/ASan/UBSan/TSan test coverage (`tests/test_phase3.cpp`).
 
 ### Phase 4: UI & Skeletal Animation
 

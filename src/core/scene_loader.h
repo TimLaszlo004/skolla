@@ -10,9 +10,16 @@
  *                                       65536 20480). Raise pairs/contacts for big
  *                                       piles; each contact costs about 1 KB.
  *   asset <id> <name>                  - declares a host asset (META_CMD_REGISTER_ASSET).
+ *   wasm_system <path> [name <n>] [priority <p>] [after <dep>] [before <dep>]
+ *                                     - loads a .wasm (or .aot in Compiled Mode)
+ *                                       gameplay system relative to the scene directory.
+ *   wasm_graph <path>                  - optional precalculated component-dependency
+ *                                       graph file (defaults to meta_systems.graph
+ *                                       beside the scene when present).
  *   wave_grid <nx> <ny> <spacing> <id> - spawns nx*ny wave-tagged entities at origin.
  *   entity <name> [parent <name>] [pos x y z] [scale s]
  *          [asset <id>] [orbit <speed>]
+ *          [script <kind>] [script_flags <u32>] [script_f <0..11> <float>]
  *          [body static|kinematic|dynamic] [mass <m>]
  *          [collider box <hx> <hy> <hz> | sphere <r> | capsule <r> <hh>]
  *          [friction <f>] [restitution <r>] [ccd]

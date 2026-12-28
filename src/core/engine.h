@@ -35,6 +35,7 @@
 #include "ecs/components.h"
 #include "meta_engine/meta_engine_c_api.h"
 #include "physics/physics_world.h"
+#include "wasm/wasm_runtime.h"
 
 namespace meta {
 
@@ -178,6 +179,39 @@ public:
     /** @brief Returns Jolt body & contact counters (zeroed if physics not initialized). */
     [[nodiscard]] physics::PhysicsStats physics_stats() const noexcept;
 
+    // ---- Phase 3: Embedded WAMR WebAssembly System Runtime API (internal C++ only) ----
+
+    /** @brief Loads a .wasm or .aot gameplay system from an in-memory buffer. */
+    bool load_wasm_system_bytes(const uint8_t* data, size_t size,
+                                const wasm::WasmSystemConfig& config = {});
+
+    /** @brief Loads a .wasm or .aot gameplay system from disk. */
+    bool load_wasm_system_file(const std::string& path,
+                               const wasm::WasmSystemConfig& config = {});
+
+    /** @brief Unloads a loaded WASM gameplay system by name. */
+    bool unload_wasm_system(std::string_view name);
+
+    /**
+     * @brief Builds or loads the WASM component-dependency schedule.
+     *        Uses `baked_graph_path` when non-empty and valid; otherwise falls
+     *        back to the runtime dependency graph builder.
+     */
+    bool load_wasm_schedule(const std::string& baked_graph_path = {});
+
+    /** @brief Installs a pre-validated WasmRuntime (used by transactional scene_loader). */
+    void install_wasm_runtime(std::unique_ptr<wasm::WasmRuntime> runtime) noexcept;
+
+    /** @brief Returns active WASM execution schedule (variable or fixed stage). */
+    [[nodiscard]] wasm::ExecutionSchedule wasm_schedule(bool fixed_step = false) const;
+
+    /** @brief Returns metadata of loaded WASM systems for a stage (for offline baking/tests). */
+    [[nodiscard]] std::vector<wasm::SystemNodeMetadata> wasm_stage_metadata(
+        bool fixed_step = false) const;
+
+    /** @brief Returns WAMR execution & copy-traffic telemetry (zeroed if unused). */
+    [[nodiscard]] wasm::WasmRuntimeStats wasm_stats() const noexcept;
+
     // ---- Phase 2: Dedicated Simulation Worker Thread API ----
 
     /** @brief Starts an internal thread calling step() at `target_hz` concurrently with poll(). */
@@ -231,6 +265,7 @@ private:
 
     MetaResult step_internal_(float delta_time);
     void ensure_physics_world_();
+    void ensure_wasm_runtime_();
     void run_fixed_physics_step_(float fixed_dt);
     void sync_bodies_(); // composition, spawns, compound shapes
     void spawn_body_now_(entt::entity entity);
@@ -242,9 +277,10 @@ private:
 
     // Member destruction runs in reverse order:
     //  1) sim_worker_ stops & joins FIRST (no concurrent access to any member).
-    //  2) registry_ releases its storages (no on_destroy signals are fired).
-    //  3) physics_world_ frees all Jolt bodies & releases the global ref-count.
-    //  4) log_sink_ unregisters LAST (even if constructor throws).
+    //  2) wasm_runtime_ shuts down loaded WASM modules cleanly before ECS/physics.
+    //  3) registry_ releases its storages (no on_destroy signals are fired).
+    //  4) physics_world_ frees all Jolt bodies & releases the global ref-count.
+    //  5) log_sink_ unregisters LAST (even if constructor throws).
     log::ScopedSink log_sink_;
 
     physics::PhysicsWorldConfig            physics_config_{};
@@ -252,6 +288,7 @@ private:
     bool composition_dirty_{false}; // hierarchy or body types changed
 
     entt::registry registry_;
+    std::unique_ptr<wasm::WasmRuntime> wasm_runtime_;
     std::vector<entt::entity> traversal_scratch_;
     std::vector<entt::entity> destroy_scratch_;
 

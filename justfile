@@ -32,6 +32,10 @@ test: build
 test-phase2: build
     {{build_dir}}/meta_phase2_tests
 
+# Run the Phase 3 WAMR WASM runtime & dependency graph test harness.
+test-phase3: build
+    {{build_dir}}/meta_phase3_tests
+
 # Run all CTest-registered tests.
 test-all: build
     ctest --test-dir {{build_dir}} --output-on-failure

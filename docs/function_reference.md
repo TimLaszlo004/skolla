@@ -150,13 +150,15 @@ internal C++ symbols hidden).
   sync, builds interpolated `RenderPose`s, flattens visible renderables into
   deterministic `MetaRenderBatch` slices, and commits to `SnapshotManager`.
 * `swap_and_poll(out)` — acquires latest snapshot and drains durable commands.
-* Internal authoring & physics API: `create_entity`, `attach`, `detach`,
+* Internal authoring, physics & WASM API: `create_entity`, `attach`, `detach`,
   `destroy_entity`, `set_local_transform`, `register_asset`, `unregister_asset`,
   `emit_haptic`, `enable_physics`, `set_physics_limits`, `add_rigid_body`, `apply_impulse`,
   `apply_force`, `set_linear_velocity`, `teleport_body`, `set_gravity`,
   `set_fixed_timestep`, `set_interpolation_enabled`, `set_fixed_step_callback`,
-  `physics_stats`, `start_sim_worker`, `stop_sim_worker`, and race-free
-  `stats()` snapshot copy.
+  `physics_stats`, `load_wasm_system_bytes`, `load_wasm_system_file`,
+  `unload_wasm_system`, `load_wasm_schedule`, `install_wasm_runtime`,
+  `wasm_schedule`, `wasm_stage_metadata`, `wasm_stats`, `start_sim_worker`,
+  `stop_sim_worker`, and race-free `stats()` snapshot copy.
 
 ---
 
@@ -168,7 +170,8 @@ internal C++ symbols hidden).
   `LocalTransform`, `WorldTransform`, `PrevWorldTransform`,
   `PrevLocalTransform`, `RenderPose`, `HierarchyNode`,
   `Renderable`, `RenderHandle`, `BodyMotionType`, `ColliderShapeType`,
-  `Collider`, `RigidBody`, `PhysicsBodyHandle`, `DemoWave`, `DemoOrbit`.
+  `Collider`, `RigidBody`, `PhysicsBodyHandle`, `DemoWave`, `DemoOrbit`,
+  and `ScriptData` (64-byte POD synced with WASM linear memory).
 * Physics tags that limit per-tick passes to what can have changed:
   `CompoundPart`, `CompoundRebuildTag`, `CompoundMovedTag`,
   `StaticBodyTag`, `KinematicBodyTag`, `CarriedBodyTag`, `SpawnPendingTag`,
@@ -235,6 +238,44 @@ internal C++ symbols hidden).
 * Frame driven Kinematic bodies move `fixed_dt / accumulator` of the way from
   their Jolt pose to `WorldTransform` each tick, giving the true velocity at any
   host frame rate.
+
+---
+
+## WASM Runtime (`src/wasm/`)
+
+### `wasm_abi.h` — Guest/Host Linear-Memory POD ABI
+
+* Pure ISO C11/C++20 structs with compile-time size pins (`META_WASM_ABI_VERSION = 1u`):
+  `MetaWasmComponentBit`, `MetaWasmSystemFlags`, `MetaWasmTransform` (40 B),
+  `MetaWasmRenderable` (8 B), `MetaWasmPhysicsBody` (32 B),
+  `MetaWasmScriptData` (64 B), `MetaWasmSystemDesc` (96 B),
+  `MetaWasmFrameContext` (80 B), `MetaWasmCommandType`, and `MetaWasmCommand`
+  (64 B).
+
+### `dependency_graph.h` / `dependency_graph.cpp` — Component-Dependency Graph
+
+* `systems_conflict(a, b)` — checks R/W and W/W component hazards, command
+  serialization, and disjoint `ScriptData::kind` entity subsets.
+* `build_runtime_schedule(systems, out_schedule)` — verifies explicit
+  `run_after`/`run_before` edges for cycles, resolves component hazards
+  deterministically by `(priority, index)` using incremental transitive closure
+  (never introduces false cycles), and produces conflict-free `ScheduleWave`s.
+* `load_baked_schedule(path, systems, out_schedule)` — parses and validates a
+  precalculated `meta_systems.graph` table (version, system bijection, mask
+  parity, conflict-free waves, explicit ordering); `load_or_build_schedule()`
+  falls back cleanly to `build_runtime_schedule()` when absent or stale.
+* `serialize_schedule(schedule, systems)` — emits canonical `meta_systems.graph`
+  text for Compiled Mode offline baking.
+
+### `wasm_runtime.h` / `wasm_runtime.cpp` — Encapsulated WAMR Host
+
+* pImpl-isolated `WasmRuntime` wrapping WAMR (`WAMR-2.4.6`) with process-global
+  ref-counted init/destroy, strict export signature validation, static and
+  dynamic/guest-alloc transfer arenas, bulk EnTT -> linear-memory gather,
+  single-call `wasm_system_update(dt, entity_count)`, post-call base-pointer
+  refresh (safe across guest `memory.grow`), `write_mask`-only scatter with
+  finiteness checks, trap containment, and bulk deferred `MetaWasmCommand`
+  execution.
 
 ---
 

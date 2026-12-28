@@ -180,6 +180,6 @@ in `include/meta_engine/` (valid in both C++20 and strict ISO C11).
 |-------|--------------------------------------------------------------------------------------------|--------|
 | 1     | C-ABI v2, triple-buffer snapshots, durable cmd channel, SPSC input/pose queues, cycle-safe O(1) hierarchy, pre-batched flattening, transactional scene loader, ASan/TSan tests | done |
 | 2     | Jolt Physics (PRIVATE static, deterministic), fixed 60 Hz accumulator + TRS alpha render interpolation, EnTT<->Jolt two-way sync, optional dedicated SimulationWorker thread | done |
-| 3     | WASM runtime (WAMR/Wasmtime), dependency graph, bulk linear-memory sync                    | planned |
+| 3     | WASM runtime (WAMR `v2.4.6` PRIVATE static, Fast Interpreter + AOT, zero HW signal handlers), component-dependency graph (baked `meta_systems.graph` + runtime fallback), bulk linear-memory gather/scatter sync & command read-back | done |
 | 4     | RmlUi UI backend + ozz-animation skinning (`bone_offset`/`bone_count`)                     | planned |
 | 5     | Unity reference binding (ABI v2 validation, log routing, zero-GC NativeArray, Burst parallel RH->LH packer, pre-batched `RenderMeshInstanced`) | reference done |

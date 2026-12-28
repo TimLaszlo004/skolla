@@ -226,6 +226,28 @@ struct DemoOrbit {
     float angle{0.0f};
 };
 
+// ---------------------------------------------------------------------------
+// Phase 3 WASM gameplay state component (64-byte POD synced to linear memory).
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief Generic 64-byte POD gameplay state owned by ECS and bulk-synced
+ *        into WASM linear memory during batched system execution.
+ *
+ * `kind` lets WASM systems filter entities by gameplay archetype without
+ * recompiling C++ (0 = untyped / matches wildcard systems).
+ * Binary layout matches MetaWasmScriptData in src/wasm/wasm_abi.h bit-for-bit.
+ */
+struct ScriptData {
+    uint32_t kind{0};
+    uint32_t flags{0};
+    uint32_t u0{0};
+    uint32_t u1{0};
+    float    f[12]{};
+};
+
+static_assert(sizeof(ScriptData) == 64, "ScriptData must stay 64 bytes (matches MetaWasmScriptData)");
+
 } // namespace meta
 
 #endif /* META_ENGINE_ECS_COMPONENTS_H */

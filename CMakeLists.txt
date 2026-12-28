@@ -5,7 +5,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0 CACHE STRING "Minimum iOS version")
 endif()
 
-project(meta_game_engine VERSION 0.2.0 LANGUAGES C CXX)
+project(meta_game_engine VERSION 0.3.0 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 # Global language / standard settings.
@@ -21,6 +21,13 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 option(META_ENABLE_ASAN "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
 option(META_ENABLE_TSAN "Build with ThreadSanitizer" OFF)
+
+set(META_WASM_DEFAULT ON)
+if(EMSCRIPTEN)
+    set(META_WASM_DEFAULT OFF)
+endif()
+option(META_ENABLE_WASM "Build with embedded WAMR WebAssembly gameplay system runtime"
+    ${META_WASM_DEFAULT})
 
 # iOS and WebGL cannot load a shared library: Unity links the plugin into the
 # player and imports it from "__Internal".
@@ -108,6 +115,25 @@ endif()
 
 find_package(Threads REQUIRED)
 
+# WAMR (Phase 3) — strictly PRIVATE static dependency isolated behind pImpl in
+# src/wasm/wasm_runtime.cpp (zero HW signal handlers, zero exported symbols).
+set(META_WASM_LIBS "")
+if(META_ENABLE_WASM)
+    FetchContent_Declare(wamr
+        GIT_REPOSITORY https://github.com/bytecodealliance/wasm-micro-runtime.git
+        GIT_TAG        WAMR-2.4.6
+        GIT_SHALLOW    TRUE
+        # core/ has no CMakeLists.txt so FetchContent_MakeAvailable downloads
+        # WAMR without invoking its root CMakeLists.txt (we build vmlib inside
+        # cmake/wamr/ with strict visibility, sanitizer, and cross-build control).
+        SOURCE_SUBDIR  core
+    )
+    FetchContent_MakeAvailable(wamr)
+    set(WAMR_ROOT_DIR "${wamr_SOURCE_DIR}")
+    add_subdirectory(cmake/wamr)
+    set(META_WASM_LIBS vmlib)
+endif()
+
 if(META_ENABLE_LTO)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT META_IPO_SUPPORTED OUTPUT META_IPO_OUTPUT)
@@ -153,17 +179,22 @@ add_library(meta_engine_core OBJECT
     src/core/snapshot_manager.cpp
     src/ecs/hierarchy.cpp
     src/physics/physics_world.cpp
+    src/wasm/dependency_graph.cpp
+    src/wasm/wasm_runtime.cpp
 )
 set_target_properties(meta_engine_core PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
 )
+target_compile_definitions(meta_engine_core
+    PRIVATE META_ENABLE_WASM=$<BOOL:${META_ENABLE_WASM}>
+)
 target_include_directories(meta_engine_core
     PRIVATE include src
 )
 target_link_libraries(meta_engine_core
-    PRIVATE EnTT::EnTT Jolt Threads::Threads
+    PRIVATE EnTT::EnTT Jolt ${META_WASM_LIBS} Threads::Threads
 )
 meta_apply_compile_flags(meta_engine_core)
 
@@ -191,7 +222,7 @@ target_include_directories(meta_engine
     PUBLIC  include   # public C-ABI boundary only
     PRIVATE src
 )
-target_link_libraries(meta_engine PRIVATE EnTT::EnTT Jolt Threads::Threads)
+target_link_libraries(meta_engine PRIVATE EnTT::EnTT Jolt ${META_WASM_LIBS} Threads::Threads)
 meta_apply_compile_flags(meta_engine)
 
 # Enforce the strict 6-symbol C-ABI export table (hides weak std:: templates
@@ -219,23 +250,29 @@ add_library(meta_engine_internal STATIC
 )
 target_compile_definitions(meta_engine_internal PUBLIC META_ENGINE_STATIC)
 target_include_directories(meta_engine_internal PUBLIC include src)
-target_link_libraries(meta_engine_internal PUBLIC EnTT::EnTT Threads::Threads PRIVATE Jolt)
+target_link_libraries(meta_engine_internal PUBLIC EnTT::EnTT Threads::Threads PRIVATE Jolt ${META_WASM_LIBS})
 meta_apply_compile_flags(meta_engine_internal)
 
 # ---------------------------------------------------------------------------
-# Static plugin: engine + Jolt in one archive (iOS, WebGL).
+# Static plugin: engine + Jolt (+ WAMR when enabled) in one archive (iOS, WebGL).
 # ---------------------------------------------------------------------------
 if(META_BUILD_STATIC)
     set(META_BUNDLE ${CMAKE_BINARY_DIR}/static/libmeta_engine.a)
+    set(META_BUNDLE_LIBS "$<TARGET_FILE:meta_engine_internal>|$<TARGET_FILE:Jolt>")
+    set(META_BUNDLE_DEPS meta_engine_internal Jolt)
+    if(META_ENABLE_WASM)
+        string(APPEND META_BUNDLE_LIBS "|$<TARGET_FILE:vmlib>")
+        list(APPEND META_BUNDLE_DEPS vmlib)
+    endif()
     file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/static)
     add_custom_command(OUTPUT ${META_BUNDLE}
         COMMAND ${CMAKE_COMMAND}
             -DOUT=${META_BUNDLE}
-            "-DLIBS=$<TARGET_FILE:meta_engine_internal>|$<TARGET_FILE:Jolt>"
+            "-DLIBS=${META_BUNDLE_LIBS}"
             -DAR=${CMAKE_AR}
             -DAPPLE=${APPLE}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/merge_static.cmake
-        DEPENDS meta_engine_internal Jolt ${CMAKE_CURRENT_SOURCE_DIR}/cmake/merge_static.cmake
+        DEPENDS ${META_BUNDLE_DEPS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/merge_static.cmake
         VERBATIM)
     add_custom_target(meta_engine_bundle ALL DEPENDS ${META_BUNDLE})
 endif()
@@ -301,6 +338,15 @@ target_link_libraries(meta_phase2_tests PRIVATE meta_engine_internal Jolt Thread
 meta_apply_compile_flags(meta_phase2_tests)
 add_test(NAME phase2 COMMAND meta_phase2_tests)
 set_tests_properties(phase2 PROPERTIES TIMEOUT 60)
+
+# 4. Comprehensive Phase 3 WAMR WASM runtime, dependency graph & linear-memory sync suite.
+if(META_ENABLE_WASM)
+    add_executable(meta_phase3_tests tests/test_phase3.cpp)
+    target_link_libraries(meta_phase3_tests PRIVATE meta_engine_internal Threads::Threads)
+    meta_apply_compile_flags(meta_phase3_tests)
+    add_test(NAME phase3 COMMAND meta_phase3_tests)
+    set_tests_properties(phase3 PROPERTIES TIMEOUT 60)
+endif()
 if(EMSCRIPTEN)
     # Stricter than a Unity player: a growing heap, and half of its 512 KB stack
     # (its other half is for the C# frames above the engine).

@@ -19,6 +19,7 @@
 #include "core/engine.h"
 #include "core/log.h"
 #include "ecs/components.h"
+#include "wasm/wasm_runtime.h"
 
 namespace meta::scene {
 
@@ -44,6 +45,11 @@ struct ParsedWaveGrid {
     uint32_t asset_id = 0;
 };
 
+struct ParsedWasmSystem {
+    std::string path;
+    wasm::WasmSystemConfig config{};
+};
+
 struct ParsedEntity {
     std::string name;
     int32_t parent_index = -1; // index into parsed_entities, or -1 if root
@@ -51,6 +57,9 @@ struct ParsedEntity {
     uint32_t asset_id = 0;
     bool have_orbit = false;
     float orbit_speed = 0.0f;
+    bool have_script = false;
+    bool have_script_param = false;
+    ScriptData script{};
     bool have_physics = false;
     bool have_collider = false;
     bool have_physics_param = false; // mass / friction / restitution seen
@@ -146,6 +155,36 @@ bool parse_u32(const std::string& tok, uint32_t& out, const std::string& path, s
     return true;
 }
 
+/** @brief Strictly parses a signed int32_t via std::from_chars. */
+bool parse_i32(const std::string& tok, int32_t& out, const std::string& path, size_t line_no) {
+    if (tok.empty()) {
+        META_LOG_ERROR("scene %s:%zu: empty integer token", path.c_str(), line_no);
+        return false;
+    }
+    int32_t value = 0;
+    const char* begin = tok.data();
+    const char* end = tok.data() + tok.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value);
+    if (ec != std::errc{} || ptr != end) {
+        META_LOG_ERROR("scene %s:%zu: '%s' is not a valid signed 32-bit integer", path.c_str(),
+                       line_no, tok.c_str());
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+std::string resolve_relative_to_scene(const std::filesystem::path& scene_dir,
+                                      const std::string& raw_path) {
+    const std::u8string u8_raw(reinterpret_cast<const char8_t*>(raw_path.data()), raw_path.size());
+    std::filesystem::path p{u8_raw};
+    if (p.is_relative() && !scene_dir.empty()) {
+        p = scene_dir / p;
+    }
+    const std::u8string u8_out = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8_out.data()), u8_out.size());
+}
+
 } // namespace
 
 uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
@@ -153,7 +192,9 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     // Windows as well as POSIX (narrow std::ifstream uses the ANSI code page
     // on Windows).
     const std::u8string u8_path(reinterpret_cast<const char8_t*>(path.data()), path.size());
-    std::ifstream file{std::filesystem::path{u8_path}};
+    const std::filesystem::path scene_fs_path{u8_path};
+    const std::filesystem::path scene_dir = scene_fs_path.parent_path();
+    std::ifstream file{scene_fs_path};
     if (!file.is_open()) {
         META_LOG_WARN("scene file not found (API-driven mode assumed): %s", path.c_str());
         return 0u;
@@ -167,6 +208,8 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     uint32_t limits[3] = {}; // max_bodies, max_body_pairs, max_contact_constraints
     std::vector<ParsedAsset> parsed_assets;
     std::unordered_set<uint32_t> asset_ids;
+    std::vector<ParsedWasmSystem> parsed_wasm_systems;
+    std::string parsed_wasm_graph;
     std::vector<ParsedWaveGrid> parsed_grids;
     std::vector<ParsedEntity> parsed_entities;
     std::unordered_map<std::string, int32_t> name_to_index;
@@ -234,6 +277,46 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 break;
             }
             parsed_assets.push_back(ParsedAsset{id, asset_uri(line)});
+            continue;
+        }
+
+        if (t[0] == "wasm_system" && t.size() >= 2) {
+            ParsedWasmSystem ws{};
+            ws.path = resolve_relative_to_scene(scene_dir, t[1]);
+            size_t i = 2;
+            while (i < t.size()) {
+                if (t[i] == "name" && i + 1 < t.size()) {
+                    ws.config.name_override = t[i + 1];
+                    i += 2;
+                } else if (t[i] == "priority" && i + 1 < t.size()) {
+                    if (!parse_i32(t[i + 1], ws.config.priority, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    ws.config.override_priority = true;
+                    i += 2;
+                } else if (t[i] == "after" && i + 1 < t.size()) {
+                    ws.config.run_after.push_back(t[i + 1]);
+                    i += 2;
+                } else if (t[i] == "before" && i + 1 < t.size()) {
+                    ws.config.run_before.push_back(t[i + 1]);
+                    i += 2;
+                } else {
+                    META_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in wasm_system",
+                                   path.c_str(), line_no, t[i].c_str());
+                    failed = true;
+                    break;
+                }
+            }
+            if (failed) {
+                break;
+            }
+            parsed_wasm_systems.push_back(std::move(ws));
+            continue;
+        }
+
+        if (t[0] == "wasm_graph" && t.size() == 2) {
+            parsed_wasm_graph = resolve_relative_to_scene(scene_dir, t[1]);
             continue;
         }
 
@@ -306,6 +389,35 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     }
                     ent.have_orbit = true;
                     i += 2;
+                } else if (t[i] == "script" && i + 1 < t.size()) {
+                    if (!parse_u32(t[i + 1], ent.script.kind, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    ent.have_script = true;
+                    i += 2;
+                } else if (t[i] == "script_flags" && i + 1 < t.size()) {
+                    ent.have_script_param = true;
+                    if (!parse_u32(t[i + 1], ent.script.flags, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
+                } else if (t[i] == "script_f" && i + 2 < t.size()) {
+                    ent.have_script_param = true;
+                    uint32_t slot = 0u;
+                    float val = 0.0f;
+                    if (!parse_u32(t[i + 1], slot, path, line_no) || slot >= 12u ||
+                        !parse_float(t[i + 2], val, path, line_no)) {
+                        if (slot >= 12u) {
+                            META_LOG_ERROR("scene %s:%zu: script_f slot %u out of range [0..11]",
+                                           path.c_str(), line_no, slot);
+                        }
+                        failed = true;
+                        break;
+                    }
+                    ent.script.f[slot] = val;
+                    i += 3;
                 } else if (t[i] == "body" && i + 1 < t.size()) {
                     if (t[i + 1] == "static") {
                         ent.body.motion_type = BodyMotionType::Static;
@@ -416,6 +528,12 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 failed = true;
                 break;
             }
+            if (ent.have_script_param && !ent.have_script) {
+                META_LOG_ERROR("scene %s:%zu: entity '%s' has script_f/script_flags without 'script'",
+                               path.c_str(), line_no, ent.name.c_str());
+                failed = true;
+                break;
+            }
             if (ent.have_physics_param && !ent.have_physics) {
                 META_LOG_ERROR("scene %s:%zu: entity '%s' has physics parameters but no body/collider",
                                path.c_str(), line_no, ent.name.c_str());
@@ -461,6 +579,40 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         failed = true;
     }
 
+    // Pre-load and validate all WASM systems + dependency schedule into a
+    // staging WasmRuntime BEFORE mutating `engine` so any bad module or cyclic
+    // schedule rolls back cleanly with zero partial scene state left behind.
+    std::unique_ptr<wasm::WasmRuntime> staged_wasm;
+    if (!failed && !parsed_wasm_systems.empty()) {
+        staged_wasm = std::make_unique<wasm::WasmRuntime>(engine.is_compiled_mode());
+        for (const ParsedWasmSystem& ws : parsed_wasm_systems) {
+            if (!staged_wasm->load_system_file(ws.path, ws.config)) {
+                META_LOG_ERROR("scene %s: failed to load wasm_system '%s'", path.c_str(),
+                               ws.path.c_str());
+                failed = true;
+                break;
+            }
+        }
+        if (!failed) {
+            std::string graph_path = parsed_wasm_graph;
+            if (graph_path.empty()) {
+                // Auto-discover default baked schedule alongside meta_scene.txt.
+                const std::string default_graph =
+                    resolve_relative_to_scene(scene_dir, "meta_systems.graph");
+                const std::u8string u8_def(reinterpret_cast<const char8_t*>(default_graph.data()),
+                                           default_graph.size());
+                std::error_code ec;
+                if (std::filesystem::exists(std::filesystem::path{u8_def}, ec)) {
+                    graph_path = default_graph;
+                }
+            }
+            if (!staged_wasm->rebuild_schedule(graph_path)) {
+                META_LOG_ERROR("scene %s: invalid WASM system dependency schedule", path.c_str());
+                failed = true;
+            }
+        }
+    }
+
     if (failed) {
         META_LOG_ERROR("scene load aborted (rolled back): %s", path.c_str());
         return 0u;
@@ -469,6 +621,10 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     // Phase 2: Commit validated scene atomically into the engine.
     entt::registry& registry = engine.registry();
     uint32_t created = 0u;
+
+    if (staged_wasm) {
+        engine.install_wasm_runtime(std::move(staged_wasm));
+    }
 
     if (have_limits) {
         engine.set_physics_limits(limits[0], limits[1], limits[2]);
@@ -507,6 +663,9 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             const float radius = std::sqrt(p.x * p.x + p.z * p.z);
             const float init_angle = (radius > 1e-6f) ? std::atan2(p.z, p.x) : 0.0f;
             registry.emplace<DemoOrbit>(e, radius, ent.orbit_speed, init_angle);
+        }
+        if (ent.have_script) {
+            registry.emplace<ScriptData>(e, ent.script);
         }
         if (ent.have_physics) {
             Collider col = ent.collider;
