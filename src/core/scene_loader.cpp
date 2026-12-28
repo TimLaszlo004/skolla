@@ -58,11 +58,17 @@ struct ParsedNamedPath {
     std::string bones_path; // skeletons only: optional bone order list
 };
 
+struct ParsedUiDoc {
+    std::string path;
+    bool show = true;
+};
+
 struct ParsedEntity {
     std::string name;
     int32_t parent_index = -1; // index into parsed_entities, or -1 if root
     math::TRS local{};
     uint32_t asset_id = 0;
+    uint32_t render_flags_val = render_flags::kVisible | render_flags::kCastShadows;
     bool have_orbit = false;
     float orbit_speed = 0.0f;
     bool have_script = false;
@@ -81,6 +87,75 @@ struct ParsedEntity {
     RigidBody body{};
     Collider collider{};
 };
+
+constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+
+math::Quat quat_from_euler_deg(float rx_deg, float ry_deg, float rz_deg) noexcept {
+    const math::Quat qy = math::quat_from_axis_angle({0.0f, 1.0f, 0.0f}, ry_deg * kDegToRad);
+    const math::Quat qx = math::quat_from_axis_angle({1.0f, 0.0f, 0.0f}, rx_deg * kDegToRad);
+    const math::Quat qz = math::quat_from_axis_angle({0.0f, 0.0f, 1.0f}, rz_deg * kDegToRad);
+    return math::quat_normalize(math::quat_mul(math::quat_mul(qy, qx), qz));
+}
+
+math::Quat quat_look_at_rh(const math::Vec3& eye, const math::Vec3& target) noexcept {
+    math::Vec3 fwd = target - eye;
+    const float flen = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z);
+    if (!(flen > 1e-6f)) {
+        return math::quat_identity();
+    }
+    fwd = fwd * (1.0f / flen);
+    const math::Vec3 z_axis{-fwd.x, -fwd.y, -fwd.z};
+    math::Vec3 up{0.0f, 1.0f, 0.0f};
+    if (std::fabs(z_axis.y) > 0.999f) {
+        up = {0.0f, 0.0f, -1.0f};
+    }
+    math::Vec3 x_axis{
+        up.y * z_axis.z - up.z * z_axis.y,
+        up.z * z_axis.x - up.x * z_axis.z,
+        up.x * z_axis.y - up.y * z_axis.x,
+    };
+    const float xlen = std::sqrt(x_axis.x * x_axis.x + x_axis.y * x_axis.y + x_axis.z * x_axis.z);
+    if (!(xlen > 1e-6f)) {
+        return math::quat_identity();
+    }
+    x_axis = x_axis * (1.0f / xlen);
+    const math::Vec3 y_axis{
+        z_axis.y * x_axis.z - z_axis.z * x_axis.y,
+        z_axis.z * x_axis.x - z_axis.x * x_axis.z,
+        z_axis.x * x_axis.y - z_axis.y * x_axis.x,
+    };
+    const float m00 = x_axis.x, m01 = y_axis.x, m02 = z_axis.x;
+    const float m10 = x_axis.y, m11 = y_axis.y, m12 = z_axis.y;
+    const float m20 = x_axis.z, m21 = y_axis.z, m22 = z_axis.z;
+    const float trace = m00 + m11 + m22;
+    math::Quat q{};
+    if (trace > 0.0f) {
+        const float s = std::sqrt(trace + 1.0f) * 2.0f;
+        q.w = 0.25f * s;
+        q.x = (m21 - m12) / s;
+        q.y = (m02 - m20) / s;
+        q.z = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        q.w = (m21 - m12) / s;
+        q.x = 0.25f * s;
+        q.y = (m01 + m10) / s;
+        q.z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        q.w = (m02 - m20) / s;
+        q.x = (m01 + m10) / s;
+        q.y = 0.25f * s;
+        q.z = (m12 + m21) / s;
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        q.w = (m10 - m01) / s;
+        q.x = (m02 + m20) / s;
+        q.y = (m12 + m21) / s;
+        q.z = 0.25f * s;
+    }
+    return math::quat_normalize(q);
+}
 
 /** @brief Splits a line into whitespace-separated tokens, dropping comments. */
 std::vector<std::string> tokenize(const std::string& line) {
@@ -255,7 +330,9 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     int32_t ui_viewport_w = 1280;
     int32_t ui_viewport_h = 720;
     float ui_dp_ratio = 1.0f;
-    std::vector<std::string> parsed_ui_documents;
+    std::vector<ParsedUiDoc> parsed_ui_documents;
+    bool have_camera = false;
+    MetaCameraState parsed_camera{};
     std::vector<ParsedWaveGrid> parsed_grids;
     std::vector<ParsedEntity> parsed_entities;
     std::unordered_map<std::string, int32_t> name_to_index;
@@ -415,8 +492,88 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             continue;
         }
 
-        if (t[0] == "ui_document" && t.size() == 2) {
-            parsed_ui_documents.push_back(resolve_relative_to_scene(scene_dir, t[1]));
+        if (t[0] == "ui_document" && (t.size() == 2 || (t.size() == 3 && t[2] == "hidden"))) {
+            parsed_ui_documents.push_back(
+                ParsedUiDoc{resolve_relative_to_scene(scene_dir, t[1]), t.size() == 2});
+            continue;
+        }
+
+        if (t[0] == "camera" && t.size() >= 5) {
+            math::Vec3 pos{0.0f, 10.0f, 10.0f};
+            math::Vec3 look{0.0f, 0.0f, 0.0f};
+            float fov = 55.0f;
+            float near_p = 0.1f;
+            float far_p = 500.0f;
+            bool got_pos = false;
+            bool got_look = false;
+            size_t i = 1;
+            while (i < t.size()) {
+                if (t[i] == "pos" && i + 3 < t.size()) {
+                    if (!parse_float(t[i + 1], pos.x, path, line_no) ||
+                        !parse_float(t[i + 2], pos.y, path, line_no) ||
+                        !parse_float(t[i + 3], pos.z, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    got_pos = true;
+                    i += 4;
+                } else if (t[i] == "look" && i + 3 < t.size()) {
+                    if (!parse_float(t[i + 1], look.x, path, line_no) ||
+                        !parse_float(t[i + 2], look.y, path, line_no) ||
+                        !parse_float(t[i + 3], look.z, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    got_look = true;
+                    i += 4;
+                } else if (t[i] == "fov" && i + 1 < t.size()) {
+                    if (!parse_float(t[i + 1], fov, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
+                } else if (t[i] == "near" && i + 1 < t.size()) {
+                    if (!parse_float(t[i + 1], near_p, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
+                } else if (t[i] == "far" && i + 1 < t.size()) {
+                    if (!parse_float(t[i + 1], far_p, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
+                } else {
+                    META_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in camera",
+                                   path.c_str(), line_no, t[i].c_str());
+                    failed = true;
+                    break;
+                }
+            }
+            if (failed || !got_pos) {
+                if (!failed) {
+                    META_LOG_ERROR("scene %s:%zu: camera requires 'pos x y z'", path.c_str(),
+                                   line_no);
+                }
+                failed = true;
+                break;
+            }
+            const math::Quat q = got_look ? quat_look_at_rh(pos, look) : math::quat_identity();
+            parsed_camera = MetaCameraState{};
+            parsed_camera.px = pos.x;
+            parsed_camera.py = pos.y;
+            parsed_camera.pz = pos.z;
+            parsed_camera.qx = q.x;
+            parsed_camera.qy = q.y;
+            parsed_camera.qz = q.z;
+            parsed_camera.qw = q.w;
+            parsed_camera.fov_y_deg = fov;
+            parsed_camera.near_plane = near_p;
+            parsed_camera.far_plane = far_p;
+            parsed_camera.ortho_size = 10.0f;
+            parsed_camera.flags = META_CAMERA_ACTIVE;
+            have_camera = true;
             continue;
         }
 
@@ -467,14 +624,46 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                         break;
                     }
                     i += 4;
-                } else if (t[i] == "scale" && i + 1 < t.size()) {
-                    float s = 1.0f;
-                    if (!parse_float(t[i + 1], s, path, line_no)) {
+                } else if (t[i] == "rot" && i + 3 < t.size()) {
+                    float rx = 0.0f, ry = 0.0f, rz = 0.0f;
+                    if (!parse_float(t[i + 1], rx, path, line_no) ||
+                        !parse_float(t[i + 2], ry, path, line_no) ||
+                        !parse_float(t[i + 3], rz, path, line_no)) {
                         failed = true;
                         break;
                     }
-                    ent.local.scale = {s, s, s};
-                    i += 2;
+                    ent.local.rotation = quat_from_euler_deg(rx, ry, rz);
+                    i += 4;
+                } else if (t[i] == "scale" && i + 1 < t.size()) {
+                    float sx = 1.0f;
+                    if (!parse_float(t[i + 1], sx, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    // Support both uniform `scale s` and non-uniform `scale sx sy sz`.
+                    float sy = sx, sz = sx;
+                    const auto numeric = [](const std::string& s) {
+                        return !s.empty() && std::string_view("+-.0123456789").find(s[0]) !=
+                                                 std::string_view::npos;
+                    };
+                    if (i + 3 < t.size() && numeric(t[i + 2]) && numeric(t[i + 3])) {
+                        if (!parse_float(t[i + 2], sy, path, line_no) ||
+                            !parse_float(t[i + 3], sz, path, line_no)) {
+                            failed = true;
+                            break;
+                        }
+                        ent.local.scale = {sx, sy, sz};
+                        i += 4;
+                    } else {
+                        ent.local.scale = {sx, sx, sx};
+                        i += 2;
+                    }
+                } else if (t[i] == "no_shadow") {
+                    ent.render_flags_val &= ~render_flags::kCastShadows;
+                    i += 1;
+                } else if (t[i] == "hidden") {
+                    ent.render_flags_val &= ~render_flags::kVisible;
+                    i += 1;
                 } else if (t[i] == "asset" && i + 1 < t.size()) {
                     if (!parse_u32(t[i + 1], ent.asset_id, path, line_no)) {
                         failed = true;
@@ -499,6 +688,20 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 } else if (t[i] == "script_flags" && i + 1 < t.size()) {
                     ent.have_script_param = true;
                     if (!parse_u32(t[i + 1], ent.script.flags, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
+                } else if (t[i] == "script_u0" && i + 1 < t.size()) {
+                    ent.have_script_param = true;
+                    if (!parse_u32(t[i + 1], ent.script.u0, path, line_no)) {
+                        failed = true;
+                        break;
+                    }
+                    i += 2;
+                } else if (t[i] == "script_u1" && i + 1 < t.size()) {
+                    ent.have_script_param = true;
+                    if (!parse_u32(t[i + 1], ent.script.u1, path, line_no)) {
                         failed = true;
                         break;
                     }
@@ -824,11 +1027,11 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             staged_ui = engine.make_ui_system(ui_viewport_w, ui_viewport_h, ui_dp_ratio);
             ui_target = staged_ui.get();
         }
-        for (const std::string& doc_path : parsed_ui_documents) {
-            const ui::UiDocumentHandle document = ui_target->open_document_file(doc_path);
+        for (const ParsedUiDoc& doc_spec : parsed_ui_documents) {
+            const ui::UiDocumentHandle document = ui_target->open_document_file(doc_spec.path);
             if (document == nullptr) {
                 META_LOG_ERROR("scene %s: failed to load ui_document '%s'", path.c_str(),
-                               doc_path.c_str());
+                               doc_spec.path.c_str());
                 failed = true;
                 break;
             }
@@ -865,8 +1068,13 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     } else if (have_ui_viewport) {
         engine.set_ui_viewport(ui_viewport_w, ui_viewport_h, ui_dp_ratio);
     }
-    for (const ui::UiDocumentHandle document : documents) {
-        ui_target->show_document(document);
+    for (size_t di = 0; di < documents.size(); ++di) {
+        if (parsed_ui_documents[di].show) {
+            ui_target->show_document(documents[di]);
+        }
+    }
+    if (have_camera) {
+        engine.set_camera(parsed_camera);
     }
 
     if (have_limits) {
@@ -897,7 +1105,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     std::vector<entt::entity> created_entities;
     created_entities.reserve(parsed_entities.size());
     for (const ParsedEntity& ent : parsed_entities) {
-        const entt::entity e = engine.create_entity(ent.local, ent.asset_id);
+        const entt::entity e = engine.create_entity(ent.local, ent.asset_id, ent.render_flags_val);
         if (ent.parent_index >= 0) {
             engine.attach(created_entities[static_cast<size_t>(ent.parent_index)], e);
         }

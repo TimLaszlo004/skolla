@@ -93,6 +93,7 @@ struct HierarchyNode {
 struct Renderable {
     uint32_t asset_id{0};
     uint32_t flags{render_flags::kVisible | render_flags::kCastShadows};
+    uint32_t tint_rgba{0}; /**< Optional 0xAABBGGRR tint/flash; 0 = white/untinted. */
 };
 
 /**

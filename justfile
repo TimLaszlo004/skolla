@@ -4,6 +4,12 @@ build_dir := "build"
 # Path to the existing Unity reference demo project.
 unity_project := "../../Unity/DemoEngine"
 
+# Path to the Godot 4.8 C# demo project.
+godot_project := "../../godot/demo-engine"
+
+# Shared game content directory loaded identically by Unity and Godot.
+game_dir := "demos/vampire_survivors"
+
 # Unity's WebGL support, whose bundled Emscripten the WebGL plugin must be built with.
 unity_webgl := env_var_or_default("UNITY_WEBGL", home_directory() + "/Unity/Hub/Editor/6000.5.0f1/Editor/Data/PlaybackEngines/WebGLSupport")
 
@@ -91,19 +97,36 @@ build-ios:
     cmake -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64
     cmake --build build-ios --config Release --target meta_engine_bundle
 
-# Deploy the C# bindings, demo materials, shader, scene and UI into the Unity demo.
+# Build the Vampire Survivors WASM gameplay module and (re)generate 3D/audio assets.
+build-game:
+    python3 {{game_dir}}/tools/generate_assets.py
+    "{{wasm_clang}}" --target=wasm32 -std=c11 -O2 -ffreestanding -fno-builtin -Wall -Wextra -nostdlib -Wl,--no-entry -Iinclude -Isrc {{game_dir}}/src/game.c -o {{game_dir}}/game.wasm
+
+# Deploy the generic C# bindings, materials, shader, and shared game into Unity.
 sync-unity-scripts:
     test -d {{unity_project}}/Assets
     mkdir -p {{unity_project}}/Assets/MetaEngine/Scripts {{unity_project}}/Assets/MetaEngine/Resources {{unity_project}}/Assets/StreamingAssets
     cp bindings/unity/*.cs {{unity_project}}/Assets/MetaEngine/Scripts/
     cp bindings/unity/Resources/* {{unity_project}}/Assets/MetaEngine/Resources/
-    cp bindings/unity/meta_scene.txt bindings/unity/hud.rml {{unity_project}}/Assets/StreamingAssets/
+    rm -rf {{unity_project}}/Assets/StreamingAssets/assets {{unity_project}}/Assets/StreamingAssets/audio {{unity_project}}/Assets/StreamingAssets/ui
+    cp {{game_dir}}/meta_scene.txt {{game_dir}}/game.wasm {{unity_project}}/Assets/StreamingAssets/
+    cp -r {{game_dir}}/assets {{game_dir}}/audio {{game_dir}}/ui {{unity_project}}/Assets/StreamingAssets/
 
-# Build Release and deploy the Linux plugin (plus scripts) into the Unity demo.
-# A running Editor keeps the old plugin mapped: replace the file rather than
-# writing into it (which can crash the Editor), and restart to load the new one.
-sync-unity: build-release sync-unity-scripts
+# Build Release and deploy the Linux plugin (plus bindings & game) into Unity.
+sync-unity: build-release build-game sync-unity-scripts
     cp --remove-destination build-release/libmeta_engine.so {{unity_project}}/Assets/Plugins/x86_64/meta_engine.so
+
+# Deploy generic Godot 4.8 C# bindings, Release native plugin, and shared game into Godot.
+sync-godot: build-release build-game
+    test -f {{godot_project}}/project.godot
+    mkdir -p {{godot_project}}/scripts/MetaEngine {{godot_project}}/bin {{godot_project}}/game
+    cp bindings/godot/*.cs {{godot_project}}/scripts/MetaEngine/
+    cp --remove-destination build-release/libmeta_engine.so {{godot_project}}/bin/libmeta_engine.so
+    rm -rf {{godot_project}}/game/assets {{godot_project}}/game/audio {{godot_project}}/game/ui
+    cp {{game_dir}}/meta_scene.txt {{game_dir}}/game.wasm {{godot_project}}/game/
+    cp -r {{game_dir}}/assets {{game_dir}}/audio {{game_dir}}/ui {{godot_project}}/game/
+    touch {{godot_project}}/game/.gdignore
+    dotnet build {{godot_project}}/DemoEngine.csproj
 
 # Same for the WebGL player.
 sync-unity-webgl: build-webgl sync-unity-scripts

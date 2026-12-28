@@ -29,6 +29,7 @@
 
 #include "meta_engine/meta_engine_c_api.h"
 #include "meta_engine/meta_input_event.h"
+#include "wasm/wasm_abi.h"
 
 namespace meta::ui {
 
@@ -136,10 +137,26 @@ public:
     /** @brief Reads the current value of an <input> or <textarea> element matching `element_id`. */
     [[nodiscard]] std::string get_input_value(const std::string& element_id) const;
 
+    /** @brief Sets the value of an <input> / <textarea> / <select> element matching `element_id`. */
+    bool set_input_value(const std::string& element_id, const std::string& value);
+
     /** @brief Sets an inline RCSS property on the first element matching `element_id`. */
     bool set_element_property(const std::string& element_id,
                               const std::string& property,
                               const std::string& value);
+
+    /** @brief Adds or removes a CSS class on the first element matching `element_id`. */
+    bool set_element_class(const std::string& element_id, const std::string& class_name,
+                           bool active);
+
+    /** @brief Focuses the element matching `element_id` (enabling keyboard/gamepad menu nav). */
+    bool focus_element(const std::string& element_id);
+
+    /** @brief Releases UI focus back to gameplay (matching clicking outside the UI). */
+    void blur_focus();
+
+    /** @brief Drains accumulated bubbling click/change/submit DOM events for WASM systems. */
+    void drain_wasm_events(std::vector<MetaWasmUiEvent>& out);
 
     /** @brief Reads scrollLeft / scrollTop of an element matching `element_id`. */
     bool get_element_scroll(const std::string& element_id,

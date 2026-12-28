@@ -481,6 +481,14 @@ std::string MetaEngine::get_ui_input_value(const std::string& element_id) const 
     return ui_system_->get_input_value(element_id);
 }
 
+bool MetaEngine::set_ui_input_value(const std::string& element_id, const std::string& value) {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return false;
+    }
+    return ui_system_->set_input_value(element_id, value);
+}
+
 bool MetaEngine::set_ui_element_property(const std::string& element_id,
                                          const std::string& property,
                                          const std::string& value) {
@@ -489,6 +497,30 @@ bool MetaEngine::set_ui_element_property(const std::string& element_id,
         return false;
     }
     return ui_system_->set_element_property(element_id, property, value);
+}
+
+bool MetaEngine::set_ui_element_class(const std::string& element_id,
+                                      const std::string& class_name, bool active) {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return false;
+    }
+    return ui_system_->set_element_class(element_id, class_name, active);
+}
+
+bool MetaEngine::focus_ui_element(const std::string& element_id) {
+    const log::SinkContext log_context(log_sink_);
+    if (!ui_system_) {
+        return false;
+    }
+    return ui_system_->focus_element(element_id);
+}
+
+void MetaEngine::blur_ui_focus() {
+    const log::SinkContext log_context(log_sink_);
+    if (ui_system_) {
+        ui_system_->blur_focus();
+    }
 }
 
 bool MetaEngine::get_ui_element_scroll(const std::string& element_id,
@@ -814,13 +846,104 @@ void MetaEngine::emit_haptic(uint32_t device_instance_id, MetaHapticSlot slot,
     stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
 }
 
+void MetaEngine::play_audio(uint32_t voice_id, uint32_t asset_id, MetaAudioBus bus,
+                            uint32_t play_flags, float volume, float pitch) {
+    float vol = (std::isfinite(volume) && volume > 0.0f) ? volume : 0.0f;
+    if (vol > 1.0f) {
+        vol = 1.0f;
+    }
+    float pit = (std::isfinite(pitch) && pitch > 0.01f) ? pitch : 1.0f;
+    if (pit > 2.55f) {
+        pit = 2.55f;
+    }
+    const uint32_t bus_bits = static_cast<uint32_t>(bus) & 0xFu;
+    const uint32_t flag_bits = play_flags & 0xFu;
+    const uint32_t pitch_pct = static_cast<uint32_t>(std::lround(pit * 100.0f)) & 0xFFu;
+    const uint32_t vol_u16 = static_cast<uint32_t>(std::lround(vol * 65535.0f)) & 0xFFFFu;
+
+    MetaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(META_CMD_AUDIO_PLAY);
+    cmd.handle_id = voice_id;
+    cmd.secondary_id = asset_id;
+    cmd.payload = (bus_bits << 28u) | (flag_bits << 24u) | (pitch_pct << 16u) | vol_u16;
+    snapshots_.push_command(cmd);
+    stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void MetaEngine::control_audio(uint32_t voice_id_or_bus, MetaAudioControlAction action,
+                               float value) {
+    float v = (std::isfinite(value) && value > 0.0f) ? value : 0.0f;
+    if (v > 10.0f) {
+        v = 10.0f;
+    }
+    MetaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(META_CMD_AUDIO_CONTROL);
+    cmd.handle_id = voice_id_or_bus;
+    cmd.secondary_id = static_cast<uint32_t>(action);
+    cmd.payload = static_cast<uint32_t>(std::lround(v * 1000.0f));
+    snapshots_.push_command(cmd);
+    stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void MetaEngine::set_audio_bus_volume(MetaAudioBus bus, float volume, bool muted) {
+    float vol = (std::isfinite(volume) && volume > 0.0f) ? volume : 0.0f;
+    if (vol > 2.0f) {
+        vol = 2.0f;
+    }
+    MetaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(META_CMD_AUDIO_BUS_VOLUME);
+    cmd.handle_id = static_cast<uint32_t>(bus);
+    cmd.secondary_id = muted ? 1u : 0u;
+    cmd.payload = static_cast<uint32_t>(std::lround(vol * 1000.0f));
+    snapshots_.push_command(cmd);
+    stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void MetaEngine::emit_host_action(MetaHostAction action) {
+    MetaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(META_CMD_HOST_ACTION);
+    cmd.handle_id = static_cast<uint32_t>(action);
+    snapshots_.push_command(cmd);
+    stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void MetaEngine::set_camera(const MetaCameraState& camera) {
+    if (!std::isfinite(camera.px) || !std::isfinite(camera.py) || !std::isfinite(camera.pz) ||
+        !std::isfinite(camera.qx) || !std::isfinite(camera.qy) || !std::isfinite(camera.qz) ||
+        !std::isfinite(camera.qw) || !std::isfinite(camera.fov_y_deg) ||
+        !std::isfinite(camera.near_plane) || !std::isfinite(camera.far_plane) ||
+        !std::isfinite(camera.ortho_size)) {
+        META_LOG_WARN("set_camera: rejected non-finite camera parameters");
+        return;
+    }
+    MetaCameraState sanitized = camera;
+    const math::Quat q = math::quat_normalize({camera.qx, camera.qy, camera.qz, camera.qw});
+    sanitized.qx = q.x;
+    sanitized.qy = q.y;
+    sanitized.qz = q.z;
+    sanitized.qw = q.w;
+    sanitized.fov_y_deg = std::clamp(sanitized.fov_y_deg, 5.0f, 170.0f);
+    sanitized.near_plane = std::max(0.01f, sanitized.near_plane);
+    sanitized.far_plane = std::max(sanitized.near_plane + 1.0f, sanitized.far_plane);
+    sanitized.ortho_size = std::max(0.1f, sanitized.ortho_size);
+    camera_ = sanitized;
+}
+
+void MetaEngine::set_time_scale(float scale) {
+    if (!std::isfinite(scale) || scale < 0.0f) {
+        META_LOG_WARN("set_time_scale: rejected invalid time_scale=%f", static_cast<double>(scale));
+        return;
+    }
+    time_scale_ = std::clamp(scale, 0.0f, 10.0f);
+}
+
 entt::entity MetaEngine::create_entity(const math::TRS& local_trs, uint32_t asset_id,
                                        uint32_t flags) {
     const entt::entity entity = registry_.create();
     registry_.emplace<RootTag>(entity);
     registry_.emplace<LocalTransform>(entity, local_trs);
     registry_.emplace<WorldTransform>(entity, local_trs);
-    registry_.emplace<Renderable>(entity, asset_id, flags);
+    registry_.emplace<Renderable>(entity, asset_id, flags, 0u);
     stats_.entities_created.fetch_add(1u, std::memory_order_relaxed);
     return entity;
 }
@@ -959,10 +1082,11 @@ void MetaEngine::run_fixed_physics_step_(float fixed_dt) {
             fixed_step_callback_(*this, fixed_dt);
         }
         if (has_fixed_wasm) {
-            wasm_runtime_->execute_fixed_systems(*this, fixed_dt, frame_counter_, fixed_events_,
-                                                 fixed_poses_);
+            wasm_runtime_->execute_fixed_systems(*this, fixed_dt, time_scale_, frame_counter_,
+                                                 fixed_events_, fixed_poses_, fixed_ui_events_);
             fixed_events_.clear();
             fixed_poses_.clear();
+            fixed_ui_events_.clear();
         }
         hierarchy::commit_fixed_step_locals(registry_);
         hierarchy::update_world_transforms(registry_, traversal_scratch_);
@@ -1025,19 +1149,28 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     //    + Phase 4 RmlUi canonical input dispatch.
     //    The UI sees events first and annotates them (ui_flags); it never
     //    removes any, so gameplay systems decide what to ignore.
+    const float unscaled_dt = delta_time;
+    const float scaled_dt = delta_time * time_scale_;
     for (MetaInputEvent& ev : drained_events_) {
         ev.ui_flags = 0u;
     }
     apply_viewport_events_();
-    if (ui_system_ != nullptr && !drained_events_.empty()) {
-        ui_system_->process_inputs(drained_events_);
+    drained_ui_events_.clear();
+    if (ui_system_ != nullptr) {
+        if (!drained_events_.empty()) {
+            ui_system_->process_inputs(drained_events_);
+        }
+        ui_system_->drain_wasm_events(drained_ui_events_);
     }
-    demo::update_wave_system(registry_, demo_state_, delta_time, drained_events_);
-    demo::update_orbit_system(registry_, delta_time);
+    demo::update_wave_system(registry_, demo_state_, scaled_dt, drained_events_);
+    demo::update_orbit_system(registry_, scaled_dt);
     if (wasm_runtime_ != nullptr && wasm_runtime_->has_variable_systems()) {
-        wasm_runtime_->execute_variable_systems(*this, delta_time, frame_counter_, drained_events_,
-                                                drained_poses_);
+        wasm_runtime_->execute_variable_systems(*this, scaled_dt, unscaled_dt, time_scale_,
+                                                frame_counter_, drained_events_, drained_poses_,
+                                                drained_ui_events_);
     }
+    // Re-read scaled_dt in case WASM toggled time_scale_ (e.g. Pause Menu) this frame.
+    const float post_scaled_dt = unscaled_dt * time_scale_;
     if (input_drops != seen_input_drops_) {
         // A dropped RELEASE would leave its key held forever. Release all
         // keys AFTER the batch, so a queued PRESS cannot set them again.
@@ -1064,9 +1197,11 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     if (has_fixed_wasm) {
         append_capped(fixed_events_, drained_events_, InputQueue::kCapacity);
         append_capped(fixed_poses_, drained_poses_, PoseQueue::kCapacity);
+        append_capped(fixed_ui_events_, drained_ui_events_, 256u);
     } else {
         fixed_events_.clear();
         fixed_poses_.clear();
+        fixed_ui_events_.clear();
     }
     if (physics_world_ != nullptr || has_rigid_bodies || fixed_step_callback_ || has_fixed_wasm) {
         if (has_rigid_bodies) {
@@ -1079,7 +1214,7 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
             physics_world_->track_kinematic_motion(registry_, false);
         }
 
-        physics_accumulator_ += static_cast<double>(delta_time);
+        physics_accumulator_ += static_cast<double>(post_scaled_dt);
         const double max_accum = fixed_dt_ * static_cast<double>(max_physics_substeps_);
         if (physics_accumulator_ > max_accum) {
             physics_accumulator_ = max_accum;
@@ -1104,7 +1239,7 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     //    renderables (including ozz-animation bone matrices) + Phase 4 RmlUi
     //    layout/render straight into the simulation-owned write buffer.
     if (animation_system_ != nullptr) {
-        animation_system_->advance(registry_, delta_time);
+        animation_system_->advance(registry_, post_scaled_dt);
     }
     if (interpolation_enabled_) {
         hierarchy::build_render_poses(registry_, interpolation_alpha_, traversal_scratch_);
@@ -1112,9 +1247,12 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
         registry_.clear<RenderPose>();
     }
     SnapshotManager::FrameBuffer& buffer = snapshots_.begin_write();
+    buffer.snapshot.camera = camera_;
+    buffer.snapshot.sim_time_scale = time_scale_;
+    buffer.snapshot.reserved0 = 0u;
     flatten_renderables_(buffer);
     if (ui_system_ != nullptr) {
-        ui_system_->update_and_render(delta_time, buffer.ui_vertices, buffer.ui_indices,
+        ui_system_->update_and_render(unscaled_dt, buffer.ui_vertices, buffer.ui_indices,
                                       buffer.ui_commands);
         announce_ui_changes_();
     }
@@ -1247,7 +1385,7 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         out.render_handle = handle;
         out.bone_offset = 0u; // assigned once the batch order is known
         out.bone_count = bone_count;
-        out.reserved0 = 0u;
+        out.tint_rgba = renderable.tint_rgba;
 
         flatten_bucket_indices_.push_back(bucket_idx);
         if (has_skinned) {

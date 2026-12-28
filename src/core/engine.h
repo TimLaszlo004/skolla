@@ -113,6 +113,28 @@ public:
     void emit_haptic(uint32_t device_instance_id, MetaHapticSlot slot,
                      float amplitude, uint32_t duration_ms);
 
+    /** @brief Queues META_CMD_AUDIO_PLAY on the durable command channel. */
+    void play_audio(uint32_t voice_id, uint32_t asset_id, MetaAudioBus bus,
+                    uint32_t play_flags, float volume = 1.0f, float pitch = 1.0f);
+
+    /** @brief Queues META_CMD_AUDIO_CONTROL on the durable command channel. */
+    void control_audio(uint32_t voice_id_or_bus, MetaAudioControlAction action,
+                       float value = 0.0f);
+
+    /** @brief Queues META_CMD_AUDIO_BUS_VOLUME on the durable command channel. */
+    void set_audio_bus_volume(MetaAudioBus bus, float volume, bool muted = false);
+
+    /** @brief Queues META_CMD_HOST_ACTION (QUIT / RELOAD) on the durable command channel. */
+    void emit_host_action(MetaHostAction action);
+
+    /** @brief Sets the active engine-driven camera (copied into every published snapshot). */
+    void set_camera(const MetaCameraState& camera);
+    [[nodiscard]] const MetaCameraState& camera() const noexcept { return camera_; }
+
+    /** @brief Sets simulation time scale (0 = paused for physics/anim/scaled dt; UI stays live). */
+    void set_time_scale(float scale);
+    [[nodiscard]] float time_scale() const noexcept { return time_scale_; }
+
     // ---- Phase 2: Jolt Physics & Fixed-Timestep API (internal C++ only) ----
 
     /**
@@ -324,10 +346,23 @@ public:
     /** @brief Reads the value of an <input> / <textarea> element by id. */
     [[nodiscard]] std::string get_ui_input_value(const std::string& element_id) const;
 
+    /** @brief Sets the value of an <input> / <textarea> / <select> element by id. */
+    bool set_ui_input_value(const std::string& element_id, const std::string& value);
+
     /** @brief Sets an inline RCSS property on a DOM element by id. */
     bool set_ui_element_property(const std::string& element_id,
                                  const std::string& property,
                                  const std::string& value);
+
+    /** @brief Adds or removes a CSS class on a DOM element by id. */
+    bool set_ui_element_class(const std::string& element_id, const std::string& class_name,
+                              bool active);
+
+    /** @brief Focuses the DOM element matching `element_id` for keyboard/gamepad navigation. */
+    bool focus_ui_element(const std::string& element_id);
+
+    /** @brief Releases UI focus back to gameplay. */
+    void blur_ui_focus();
 
     /** @brief Reads scrollLeft / scrollTop of a DOM element by id. */
     bool get_ui_element_scroll(const std::string& element_id,
@@ -468,10 +503,12 @@ private:
     // per-frame counts rather than freeing hash nodes).
     std::vector<MetaInputEvent>            drained_events_;
     std::vector<MetaPoseEvent>             drained_poses_;
+    std::vector<MetaWasmUiEvent>           drained_ui_events_;
     // Events not yet seen by fixed-step WASM systems: a step can run zero or
     // several fixed ticks, and each event must reach exactly one of them.
     std::vector<MetaInputEvent>            fixed_events_;
     std::vector<MetaPoseEvent>             fixed_poses_;
+    std::vector<MetaWasmUiEvent>           fixed_ui_events_;
     std::vector<MetaRenderTransform>       flatten_scratch_;
     std::vector<uint32_t>                  flatten_bucket_indices_;
     std::vector<uint32_t> flatten_rigs_;  // rig index per flattened transform
@@ -501,6 +538,8 @@ private:
 
     std::string     project_root_;
     bool            compiled_mode_{false};
+    MetaCameraState camera_{};
+    float           time_scale_{1.0f};
 
     // Window size last reported by the host; overrides scene and API viewports.
     struct HostViewport {

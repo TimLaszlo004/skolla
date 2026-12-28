@@ -114,12 +114,18 @@ namespace MetaEngine
             foreach (var (key, code) in s_keys)
             {
                 KeyControl control = keyboard[key];
+                bool released = control.wasReleasedThisFrame;
+                if (released && control.isPressed && _heldKeys.Remove(code))
+                {
+                    Add(MetaInputDevice.Keyboard, code, MetaInputAction.Release);
+                    released = false;
+                }
                 if (control.wasPressedThisFrame)
                 {
                     _heldKeys.Add(code);
                     Add(MetaInputDevice.Keyboard, code, MetaInputAction.Press);
                 }
-                if (control.wasReleasedThisFrame && _heldKeys.Remove(code))
+                if (released && _heldKeys.Remove(code))
                 {
                     Add(MetaInputDevice.Keyboard, code, MetaInputAction.Release);
                 }
@@ -212,12 +218,20 @@ namespace MetaEngine
 
         private void CollectButton(ButtonControl button, uint code)
         {
+            bool released = button.wasReleasedThisFrame;
+            // Released and pressed again within one frame: the release of the
+            // old press must go first, or the new one would end as released.
+            if (released && button.isPressed && _heldButtons.Remove(code))
+            {
+                Add(MetaInputDevice.Mouse, code, MetaInputAction.Release);
+                released = false;
+            }
             if (button.wasPressedThisFrame)
             {
                 _heldButtons.Add(code);
                 Add(MetaInputDevice.Mouse, code, MetaInputAction.Press);
             }
-            if (button.wasReleasedThisFrame && _heldButtons.Remove(code))
+            if (released && _heldButtons.Remove(code))
             {
                 Add(MetaInputDevice.Mouse, code, MetaInputAction.Release);
             }

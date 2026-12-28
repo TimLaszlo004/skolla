@@ -46,7 +46,7 @@
  * ABI version (checked at meta_engine_create via MetaEngineConfig).
  * Increment whenever any public struct layout or function signature changes.
  * ------------------------------------------------------------------------ */
-#define META_ENGINE_ABI_VERSION 2u
+#define META_ENGINE_ABI_VERSION 3u
 
 /* ---------------------------------------------------------------------------
  * Shared-library symbol visibility / DLL export shims.
@@ -208,8 +208,33 @@ typedef struct META_ALIGNAS(16) MetaRenderTransform {
     uint32_t render_handle;    /**< Stable instance handle announced by META_CMD_INSTANTIATE. */
     uint32_t bone_offset;      /**< Start index into snapshot->bone_matrices (0 if unskinned). */
     uint32_t bone_count;       /**< Bone count in snapshot->bone_matrices (0 if unskinned). */
-    uint32_t reserved0;        /**< Reserved, must be 0. */
+    uint32_t tint_rgba;        /**< Optional per-instance tint/flash (0xAABBGGRR; 0 = white/untinted). */
 } MetaRenderTransform;
+
+/** @brief Bitmask values for MetaCameraState::flags. */
+typedef enum MetaCameraFlags {
+    META_CAMERA_NONE         = 0u,
+    META_CAMERA_ACTIVE       = 1u << 0, /**< Engine owns a valid camera pose; host should apply it. */
+    META_CAMERA_ORTHOGRAPHIC = 1u << 1  /**< Orthographic projection (ortho_size) instead of perspective (fov_y_deg). */
+} MetaCameraFlags;
+
+/**
+ * @brief Hot path: engine-driven camera state (48 bytes, 4-byte aligned).
+ *
+ * Canonical RH Y-up pose (forward -Z). Left-handed hosts (Unity, Unreal) apply
+ * the same Z-mirror conversion as MetaRenderTransform.
+ * Kept 4-byte aligned (not 16) so MetaFrameSnapshot stays 8-byte aligned and
+ * safe to pass by `ref` from C#/.NET GC heap objects without misaligned movaps.
+ */
+typedef struct MetaCameraState {
+    float    px, py, pz;       /**< Camera world position (RH Y-up, meters). */
+    float    fov_y_deg;        /**< Vertical FOV in degrees (perspective mode). */
+    float    qx, qy, qz, qw;   /**< Camera world rotation (unit quaternion, Hamilton, forward -Z). */
+    float    near_plane;       /**< Near clip plane distance (meters, > 0). */
+    float    far_plane;        /**< Far clip plane distance (meters, > near_plane). */
+    float    ortho_size;       /**< Orthographic vertical half-extent (meters). */
+    uint32_t flags;            /**< Bitmask of MetaCameraFlags. */
+} MetaCameraState;
 
 /**
  * @brief Hot path: contiguous slice descriptor for GPU instanced rendering (16 bytes).
@@ -283,8 +308,60 @@ typedef enum MetaCommandType {
     META_CMD_RELEASE_TEXTURE  = 7, /**< handle_id=texture_id from CREATE_TEXTURE. */
     /** UI viewport changed: handle_id=width, secondary_id=height, payload=dp ratio*1000. */
     META_CMD_UI_VIEWPORT      = 8,
-    META_CMD_UI_STATE         = 9  /**< UI focus/hover changed: handle_id=MetaUIStateFlags. */
+    META_CMD_UI_STATE         = 9,  /**< UI focus/hover changed: handle_id=MetaUIStateFlags. */
+    /**
+     * Play an audio asset registered via REGISTER_ASSET:
+     * handle_id=voice_id (0=one-shot, >0=addressable), secondary_id=asset_id,
+     * payload=((bus&0xF)<<28)|((play_flags&0xF)<<24)|((pitch_pct&0xFF)<<16)|(vol_u16&0xFFFF),
+     * where pitch_pct=100 is 1.0x pitch and vol_u16=65535 is 1.0 volume.
+     */
+    META_CMD_AUDIO_PLAY       = 10,
+    /**
+     * Control a playing voice or bus: handle_id=voice_id or MetaAudioBus,
+     * secondary_id=MetaAudioControlAction, payload=value*1000 (for volume/pitch).
+     */
+    META_CMD_AUDIO_CONTROL    = 11,
+    /**
+     * Set audio bus gain and mute state: handle_id=MetaAudioBus,
+     * secondary_id=muted (0 or 1), payload=volume*1000 (0..2000; 1000=1.0).
+     */
+    META_CMD_AUDIO_BUS_VOLUME = 12,
+    /** Host application lifecycle request: handle_id=MetaHostAction (QUIT / RELOAD). */
+    META_CMD_HOST_ACTION      = 13
 } MetaCommandType;
+
+/** @brief Logical audio mixing bus (META_CMD_AUDIO_PLAY / AUDIO_BUS_VOLUME). */
+typedef enum MetaAudioBus {
+    META_AUDIO_BUS_MASTER = 0,
+    META_AUDIO_BUS_MUSIC  = 1,
+    META_AUDIO_BUS_SFX    = 2,
+    META_AUDIO_BUS_UI     = 3
+} MetaAudioBus;
+
+/** @brief Bitmask flags for META_CMD_AUDIO_PLAY. */
+typedef enum MetaAudioPlayFlags {
+    META_AUDIO_PLAY_NONE    = 0u,
+    META_AUDIO_PLAY_LOOP    = 1u << 0,
+    META_AUDIO_PLAY_SPATIAL = 1u << 1
+} MetaAudioPlayFlags;
+
+/** @brief Control actions for META_CMD_AUDIO_CONTROL. */
+typedef enum MetaAudioControlAction {
+    META_AUDIO_STOP       = 0,
+    META_AUDIO_PAUSE      = 1,
+    META_AUDIO_RESUME     = 2,
+    META_AUDIO_SET_VOLUME = 3,
+    META_AUDIO_SET_PITCH  = 4,
+    META_AUDIO_STOP_BUS   = 5,
+    META_AUDIO_PAUSE_BUS  = 6,
+    META_AUDIO_RESUME_BUS = 7
+} MetaAudioControlAction;
+
+/** @brief Application-level host actions for META_CMD_HOST_ACTION. */
+typedef enum MetaHostAction {
+    META_HOST_ACTION_QUIT   = 1, /**< Exit the host application (or stop Play mode in editor). */
+    META_HOST_ACTION_RELOAD = 2  /**< Destroy and recreate the engine instance from project_root. */
+} MetaHostAction;
 
 /**
  * @brief What the UI is doing right now (META_CMD_UI_STATE; all clear until the
@@ -338,8 +415,10 @@ typedef struct MetaFrameSnapshot {
     const MetaUIVertex*        ui_vertices;       /**< UI overlay vertex buffer. */
     const uint32_t*            ui_indices;        /**< UI overlay index buffer. */
     const MetaUIDrawCommand*   ui_commands;       /**< UI overlay draw batches, in draw order. */
-    const MetaCommand*         commands;          /**< Durable lifecycle/asset/haptic command batch. */
+    const MetaCommand*         commands;          /**< Durable lifecycle/asset/audio/haptic commands. */
     const char*                string_arena;      /**< Command data: UTF-8 strings and texture pixels. */
+
+    MetaCameraState            camera;            /**< Engine-driven active camera (RH Y-up, 48 B). */
 
     uint64_t                   frame_index;       /**< Monotonic simulation step count (0 before first step). */
 
@@ -351,6 +430,8 @@ typedef struct MetaFrameSnapshot {
     uint32_t                   ui_command_count;  /**< Number of elements in `ui_commands`. */
     uint32_t                   command_count;     /**< Number of elements in `commands`. */
     uint32_t                   string_arena_size; /**< Size of `string_arena` in bytes. */
+    float                      sim_time_scale;    /**< Active simulation time scale (0 = paused). */
+    uint32_t                   reserved0;         /**< Reserved, 0. */
 } MetaFrameSnapshot;
 
 /* ---------------------------------------------------------------------------
@@ -362,6 +443,10 @@ META_STATIC_ASSERT(sizeof(MetaRenderTransform) == 64,
     "MetaRenderTransform must stay 64 bytes (1 cache line)");
 META_STATIC_ASSERT(META_ALIGNOF(MetaRenderTransform) == 16,
     "MetaRenderTransform must stay 16-byte aligned (SIMD / Burst)");
+META_STATIC_ASSERT(sizeof(MetaCameraState) == 48,
+    "MetaCameraState must stay 48 bytes");
+META_STATIC_ASSERT(META_ALIGNOF(MetaFrameSnapshot) <= 8,
+    "MetaFrameSnapshot alignment must stay <= 8 for C#/.NET heap safety");
 META_STATIC_ASSERT(sizeof(MetaRenderBatch) == 16,
     "MetaRenderBatch must stay 16 bytes");
 META_STATIC_ASSERT(META_ALIGNOF(MetaRenderBatch) == 16,
@@ -376,7 +461,7 @@ META_STATIC_ASSERT(sizeof(MetaUIDrawCommand) == 28,
     "MetaUIDrawCommand must stay 28 bytes (7 packed 32-bit words)");
 META_STATIC_ASSERT(sizeof(MetaCommand) == 16,
     "MetaCommand must stay 16 bytes (4 packed 32-bit words)");
-META_STATIC_ASSERT(sizeof(MetaFrameSnapshot) == 8 * sizeof(void*) + 40,
+META_STATIC_ASSERT(sizeof(MetaFrameSnapshot) == 8 * sizeof(void*) + 96,
     "MetaFrameSnapshot must have zero implicit padding");
 
 /**

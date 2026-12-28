@@ -28,6 +28,7 @@
 #include "meta_engine/meta_input_event.h"
 #include "meta_engine/meta_pose_event.h"
 #include "wasm/dependency_graph.h"
+#include "wasm/wasm_abi.h"
 
 namespace meta {
 class MetaEngine;
@@ -132,14 +133,18 @@ public:
     bool rebuild_schedule(const std::string& baked_graph_path = {});
 
     /** @brief Executes all scheduled variable-rate WASM systems for one step. */
-    void execute_variable_systems(MetaEngine& engine, float dt, uint64_t frame_index,
+    void execute_variable_systems(MetaEngine& engine, float dt, float unscaled_dt,
+                                  float time_scale, uint64_t frame_index,
                                   const std::vector<MetaInputEvent>& inputs,
-                                  const std::vector<MetaPoseEvent>& poses);
+                                  const std::vector<MetaPoseEvent>& poses,
+                                  const std::vector<MetaWasmUiEvent>& ui_events);
 
     /** @brief Executes all scheduled fixed-timestep WASM systems inside a physics tick. */
-    void execute_fixed_systems(MetaEngine& engine, float fixed_dt, uint64_t frame_index,
+    void execute_fixed_systems(MetaEngine& engine, float fixed_dt, float time_scale,
+                               uint64_t frame_index,
                                const std::vector<MetaInputEvent>& inputs,
-                               const std::vector<MetaPoseEvent>& poses);
+                               const std::vector<MetaPoseEvent>& poses,
+                               const std::vector<MetaWasmUiEvent>& ui_events);
 
     [[nodiscard]] bool has_variable_systems() const noexcept;
     [[nodiscard]] bool has_fixed_systems() const noexcept;

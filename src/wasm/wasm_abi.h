@@ -57,7 +57,7 @@
 #include "meta_engine/meta_input_event.h"
 #include "meta_engine/meta_pose_event.h"
 
-#define META_WASM_ABI_VERSION 1u
+#define META_WASM_ABI_VERSION 2u
 
 #ifdef __cplusplus
 extern "C" {
@@ -78,13 +78,14 @@ typedef enum MetaWasmComponentBit {
 
 /** @brief Feature and scheduling flags declared in MetaWasmSystemDesc::flags. */
 typedef enum MetaWasmSystemFlags {
-    META_WASM_FLAG_NONE          = 0u,
-    META_WASM_FLAG_READ_INPUT    = 1u << 0, /**< Bulk-copy frame MetaInputEvent[] into linear memory. */
-    META_WASM_FLAG_READ_POSES    = 1u << 1, /**< Bulk-copy frame MetaPoseEvent[] into linear memory. */
-    META_WASM_FLAG_EMIT_COMMANDS = 1u << 2, /**< Provide MetaWasmCommand[] + string arena read-back. */
-    META_WASM_FLAG_FIXED_STEP    = 1u << 3, /**< Run inside the 60 Hz fixed physics tick instead of variable step. */
+    META_WASM_FLAG_NONE           = 0u,
+    META_WASM_FLAG_READ_INPUT     = 1u << 0, /**< Bulk-copy frame MetaInputEvent[] into linear memory. */
+    META_WASM_FLAG_READ_POSES     = 1u << 1, /**< Bulk-copy frame MetaPoseEvent[] into linear memory. */
+    META_WASM_FLAG_EMIT_COMMANDS  = 1u << 2, /**< Provide MetaWasmCommand[] + string arena read-back. */
+    META_WASM_FLAG_FIXED_STEP     = 1u << 3, /**< Run inside the 60 Hz fixed physics tick instead of variable step. */
+    META_WASM_FLAG_READ_UI_EVENTS = 1u << 4, /**< Bulk-copy frame MetaWasmUiEvent[] (click/change/submit). */
 
-    META_WASM_FLAG_ALL_VALID     = (1u << 4) - 1u
+    META_WASM_FLAG_ALL_VALID      = (1u << 5) - 1u
 } MetaWasmSystemFlags;
 
 /** @brief Contiguous TRS transform slice element (40 B, matches meta::math::TRS). */
@@ -94,11 +95,36 @@ typedef struct MetaWasmTransform {
     float sx, sy, sz;     /**< Scale. */
 } MetaWasmTransform;
 
-/** @brief Contiguous Renderable slice element (8 B, matches meta::Renderable). */
+/** @brief Contiguous Renderable slice element (12 B, matches meta::Renderable). */
 typedef struct MetaWasmRenderable {
-    uint32_t asset_id; /**< Host asset id. */
-    uint32_t flags;    /**< Bitmask of MetaRenderFlags. */
+    uint32_t asset_id;  /**< Host asset id. */
+    uint32_t flags;     /**< Bitmask of MetaRenderFlags. */
+    uint32_t tint_rgba; /**< Optional 0xAABBGGRR per-instance tint/flash (0 = white). */
 } MetaWasmRenderable;
+
+/** @brief RmlUi DOM event types delivered to WASM systems. */
+typedef enum MetaWasmUiEventType {
+    META_WASM_UI_EVENT_NONE   = 0,
+    META_WASM_UI_EVENT_CLICK  = 1,
+    META_WASM_UI_EVENT_CHANGE = 2,
+    META_WASM_UI_EVENT_SUBMIT = 3
+} MetaWasmUiEventType;
+
+/** @brief Bitmask for MetaWasmUiEvent::flags. */
+typedef enum MetaWasmUiEventFlags {
+    META_WASM_UI_FLAG_NONE      = 0u,
+    META_WASM_UI_FLAG_HAS_FLOAT = 1u << 0, /**< float_value holds a parsed numeric control value. */
+    META_WASM_UI_FLAG_CHECKED   = 1u << 1  /**< Form control currently has the `checked` attribute. */
+} MetaWasmUiEventFlags;
+
+/** @brief One DOM event forwarded from RmlUi into WASM linear memory (48 B). */
+typedef struct MetaWasmUiEvent {
+    uint32_t event_type;      /**< MetaWasmUiEventType value. */
+    uint32_t element_id_hash; /**< FNV-1a 32-bit hash of element_id for O(1) switch dispatch. */
+    float    float_value;     /**< Parsed float value (e.g. range slider) when HAS_FLOAT is set. */
+    uint32_t flags;           /**< Bitmask of MetaWasmUiEventFlags. */
+    char     element_id[32];  /**< NUL-terminated element id (truncated to 31 bytes if longer). */
+} MetaWasmUiEvent;
 
 /** @brief Contiguous physics body state slice element (32 B). */
 typedef struct MetaWasmPhysicsBody {
@@ -139,7 +165,7 @@ typedef struct MetaWasmSystemDesc {
 
 /**
  * @brief Per-frame linear-memory header written by the host before calling
- *        `wasm_system_update(dt, entity_count)` (80 bytes, zero padding).
+ *        `wasm_system_update(dt, entity_count)` (96 bytes, zero padding).
  *
  * All `*_ptr` fields are 32-bit byte offsets inside the module's linear memory
  * (0 when the corresponding slice/channel was not requested or is empty).
@@ -159,14 +185,18 @@ typedef struct MetaWasmFrameContext {
     uint32_t commands_ptr;          /**< Offset of MetaWasmCommand[command_capacity] or 0. */
     uint32_t command_capacity;      /**< Max commands the guest may write this step. */
     uint32_t command_count;         /**< IN/OUT: zeroed by host; incremented by guest. */
-    uint32_t string_arena_ptr;      /**< Guest-writable UTF-8 scratch buffer for REGISTER_ASSET URIs. */
+    uint32_t string_arena_ptr;      /**< Guest-writable UTF-8 scratch buffer for URIs / UI strings. */
     uint32_t string_arena_capacity; /**< Capacity in bytes of string_arena_ptr. */
     uint64_t frame_index;           /**< Monotonic simulation step counter. */
-    float    delta_time;            /**< Step delta time in seconds. */
+    float    delta_time;            /**< Scaled simulation delta time in seconds (0 when paused). */
+    float    unscaled_delta_time;   /**< Raw unscaled step delta time in seconds (always advances). */
+    float    time_scale;            /**< Current engine simulation time scale (default 1.0). */
+    uint32_t ui_events_ptr;         /**< Offset of MetaWasmUiEvent[ui_event_count] or 0. */
+    uint32_t ui_event_count;        /**< Number of RmlUi events delivered this step. */
     uint32_t reserved0;             /**< Reserved, 0. */
 } MetaWasmFrameContext;
 
-/** @brief Deferred structural/physics/host command types emitted by WASM systems. */
+/** @brief Deferred structural/physics/audio/camera/UI command types emitted by WASM systems. */
 typedef enum MetaWasmCommandType {
     META_WASM_CMD_NONE                = 0,
     META_WASM_CMD_SPAWN_ENTITY        = 1,  /**< u0=asset_id, u1=render_flags, u2=script_kind, u3=script_flags, f[0..9]=TRS. */
@@ -180,7 +210,30 @@ typedef enum MetaWasmCommandType {
     META_WASM_CMD_REGISTER_ASSET      = 9,  /**< u0=asset_id, u1=offset in string_arena, u2=byte length. */
     META_WASM_CMD_UNREGISTER_ASSET    = 10, /**< u0=asset_id. */
     META_WASM_CMD_ATTACH_CHILD        = 11, /**< entity_id=parent, u0=child. */
-    META_WASM_CMD_DETACH_CHILD        = 12  /**< entity_id=child. */
+    META_WASM_CMD_DETACH_CHILD        = 12, /**< entity_id=child. */
+    META_WASM_CMD_SET_CAMERA          = 13, /**< u0=MetaCameraFlags, f[0..2]=pos, f[3..6]=quat, f[7]=fov_y/ortho, f[8]=near, f[9]=far. */
+    META_WASM_CMD_SET_TIME_SCALE      = 14, /**< f[0]=time_scale (0=paused, 1=normal). */
+    META_WASM_CMD_AUDIO_PLAY          = 15, /**< u0=voice_id, u1=asset_id, u2=MetaAudioBus, u3=MetaAudioPlayFlags, f[0]=vol, f[1]=pitch. */
+    META_WASM_CMD_AUDIO_CONTROL       = 16, /**< u0=voice_id/bus, u1=MetaAudioControlAction, f[0]=value. */
+    META_WASM_CMD_AUDIO_BUS_VOLUME    = 17, /**< u0=MetaAudioBus, u1=muted(0/1), f[0]=volume [0,2]. */
+    META_WASM_CMD_HOST_ACTION         = 18, /**< u0=MetaHostAction (QUIT / RELOAD). */
+    META_WASM_CMD_UI_SET_TEXT         = 19, /**< u0=id_off, u1=id_len, u2=text_off, u3=text_len in string_arena. */
+    META_WASM_CMD_UI_SET_PROPERTY     = 20, /**< u0=id_off, u1=id_len, u2=prop_val_off, u3=(prop_len&0xFFFF)|(val_len<<16). */
+    META_WASM_CMD_UI_SET_CLASS        = 21, /**< u0=id_off, u1=id_len, u2=cls_off, u3=(cls_len&0xFFFF)|((active?1:0)<<16). */
+    META_WASM_CMD_UI_SET_VALUE        = 22, /**< u0=id_off, u1=id_len, u2=val_off, u3=val_len in string_arena. */
+    META_WASM_CMD_UI_FOCUS            = 23, /**< u0=id_off, u1=id_len (id_len==0 blurs UI focus). */
+    /**
+     * Initializes ScriptData (and optional Renderable tint) on entity_id (or
+     * the most recently SPAWN_ENTITY-created entity in this batch if entity_id==0):
+     * u0=script.u0, u1=script.u1, u2=tint_rgba, f[0..9]=script.f[0..9].
+     */
+    META_WASM_CMD_SET_SCRIPT_DATA     = 24,
+    /**
+     * Attaches RigidBody+Collider to entity_id (or last spawned if 0):
+     * u0=BodyMotionType, u1=ColliderShapeType, u2=flags(bit0=sensor,bit1=lock_rot,bit2=ccd),
+     * f[0..2]=half_extents, f[3]=mass, f[4]=friction, f[5]=restitution, f[6]=linear_damping.
+     */
+    META_WASM_CMD_ADD_RIGID_BODY      = 25
 } MetaWasmCommandType;
 
 /** @brief One deferred command written by a WASM system into linear memory (64 B). */
@@ -199,16 +252,18 @@ typedef struct MetaWasmCommand {
  * ------------------------------------------------------------------------ */
 META_STATIC_ASSERT(sizeof(MetaWasmTransform) == 40,
     "MetaWasmTransform must stay 40 bytes (matches meta::math::TRS)");
-META_STATIC_ASSERT(sizeof(MetaWasmRenderable) == 8,
-    "MetaWasmRenderable must stay 8 bytes (matches meta::Renderable)");
+META_STATIC_ASSERT(sizeof(MetaWasmRenderable) == 12,
+    "MetaWasmRenderable must stay 12 bytes (matches meta::Renderable)");
+META_STATIC_ASSERT(sizeof(MetaWasmUiEvent) == 48,
+    "MetaWasmUiEvent must stay 48 bytes");
 META_STATIC_ASSERT(sizeof(MetaWasmPhysicsBody) == 32,
     "MetaWasmPhysicsBody must stay 32 bytes");
 META_STATIC_ASSERT(sizeof(MetaWasmScriptData) == 64,
     "MetaWasmScriptData must stay 64 bytes (matches meta::ScriptData)");
 META_STATIC_ASSERT(sizeof(MetaWasmSystemDesc) == 96,
     "MetaWasmSystemDesc must stay 96 bytes");
-META_STATIC_ASSERT(sizeof(MetaWasmFrameContext) == 80,
-    "MetaWasmFrameContext must stay 80 bytes with zero implicit padding");
+META_STATIC_ASSERT(sizeof(MetaWasmFrameContext) == 96,
+    "MetaWasmFrameContext must stay 96 bytes with zero implicit padding");
 META_STATIC_ASSERT(sizeof(MetaWasmCommand) == 64,
     "MetaWasmCommand must stay 64 bytes");
 

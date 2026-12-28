@@ -1899,6 +1899,176 @@ void test_gamepad_drives_menus_only() {
     CHECK(clicks == 1);
 }
 
+void test_final_touches_camera_audio_timescale_tint_and_ui_bridge() {
+    meta::MetaEngine engine(make_config());
+
+    // 1) Camera state in snapshot
+    MetaCameraState cam{};
+    cam.px = 2.0f;
+    cam.py = 18.0f;
+    cam.pz = 12.0f;
+    cam.qx = -0.5f;
+    cam.qy = 0.0f;
+    cam.qz = 0.0f;
+    cam.qw = 0.8660254f;
+    cam.fov_y_deg = 50.0f;
+    cam.near_plane = 0.2f;
+    cam.far_plane = 250.0f;
+    cam.flags = META_CAMERA_ACTIVE;
+    engine.set_camera(cam);
+
+    // 2) Entity with tint_rgba
+    const entt::entity e = engine.create_entity(meta::math::TRS{{1.0f, 2.0f, 3.0f}}, 42u);
+    engine.registry().get<meta::Renderable>(e).tint_rgba = 0xFF3366FFu;
+
+    // 3) Audio & host action commands
+    engine.play_audio(7u, 101u, META_AUDIO_BUS_MUSIC, META_AUDIO_PLAY_LOOP, 0.8f, 1.0f);
+    engine.control_audio(7u, META_AUDIO_PAUSE, 0.0f);
+    engine.set_audio_bus_volume(META_AUDIO_BUS_SFX, 0.65f, true);
+    engine.emit_host_action(META_HOST_ACTION_QUIT);
+
+    // 4) UI bubbling events + set_input_value / set_element_class / focus / blur
+    engine.enable_ui(800, 600, 1.0f);
+    const std::string rml = R"(<rml><head><style>
+        body { margin: 0; width: 100%; height: 100%; }
+        #btn { position: absolute; left: 10px; top: 10px; width: 120px; height: 40px; tab-index: auto; background-color: #336699; }
+        #vol { position: absolute; left: 10px; top: 70px; width: 200px; height: 30px; }
+        .hidden { display: none; }
+    </style></head><body>
+        <button id="btn">Go</button>
+        <input id="vol" type="range" min="0" max="100" value="50" />
+    </body></rml>)";
+    CHECK(engine.load_ui_document_rml(rml, "[test_ft]", true));
+    CHECK(engine.set_ui_input_value("vol", "80"));
+    CHECK_NEAR(std::stof(engine.get_ui_input_value("vol")), 80.0f, 1e-3f);
+    CHECK(engine.set_ui_element_class("btn", "hidden", false));
+    CHECK(engine.focus_ui_element("btn"));
+    CHECK(engine.get_ui_focused_element_id() == "btn");
+
+    // Step once to lay out UI & drain durable commands
+    CHECK(engine.step(1.0f / 60.0f) == META_OK);
+    MetaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK((snap.camera.flags & META_CAMERA_ACTIVE) != 0u);
+    CHECK_NEAR(snap.camera.px, 2.0f, 1e-4f);
+    CHECK_NEAR(snap.camera.py, 18.0f, 1e-4f);
+    CHECK_NEAR(snap.camera.fov_y_deg, 50.0f, 1e-4f);
+    CHECK_NEAR(snap.sim_time_scale, 1.0f, 1e-4f);
+    CHECK(snap.transform_count == 1u);
+    CHECK(snap.transforms[0].tint_rgba == 0xFF3366FFu);
+
+    bool saw_play = false, saw_ctrl = false, saw_bus = false, saw_quit = false;
+    for (uint32_t i = 0; i < snap.command_count; ++i) {
+        const MetaCommand& c = snap.commands[i];
+        if (c.type == META_CMD_AUDIO_PLAY && c.handle_id == 7u && c.secondary_id == 101u) {
+            const uint32_t bus = c.payload >> 28u;
+            const uint32_t pflags = (c.payload >> 24u) & 0xFu;
+            const uint32_t pitch_pct = (c.payload >> 16u) & 0xFFu;
+            CHECK(bus == META_AUDIO_BUS_MUSIC);
+            CHECK((pflags & META_AUDIO_PLAY_LOOP) != 0u);
+            CHECK(pitch_pct == 100u);
+            saw_play = true;
+        } else if (c.type == META_CMD_AUDIO_CONTROL && c.handle_id == 7u &&
+                   c.secondary_id == META_AUDIO_PAUSE) {
+            saw_ctrl = true;
+        } else if (c.type == META_CMD_AUDIO_BUS_VOLUME && c.handle_id == META_AUDIO_BUS_SFX &&
+                   c.secondary_id == 1u && c.payload == 650u) {
+            saw_bus = true;
+        } else if (c.type == META_CMD_HOST_ACTION && c.handle_id == META_HOST_ACTION_QUIT) {
+            saw_quit = true;
+        }
+    }
+    CHECK(saw_play && saw_ctrl && saw_bus && saw_quit);
+
+    // Click button and verify bubbling WasmUiEventCapture captures it
+    MetaInputEvent clicks[3]{};
+    clicks[0].device_type = META_INPUT_MOUSE;
+    clicks[0].action = META_INPUT_ACTION_MOVE;
+    clicks[0].analog_x = 40.0f;
+    clicks[0].analog_y = 25.0f;
+    clicks[1].device_type = META_INPUT_MOUSE;
+    clicks[1].action = META_INPUT_ACTION_PRESS;
+    clicks[1].code = META_MOUSE_PRIMARY;
+    clicks[2].device_type = META_INPUT_MOUSE;
+    clicks[2].action = META_INPUT_ACTION_RELEASE;
+    clicks[2].code = META_MOUSE_PRIMARY;
+
+    std::vector<MetaInputEvent> click_vec(clicks, clicks + 3);
+    std::vector<MetaWasmUiEvent> ui_evs;
+    engine.ui_system()->process_inputs(click_vec);
+    engine.ui_system()->drain_wasm_events(ui_evs);
+    bool saw_btn_click = false;
+    for (const auto& ev : ui_evs) {
+        if (ev.event_type == META_WASM_UI_EVENT_CLICK && std::string(ev.element_id) == "btn") {
+            saw_btn_click = true;
+        }
+    }
+    CHECK(saw_btn_click);
+
+    // 5) Pause time_scale = 0 freezes physics steps while engine still publishes snapshots
+    const entt::entity dyn = engine.create_entity(meta::math::TRS{{0.0f, 10.0f, 0.0f}}, 99u);
+    meta::RigidBody rb{};
+    rb.motion_type = meta::BodyMotionType::Dynamic;
+    meta::Collider col{};
+    CHECK(engine.add_rigid_body(dyn, rb, col));
+    engine.set_time_scale(0.0f);
+    const uint32_t phys_before = engine.stats().physics_steps;
+    for (int i = 0; i < 10; ++i) {
+        CHECK(engine.step(1.0f / 60.0f) == META_OK);
+    }
+    CHECK(engine.stats().physics_steps == phys_before);
+    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK_NEAR(snap.sim_time_scale, 0.0f, 1e-4f);
+
+    engine.set_time_scale(1.0f);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(engine.step(1.0f / 60.0f) == META_OK);
+    }
+    CHECK(engine.stats().physics_steps > phys_before);
+
+    engine.blur_ui_focus();
+    CHECK((engine.ui_input_state() & META_UI_NAV_FOCUS) == 0u);
+}
+
+void test_wasm_ui_events_report_the_control() {
+    meta::MetaEngine engine(make_config());
+    engine.enable_ui(800, 600, 1.0f);
+    const std::string rml = R"(<rml><head><style>
+        body { margin: 0; width: 100%; height: 100%; }
+        div, button, input { display: block; }
+        button { position: absolute; left: 0; top: 0; width: 200px; height: 80px; }
+        #title { height: 20px; }
+        #vol { position: absolute; left: 0; top: 100px; width: 200px; height: 20px; }
+    </style></head><body>
+        <button id="card"><div id="title">Upgrade</div></button>
+        <input id="vol" type="range" min="0" max="100" value="50" />
+    </body></rml>)";
+    CHECK(engine.load_ui_document_rml(rml, "[test_owner]", true));
+    CHECK(engine.step(1.0f / 60.0f) == META_OK);
+
+    // A click on a label inside a button is a click on the button.
+    std::vector<MetaInputEvent> input(3);
+    input[0].device_type = META_INPUT_MOUSE;
+    input[0].action = META_INPUT_ACTION_MOVE;
+    input[0].analog_x = 10.0f;
+    input[0].analog_y = 10.0f;
+    input[1].device_type = META_INPUT_MOUSE;
+    input[1].action = META_INPUT_ACTION_PRESS;
+    input[2].device_type = META_INPUT_MOUSE;
+    input[2].action = META_INPUT_ACTION_RELEASE;
+    std::vector<MetaWasmUiEvent> events;
+    engine.ui_system()->process_inputs(input);
+    engine.ui_system()->drain_wasm_events(events);
+    CHECK(events.size() == 1u);
+    CHECK(!events.empty() && std::string(events[0].element_id) == "card");
+
+    // A programmatic write is not a user change.
+    events.clear();
+    CHECK(engine.set_ui_input_value("vol", "90"));
+    engine.ui_system()->drain_wasm_events(events);
+    CHECK(events.empty());
+}
+
 struct TestCase {
     const char* name;
     void (*fn)();
@@ -1932,6 +2102,9 @@ int main() {
         {"additive_scene_load_and_scene_validation", test_additive_scene_load_and_scene_validation},
         {"ui_atlas_survives_other_engine", test_ui_atlas_survives_other_engine},
         {"gamepad_drives_menus_only", test_gamepad_drives_menus_only},
+        {"final_touches_camera_audio_timescale_tint_and_ui_bridge",
+         test_final_touches_camera_audio_timescale_tint_and_ui_bridge},
+        {"wasm_ui_events_report_the_control", test_wasm_ui_events_report_the_control},
 #if META_HAS_THREADS
         {"parallel_rig_evaluation_matches_serial", test_parallel_rig_evaluation_matches_serial},
         {"phase4_concurrent_multi_engine_and_sim_worker", test_phase4_concurrent_multi_engine_and_sim_worker},

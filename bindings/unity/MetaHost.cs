@@ -56,6 +56,58 @@ namespace MetaEngine
         }
     }
 
+    /// <summary>Decoded audio play request emitted by META_CMD_AUDIO_PLAY.</summary>
+    public readonly struct MetaAudioPlayRequest
+    {
+        public readonly uint VoiceId;
+        public readonly uint AssetId;
+        public readonly uint Bus;
+        public readonly uint Flags;
+        public readonly float Volume;
+        public readonly float Pitch;
+
+        public MetaAudioPlayRequest(uint voiceId, uint assetId, uint bus, uint flags,
+                                    float volume, float pitch)
+        {
+            VoiceId = voiceId;
+            AssetId = assetId;
+            Bus = bus;
+            Flags = flags;
+            Volume = volume;
+            Pitch = pitch;
+        }
+    }
+
+    /// <summary>Decoded audio control request emitted by META_CMD_AUDIO_CONTROL.</summary>
+    public readonly struct MetaAudioControlRequest
+    {
+        public readonly uint TargetId;
+        public readonly uint Action;
+        public readonly float Value;
+
+        public MetaAudioControlRequest(uint targetId, uint action, float value)
+        {
+            TargetId = targetId;
+            Action = action;
+            Value = value;
+        }
+    }
+
+    /// <summary>Decoded audio bus volume request emitted by META_CMD_AUDIO_BUS_VOLUME.</summary>
+    public readonly struct MetaAudioBusVolumeRequest
+    {
+        public readonly uint Bus;
+        public readonly float Volume;
+        public readonly bool Muted;
+
+        public MetaAudioBusVolumeRequest(uint bus, float volume, bool muted)
+        {
+            Bus = bus;
+            Volume = volume;
+            Muted = muted;
+        }
+    }
+
     public sealed class MetaHost : IDisposable
     {
         private IntPtr _engine = IntPtr.Zero;
@@ -98,12 +150,18 @@ namespace MetaEngine
         public uint TransformCount => HasSnapshot ? Snapshot.transform_count : 0;
         public uint BatchCount => HasSnapshot ? Snapshot.batch_count : 0;
         public ulong FrameIndex => HasSnapshot ? Snapshot.frame_index : 0;
+        public float LastStepMs { get; private set; }
+        public float LastPollMs { get; private set; }
 
         public event Action<MetaAsset> OnAssetRegistered;
         public event Action<uint> OnAssetUnregistered;
         public event Action<MetaHapticRequest> OnHaptic;
         public event Action<MetaUITexture> OnUITextureCreated;
         public event Action<uint> OnUITextureReleased;
+        public event Action<MetaAudioPlayRequest> OnAudioPlay;
+        public event Action<MetaAudioControlRequest> OnAudioControl;
+        public event Action<MetaAudioBusVolumeRequest> OnAudioBusVolume;
+        public event Action<uint> OnHostAction;
 
         public readonly Dictionary<uint, MetaUITexture> UITextures = new Dictionary<uint, MetaUITexture>();
         public Vector2Int UIViewport { get; private set; }
@@ -149,6 +207,7 @@ namespace MetaEngine
         private static unsafe void ValidateAbiSizes()
         {
             if (sizeof(MetaRenderTransform) != 64 ||
+                sizeof(MetaCameraState) != 48 ||
                 sizeof(MetaRenderBatch) != 16 ||
                 sizeof(MetaBoneMatrix) != 64 ||
                 sizeof(MetaUIVertex) != 20 ||
@@ -156,10 +215,10 @@ namespace MetaEngine
                 sizeof(MetaCommand) != 16 ||
                 sizeof(MetaInputEvent) != 32 ||
                 sizeof(MetaPoseEvent) != 48 ||
-                sizeof(MetaFrameSnapshot) != 8 * sizeof(void*) + 40)
+                sizeof(MetaFrameSnapshot) != 8 * sizeof(void*) + 96)
             {
                 throw new InvalidOperationException(
-                    "MetaEngine C# struct layout does not match native C-ABI v2.");
+                    "MetaEngine C# struct layout does not match native C-ABI v3.");
             }
         }
 
@@ -296,9 +355,15 @@ namespace MetaEngine
             }
             if (!_asyncSimThread)
             {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 MetaNative.meta_engine_step(_engine, deltaTime);
+                long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                LastStepMs = (float)((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             }
+            long p0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var pollRes = MetaNative.meta_engine_swap_and_poll(_engine, ref Snapshot);
+            long p1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            LastPollMs = (float)((p1 - p0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             if (pollRes == MetaResult.Ok)
             {
                 HasSnapshot = true;
@@ -432,6 +497,27 @@ namespace MetaEngine
                             break;
                         case MetaCommandType.UiState:
                             _uiState = cmd.handle_id;
+                            break;
+                        case MetaCommandType.AudioPlay:
+                        {
+                            uint bus = cmd.payload >> 28;
+                            uint pflags = (cmd.payload >> 24) & 0xFu;
+                            float pitch = ((cmd.payload >> 16) & 0xFFu) / 100.0f;
+                            float volume = (cmd.payload & 0xFFFFu) / 65535.0f;
+                            OnAudioPlay?.Invoke(new MetaAudioPlayRequest(
+                                cmd.handle_id, cmd.secondary_id, bus, pflags, volume, pitch));
+                            break;
+                        }
+                        case MetaCommandType.AudioControl:
+                            OnAudioControl?.Invoke(new MetaAudioControlRequest(
+                                cmd.handle_id, cmd.secondary_id, cmd.payload / 1000.0f));
+                            break;
+                        case MetaCommandType.AudioBusVolume:
+                            OnAudioBusVolume?.Invoke(new MetaAudioBusVolumeRequest(
+                                cmd.handle_id, cmd.payload / 1000.0f, cmd.secondary_id != 0u));
+                            break;
+                        case MetaCommandType.HostAction:
+                            OnHostAction?.Invoke(cmd.handle_id);
                             break;
                         default:
                             Debug.LogWarning($"MetaHost: unknown command type {cmd.type}");

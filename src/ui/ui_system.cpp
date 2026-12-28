@@ -15,7 +15,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <locale>
 #include <mutex>
+#include <sstream>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -1156,6 +1158,129 @@ private:
     Rml::Element* element_{nullptr};
 };
 
+[[nodiscard]] uint32_t fnv1a_u32(std::string_view s) noexcept {
+    uint32_t hash = 2166136261u;
+    for (const char c : s) {
+        hash ^= static_cast<uint8_t>(c);
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+[[nodiscard]] bool parse_ui_float(const std::string& str, float& out) noexcept {
+    if (str.empty()) {
+        return false;
+    }
+    std::istringstream iss(str);
+    iss.imbue(std::locale::classic());
+    float value = 0.0f;
+    iss >> value;
+    if (iss.fail() || !std::isfinite(value)) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+/** @brief Elements that act on their own behalf, whatever they contain. */
+[[nodiscard]] bool is_ui_control(Rml::Element* element) {
+    const Rml::String& tag = element->GetTagName();
+    return tag == "button" || tag == "input" || tag == "select" || tag == "textarea" ||
+           tag == "a" || element->GetComputedValues().tab_index() == Rml::Style::TabIndex::Auto;
+}
+
+/**
+ * @brief The element a DOM event is reported for: the nearest control with an
+ *        `id` (a click on a button's inner label is a click on the button),
+ *        else the nearest element with one.
+ */
+[[nodiscard]] Rml::Element* ui_event_owner(Rml::Element* element) {
+    Rml::Element* first_with_id = nullptr;
+    for (; element != nullptr; element = element->GetParentNode()) {
+        const Rml::String& tag = element->GetTagName();
+        if (tag == "body" || tag == "#root") {
+            break;
+        }
+        if (element->GetId().empty()) {
+            continue;
+        }
+        if (is_ui_control(element)) {
+            return element;
+        }
+        if (first_with_id == nullptr) {
+            first_with_id = element;
+        }
+    }
+    return first_with_id;
+}
+
+// Captures bubbling click/change/submit events on the context root so any
+// element with an `id` automatically delivers MetaWasmUiEvent records to WASM.
+class WasmUiEventCapture final : public Rml::EventListener {
+public:
+    explicit WasmUiEventCapture(std::vector<MetaWasmUiEvent>& queue) : queue_(queue) {}
+
+    /** @brief Ignore events while the engine itself is writing a control. */
+    void set_muted(bool muted) noexcept { muted_ = muted; }
+
+    void ProcessEvent(Rml::Event& event) override {
+        if (muted_) {
+            return;
+        }
+        const Rml::String& type = event.GetType();
+        uint32_t ev_type = META_WASM_UI_EVENT_NONE;
+        if (type == "click") {
+            ev_type = META_WASM_UI_EVENT_CLICK;
+        } else if (type == "change") {
+            ev_type = META_WASM_UI_EVENT_CHANGE;
+        } else if (type == "submit") {
+            ev_type = META_WASM_UI_EVENT_SUBMIT;
+        } else {
+            return;
+        }
+
+        Rml::Element* el = ui_event_owner(event.GetTargetElement());
+        if (el == nullptr) {
+            return;
+        }
+
+        const Rml::String& id = el->GetId();
+        MetaWasmUiEvent out{};
+        out.event_type = ev_type;
+        out.element_id_hash = fnv1a_u32(std::string_view(id.data(), id.size()));
+        const size_t copy_len = std::min(id.size(), sizeof(out.element_id) - 1u);
+        std::memcpy(out.element_id, id.data(), copy_len);
+        out.element_id[copy_len] = '\0';
+
+        std::string val;
+        if (const auto* fc = dynamic_cast<const Rml::ElementFormControl*>(el)) {
+            val = fc->GetValue();
+        } else if (el->HasAttribute("value")) {
+            val = el->GetAttribute<Rml::String>("value", "");
+        }
+        if (el->HasAttribute("checked")) {
+            out.flags |= META_WASM_UI_FLAG_CHECKED;
+        }
+        float parsed = 0.0f;
+        if (parse_ui_float(val, parsed)) {
+            out.float_value = parsed;
+            out.flags |= META_WASM_UI_FLAG_HAS_FLOAT;
+        } else if ((out.flags & META_WASM_UI_FLAG_CHECKED) != 0u) {
+            out.float_value = 1.0f;
+            out.flags |= META_WASM_UI_FLAG_HAS_FLOAT;
+        }
+
+        constexpr size_t kMaxWasmUiEvents = 256u;
+        if (queue_.size() < kMaxWasmUiEvents) {
+            queue_.push_back(out);
+        }
+    }
+
+private:
+    std::vector<MetaWasmUiEvent>& queue_;
+    bool                          muted_{false};
+};
+
 } // namespace
 
 struct UiSystem::Impl {
@@ -1181,6 +1306,8 @@ struct UiSystem::Impl {
 
     std::vector<BoundListener>                      listeners;
     DeferredEventListener::Queue                    pending_events;
+    std::vector<MetaWasmUiEvent>                    pending_wasm_events;
+    std::unique_ptr<WasmUiEventCapture>             wasm_capture;
     UiEventCallback                                 event_callback;
     UiStats                                         stats{};
 
@@ -1253,6 +1380,10 @@ struct UiSystem::Impl {
             // then text is invisible and arrow keys on an input read out of
             // bounds. This is its own initial value, so no layout changes.
             context->GetRootElement()->SetProperty("font-size", "12px");
+            wasm_capture = std::make_unique<WasmUiEventCapture>(pending_wasm_events);
+            context->GetRootElement()->AddEventListener("click", wasm_capture.get());
+            context->GetRootElement()->AddEventListener("change", wasm_capture.get());
+            context->GetRootElement()->AddEventListener("submit", wasm_capture.get());
             context->Update(); // computed before any document inherits it
         }
     }
@@ -1260,6 +1391,14 @@ struct UiSystem::Impl {
     ~Impl() {
         RmlLock lock;
         detach_all_listeners_locked();
+        if (context != nullptr && wasm_capture) {
+            if (Rml::Element* root = context->GetRootElement()) {
+                root->RemoveEventListener("click", wasm_capture.get());
+                root->RemoveEventListener("change", wasm_capture.get());
+                root->RemoveEventListener("submit", wasm_capture.get());
+            }
+        }
+        wasm_capture.reset();
         Rml::RenderManager* render_manager = nullptr;
         if (context != nullptr) {
             render_manager = &context->GetRenderManager();
@@ -2014,6 +2153,28 @@ std::string UiSystem::get_input_value(const std::string& element_id) const {
     return el->GetAttribute<Rml::String>("value", "");
 }
 
+bool UiSystem::set_input_value(const std::string& element_id, const std::string& value) {
+    RmlLock lock;
+    Rml::Element* el = impl_->find_element_locked(element_id);
+    if (el == nullptr) {
+        return false;
+    }
+    if (auto* fc = dynamic_cast<Rml::ElementFormControl*>(el)) {
+        // As in the DOM, a programmatic write is not a user `change`: echoing
+        // it back would make a system react to its own command.
+        if (impl_->wasm_capture) {
+            impl_->wasm_capture->set_muted(true);
+        }
+        fc->SetValue(value);
+        if (impl_->wasm_capture) {
+            impl_->wasm_capture->set_muted(false);
+        }
+        return true;
+    }
+    el->SetAttribute("value", value);
+    return true;
+}
+
 bool UiSystem::set_element_property(const std::string& element_id, const std::string& property,
                                     const std::string& value) {
     RmlLock lock;
@@ -2022,6 +2183,49 @@ bool UiSystem::set_element_property(const std::string& element_id, const std::st
         return false;
     }
     return el->SetProperty(property, value);
+}
+
+bool UiSystem::set_element_class(const std::string& element_id, const std::string& class_name,
+                                 bool active) {
+    RmlLock lock;
+    Rml::Element* el = impl_->find_element_locked(element_id);
+    if (el == nullptr || class_name.empty()) {
+        return false;
+    }
+    el->SetClass(class_name, active);
+    return true;
+}
+
+bool UiSystem::focus_element(const std::string& element_id) {
+    RmlLock lock;
+    if (impl_->context == nullptr) {
+        return false;
+    }
+    Rml::Element* el = impl_->find_element_locked(element_id);
+    if (el == nullptr) {
+        return false;
+    }
+    impl_->released_focus.reset();
+    impl_->focus_element(el);
+    impl_->refresh_input_state_locked();
+    return true;
+}
+
+void UiSystem::blur_focus() {
+    RmlLock lock;
+    if (impl_->context == nullptr) {
+        return;
+    }
+    impl_->release_focus();
+    impl_->refresh_input_state_locked();
+}
+
+void UiSystem::drain_wasm_events(std::vector<MetaWasmUiEvent>& out) {
+    RmlLock lock;
+    if (!impl_->pending_wasm_events.empty()) {
+        out.insert(out.end(), impl_->pending_wasm_events.begin(), impl_->pending_wasm_events.end());
+        impl_->pending_wasm_events.clear();
+    }
 }
 
 bool UiSystem::get_element_scroll(const std::string& element_id,

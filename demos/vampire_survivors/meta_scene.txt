@@ -1,0 +1,59 @@
+# Vampire Survivors 3D Top-Down Demo — Meta-Engine Scene Manifest
+# Loaded identically by BOTH the Unity and Godot generic host bindings!
+
+gravity 0 -20 0
+
+# ---- 3D glTF 2.0 (.glb) Visual Assets ----
+asset 1  assets/hero.glb
+asset 2  assets/enemy_slime.glb
+asset 3  assets/enemy_bat.glb
+asset 4  assets/enemy_skeleton.glb
+asset 5  assets/enemy_boss.glb
+asset 6  assets/projectile_bolt.glb
+asset 7  assets/projectile_orb.glb
+asset 8  assets/projectile_nova.glb
+asset 9  assets/xp_gem.glb
+asset 10 assets/heart_pickup.glb
+asset 11 assets/arena_floor.glb
+asset 12 assets/pillar.glb
+asset 13 assets/arena_wall.glb
+
+# ---- Audio Assets (.wav) ----
+asset 100 audio/bgm.wav
+asset 101 audio/sfx_shoot.wav
+asset 102 audio/sfx_hit.wav
+asset 103 audio/sfx_kill.wav
+asset 104 audio/sfx_xp.wav
+asset 105 audio/sfx_levelup.wav
+asset 106 audio/sfx_hurt.wav
+asset 107 audio/sfx_click.wav
+
+# ---- Initial Top-Down Camera (updated smoothly every tick by WASM) ----
+camera pos 0 22 14 look 0 0 0 fov 50 near 0.2 far 200
+
+# ---- RmlUi HUD & Menus ----
+ui_viewport 1280 720 1
+ui_document ui/game.rml
+
+# ---- WASM Gameplay System ----
+wasm_system game.wasm name VampireSurvivors
+
+# ---- Arena Floor & Perimeter Walls (80m x 80m courtyard) ----
+entity Floor pos 0 0 0 asset 11 no_shadow body static collider box 42 0.5 42
+entity WallN pos 0 1.5 -40.5 scale 82 3 1.5 asset 13 body static collider box 41 1.5 0.75
+entity WallS pos 0 1.5  40.5 scale 82 3 1.5 asset 13 body static collider box 41 1.5 0.75
+entity WallW pos -40.5 1.5 0 scale 1.5 3 82 asset 13 body static collider box 0.75 1.5 41
+entity WallE pos  40.5 1.5 0 scale 1.5 3 82 asset 13 body static collider box 0.75 1.5 41
+
+# ---- 8 Gothic Arena Pillars (Script kind 5 = Obstacle, also Jolt static colliders) ----
+entity Pillar0 pos -14 0 -14 asset 12 script 5 script_f 0 1.25 body static collider box 1.1 2.0 1.1
+entity Pillar1 pos  14 0 -14 asset 12 script 5 script_f 0 1.25 body static collider box 1.1 2.0 1.1
+entity Pillar2 pos -14 0  14 asset 12 script 5 script_f 0 1.25 body static collider box 1.1 2.0 1.1
+entity Pillar3 pos  14 0  14 asset 12 script 5 script_f 0 1.25 body static collider box 1.1 2.0 1.1
+entity Pillar4 pos -28 0   0 asset 12 script 5 script_f 0 1.25 body static collider box 1.1 2.0 1.1
+entity Pillar5 pos  28 0   0 asset 12 script 5 script_f 0 1.25 body static collider box 1.1 2.0 1.1
+entity Pillar6 pos   0 0 -28 asset 12 script 5 script_f 0 1.25 body static collider box 1.1 2.0 1.1
+entity Pillar7 pos   0 0  28 asset 12 script 5 script_f 0 1.25 body static collider box 1.1 2.0 1.1
+
+# ---- Player Hero (Script kind 1 = Player) ----
+entity Hero pos 0 0 0 asset 1 script 1

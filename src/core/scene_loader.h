@@ -21,11 +21,14 @@
  *                                       line) giving the mesh's bone order.
  *   animation <name> <path>            - loads a binary .ozz animation clip relative to scene dir.
  *   ui_viewport <w> <h> [dp_ratio]     - configures the virtual RmlUi viewport (default 1280 720 1).
- *   ui_document <path>                 - loads and shows an .rml UI document relative to scene dir.
+ *   ui_document <path> [hidden]        - loads (and by default shows) an .rml UI document relative to scene dir.
+ *   camera pos <x> <y> <z> look <tx> <ty> <tz> [fov <deg>] [near <n>] [far <f>]
+ *                                     - configures the initial engine-driven camera (RH Y-up).
  *   wave_grid <nx> <ny> <spacing> <id> - spawns nx*ny wave-tagged entities at origin.
- *   entity <name> [parent <name>] [pos x y z] [scale s]
- *          [asset <id>] [orbit <speed>]
- *          [script <kind>] [script_flags <u32>] [script_f <0..11> <float>]
+ *   entity <name> [parent <name>] [pos x y z] [rot rx ry rz] [scale s | sx sy sz]
+ *          [asset <id>] [no_shadow] [hidden] [orbit <speed>]
+ *          [script <kind>] [script_flags <u32>] [script_u0 <u32>] [script_u1 <u32>]
+ *          [script_f <0..11> <float>]
  *          [skeleton <name>] [anim <name>] [anim_speed <f>] [anim_loop <0|1>]
  *          [body static|kinematic|dynamic] [mass <m>]
  *          [collider box <hx> <hy> <hz> | sphere <r> | capsule <r> <hh>]

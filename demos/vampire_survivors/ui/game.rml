@@ -1,0 +1,399 @@
+<rml>
+<head>
+<style>
+  body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    font-size: 16px;
+    color: #eef2ff;
+  }
+  div, button, input, span {
+    box-sizing: border-box;
+  }
+  div, button, input {
+    display: block;
+  }
+  .hidden {
+    display: none;
+  }
+
+  /* ---- Top HUD Bar ---- */
+  #xp_bar_bg {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 14px;
+    background-color: #141724dd;
+    border-bottom: 2px #2b334f;
+  }
+  #xp_bar_fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0%;
+    height: 12px;
+    background-color: #36c5ff;
+  }
+
+  #hud_top_left {
+    position: absolute;
+    left: 16px;
+    top: 24px;
+    width: 260px;
+    padding: 10px 12px;
+    background-color: #121624cc;
+    border: 2px #344060;
+    border-radius: 6px;
+  }
+  #hp_label {
+    font-size: 14px;
+    color: #ffccd5;
+    margin-bottom: 6px;
+  }
+  #hp_bar_bg {
+    width: 100%;
+    height: 14px;
+    background-color: #2a141c;
+    border: 1px #5e2432;
+  }
+  #hp_bar_fill {
+    width: 100%;
+    height: 12px;
+    background-color: #e63956;
+  }
+  #lv_label {
+    font-size: 14px;
+    color: #7ee3ff;
+    margin-top: 8px;
+  }
+
+  #hud_top_center {
+    position: absolute;
+    left: 50%;
+    top: 24px;
+    width: 220px;
+    margin-left: -110px;
+    padding: 8px 12px;
+    background-color: #121624cc;
+    border: 2px #344060;
+    border-radius: 6px;
+    text-align: center;
+  }
+  #timer_text {
+    font-size: 24px;
+    color: #ffffff;
+  }
+  #wave_text {
+    font-size: 12px;
+    color: #f6c453;
+    margin-top: 4px;
+  }
+
+  #hud_top_right {
+    position: absolute;
+    right: 16px;
+    top: 24px;
+    width: 210px;
+    padding: 10px 12px;
+    background-color: #121624cc;
+    border: 2px #344060;
+    border-radius: 6px;
+    text-align: right;
+  }
+  #kills_text {
+    font-size: 16px;
+    color: #ff9f43;
+  }
+  #enemies_text {
+    font-size: 12px;
+    color: #a6b4d4;
+    margin-top: 4px;
+  }
+  #pause_hint {
+    font-size: 12px;
+    color: #8290b5;
+    margin-top: 6px;
+  }
+
+  /* ---- Bottom Weapons / Stats Strip ---- */
+  #hud_bottom {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    width: 640px;
+    margin-left: -320px;
+    padding: 8px 14px;
+    background-color: #121624cc;
+    border: 2px #344060;
+    border-radius: 6px;
+    text-align: center;
+  }
+  #weapons_text {
+    font-size: 14px;
+    color: #d6e4ff;
+  }
+
+  /* ---- Modal Backdrop ---- */
+  .modal_backdrop {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    background-color: #080a12bb;
+  }
+
+  .panel {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    background-color: #161c2ef2;
+    border: 2px #4c5d8a;
+    border-radius: 10px;
+    padding: 22px 24px;
+  }
+
+  .panel_title {
+    font-size: 24px;
+    color: #f6c453;
+    text-align: center;
+    margin-bottom: 14px;
+  }
+  .panel_sub {
+    font-size: 14px;
+    color: #b4c2e0;
+    text-align: center;
+    margin-bottom: 16px;
+  }
+
+  /* ---- Interactive Buttons ---- */
+  button {
+    width: 100%;
+    height: 40px;
+    padding: 10px 14px;
+    margin-bottom: 10px;
+    background-color: #263659;
+    border: 2px #476094;
+    border-radius: 6px;
+    color: #ffffff;
+    font-size: 16px;
+    text-align: center;
+    tab-index: auto;
+  }
+  button:hover, button:focus-visible {
+    background-color: #c86420;
+    border-color: #ffbd59;
+  }
+  button.danger {
+    background-color: #5c1e2a;
+    border-color: #9c3348;
+  }
+  button.danger:hover, button.danger:focus-visible {
+    background-color: #a8283e;
+    border-color: #ff7a8a;
+  }
+
+  /* ---- Pause Panel ---- */
+  #pause_panel {
+    width: 320px;
+    height: 322px;
+    margin-left: -160px;
+    margin-top: -161px;
+  }
+
+  /* ---- Options Panel ---- */
+  #options_panel {
+    width: 440px;
+    height: 404px;
+    margin-left: -220px;
+    margin-top: -202px;
+  }
+  .opt_row {
+    margin-bottom: 14px;
+  }
+  .opt_label {
+    font-size: 14px;
+    color: #dbe4ff;
+    margin-bottom: 6px;
+  }
+  input.range {
+    width: 100%;
+    height: 22px;
+    tab-index: auto;
+  }
+  input.range slidertrack {
+    height: 8px;
+    margin-top: 7px;
+    background-color: #2c3857;
+    border: 1px #4c6294;
+    border-radius: 4px;
+  }
+  input.range sliderbar {
+    width: 18px;
+    height: 22px;
+    background-color: #4db8ff;
+    border: 2px #d8f2ff;
+    border-radius: 4px;
+  }
+  input.range:focus-visible sliderbar, input.range:hover sliderbar {
+    background-color: #ff9f43;
+    border-color: #fff0c2;
+  }
+  #btn_mute {
+    height: 36px;
+    padding: 8px 12px;
+    margin-top: 4px;
+    margin-bottom: 10px;
+  }
+  #btn_zoom {
+    height: 36px;
+    padding: 8px 12px;
+    margin-bottom: 14px;
+  }
+
+  /* ---- Level-Up Panel ---- */
+  #levelup_panel {
+    width: 520px;
+    height: 372px;
+    margin-left: -260px;
+    margin-top: -186px;
+  }
+  button.upgrade_card {
+    height: 76px;
+    padding: 12px 16px;
+    text-align: left;
+    background-color: #212c4a;
+    border: 2px #526ea8;
+    margin-bottom: 12px;
+  }
+  button.upgrade_card:hover, button.upgrade_card:focus-visible {
+    background-color: #36507d;
+    border-color: #ffd166;
+  }
+  /* The card is the click target: RmlUi only clicks if press and release
+     land on the same element, so its labels must not be hit separately. */
+  .card_title, .card_desc {
+    pointer-events: none;
+  }
+  .card_title {
+    font-size: 16px;
+    color: #ffd166;
+    margin-bottom: 6px;
+  }
+  .card_desc {
+    font-size: 12px;
+    color: #dce6ff;
+  }
+
+  /* ---- Game Over Panel ---- */
+  #gameover_panel {
+    width: 380px;
+    height: 236px;
+    margin-left: -190px;
+    margin-top: -118px;
+  }
+  #gameover_stats {
+    font-size: 14px;
+    color: #dce6ff;
+    text-align: center;
+    margin-bottom: 18px;
+    line-height: 22px;
+  }
+</style>
+</head>
+<body>
+  <!-- Always-visible HUD -->
+  <div id="xp_bar_bg" meta-pointer="pass">
+    <div id="xp_bar_fill" meta-pointer="pass"></div>
+  </div>
+
+  <div id="hud_top_left" meta-pointer="pass">
+    <div id="hp_label" meta-pointer="pass">HP 100 / 100</div>
+    <div id="hp_bar_bg" meta-pointer="pass">
+      <div id="hp_bar_fill" meta-pointer="pass"></div>
+    </div>
+    <div id="lv_label" meta-pointer="pass">LV 1   XP 0 / 10</div>
+  </div>
+
+  <div id="hud_top_center" meta-pointer="pass">
+    <div id="timer_text" meta-pointer="pass">00:00</div>
+    <div id="wave_text" meta-pointer="pass">WAVE 1</div>
+  </div>
+
+  <div id="hud_top_right" meta-pointer="pass">
+    <div id="kills_text" meta-pointer="pass">KILLS 0</div>
+    <div id="enemies_text" meta-pointer="pass">FOES 0</div>
+    <div id="pause_hint" meta-pointer="pass">ESC: PAUSE</div>
+  </div>
+
+  <div id="hud_bottom" meta-pointer="pass">
+    <div id="weapons_text" meta-pointer="pass">WAND LV1  |  ORBS LV0  |  NOVA LV0  |  SPD LV1</div>
+  </div>
+
+  <!-- Pause Menu Modal -->
+  <div id="pause_overlay" class="modal_backdrop hidden">
+    <div id="pause_panel" class="panel">
+      <div class="panel_title">PAUSED</div>
+      <div class="panel_sub">WASD / Stick / Hold Mouse to Move</div>
+      <button id="btn_resume">Resume</button>
+      <button id="btn_options">Options</button>
+      <button id="btn_restart">Restart Run</button>
+      <button id="btn_quit" class="danger">Quit</button>
+    </div>
+  </div>
+
+  <!-- Options Menu Modal -->
+  <div id="options_overlay" class="modal_backdrop hidden">
+    <div id="options_panel" class="panel">
+      <div class="panel_title">OPTIONS</div>
+      <div class="opt_row">
+        <div id="lbl_master" class="opt_label">Master Volume: 80%</div>
+        <input id="slider_master" class="range" type="range" min="0" max="100" step="5" value="80" />
+      </div>
+      <div class="opt_row">
+        <div id="lbl_music" class="opt_label">Music Volume: 65%</div>
+        <input id="slider_music" class="range" type="range" min="0" max="100" step="5" value="65" />
+      </div>
+      <div class="opt_row">
+        <div id="lbl_sfx" class="opt_label">SFX Volume: 85%</div>
+        <input id="slider_sfx" class="range" type="range" min="0" max="100" step="5" value="85" />
+      </div>
+      <button id="btn_mute">Audio: ON</button>
+      <button id="btn_zoom">Camera Zoom: NORMAL</button>
+      <button id="btn_opt_back">Back</button>
+    </div>
+  </div>
+
+  <!-- Level-Up Upgrade Modal -->
+  <div id="levelup_overlay" class="modal_backdrop hidden">
+    <div id="levelup_panel" class="panel">
+      <div id="levelup_title" class="panel_title">LEVEL UP!</div>
+      <div class="panel_sub">Choose an upgrade (Click or 1 / 2 / 3)</div>
+      <button id="btn_upg_0" class="upgrade_card">
+        <div id="upg_title_0" class="card_title">Upgrade 1</div>
+        <div id="upg_desc_0" class="card_desc">Description</div>
+      </button>
+      <button id="btn_upg_1" class="upgrade_card">
+        <div id="upg_title_1" class="card_title">Upgrade 2</div>
+        <div id="upg_desc_1" class="card_desc">Description</div>
+      </button>
+      <button id="btn_upg_2" class="upgrade_card">
+        <div id="upg_title_2" class="card_title">Upgrade 3</div>
+        <div id="upg_desc_2" class="card_desc">Description</div>
+      </button>
+    </div>
+  </div>
+
+  <!-- Game Over Modal -->
+  <div id="gameover_overlay" class="modal_backdrop hidden">
+    <div id="gameover_panel" class="panel">
+      <div class="panel_title">YOU FELL</div>
+      <div id="gameover_stats">Time 00:00 | Level 1 | Kills 0</div>
+      <button id="btn_retry">Play Again</button>
+      <button id="btn_go_quit" class="danger">Quit</button>
+    </div>
+  </div>
+</body>
+</rml>

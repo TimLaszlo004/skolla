@@ -14,7 +14,7 @@ namespace MetaEngine
 {
     public static class MetaAbi
     {
-        public const uint Version = 2u;
+        public const uint Version = 3u;
     }
 
     public enum MetaResult : int
@@ -78,7 +78,27 @@ namespace MetaEngine
         public uint render_handle;     // stable handle announced by INSTANTIATE
         public uint bone_offset;       // start index in bone_matrices
         public uint bone_count;        // bone count in bone_matrices
-        public uint reserved0;
+        public uint tint_rgba;         // optional 0xAABBGGRR per-instance tint (0 = untinted)
+    }
+
+    public static class MetaCameraFlags
+    {
+        public const uint None = 0u;
+        public const uint Active = 1u << 0;
+        public const uint Orthographic = 1u << 1;
+    }
+
+    /// <summary>Hot path: engine-driven camera state, 48 bytes (RH Y-up, forward -Z).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MetaCameraState
+    {
+        public float px, py, pz;
+        public float fov_y_deg;
+        public float qx, qy, qz, qw;
+        public float near_plane;
+        public float far_plane;
+        public float ortho_size;
+        public uint flags;
     }
 
     /// <summary>Hot path: contiguous instancing slice descriptor, 16 bytes.</summary>
@@ -129,6 +149,43 @@ namespace MetaEngine
         public const uint ReleaseTexture = 7;
         public const uint UiViewport = 8;     // handle_id = w, secondary_id = h, payload = dp*1000
         public const uint UiState = 9;        // handle_id = MetaUIStateFlags
+        public const uint AudioPlay = 10;     // handle_id = voice_id, secondary_id = asset_id, payload = packed bus/flags/pitch/vol
+        public const uint AudioControl = 11;  // handle_id = voice_id/bus, secondary_id = MetaAudioControlAction, payload = val*1000
+        public const uint AudioBusVolume = 12;// handle_id = MetaAudioBus, secondary_id = muted, payload = vol*1000
+        public const uint HostAction = 13;    // handle_id = MetaHostAction
+    }
+
+    public static class MetaAudioBus
+    {
+        public const uint Master = 0;
+        public const uint Music = 1;
+        public const uint Sfx = 2;
+        public const uint Ui = 3;
+    }
+
+    public static class MetaAudioPlayFlags
+    {
+        public const uint None = 0u;
+        public const uint Loop = 1u << 0;
+        public const uint Spatial = 1u << 1;
+    }
+
+    public static class MetaAudioControlAction
+    {
+        public const uint Stop = 0;
+        public const uint Pause = 1;
+        public const uint Resume = 2;
+        public const uint SetVolume = 3;
+        public const uint SetPitch = 4;
+        public const uint StopBus = 5;
+        public const uint PauseBus = 6;
+        public const uint ResumeBus = 7;
+    }
+
+    public static class MetaHostAction
+    {
+        public const uint Quit = 1;
+        public const uint Reload = 2;
     }
 
     /// <summary>What the UI is doing (META_CMD_UI_STATE).</summary>
@@ -283,6 +340,8 @@ namespace MetaEngine
         public MetaCommand* commands;
         public byte* string_arena;
 
+        public MetaCameraState camera;
+
         public ulong frame_index;
 
         public uint transform_count;
@@ -293,6 +352,8 @@ namespace MetaEngine
         public uint ui_command_count;
         public uint command_count;
         public uint string_arena_size;
+        public float sim_time_scale;
+        public uint reserved0;
     }
 
     /// <summary>The six exported C-ABI entry points (cdecl, noexcept).</summary>

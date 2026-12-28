@@ -41,8 +41,8 @@ static_assert(sizeof(ScriptData) == sizeof(MetaWasmScriptData),
 
 #if META_ENABLE_WASM
 
-constexpr uint32_t kDefaultMaxCommands = 256u;
-constexpr uint32_t kDefaultStringArenaBytes = 4096u;
+constexpr uint32_t kDefaultMaxCommands = 1024u;
+constexpr uint32_t kDefaultStringArenaBytes = 32768u;
 constexpr uint32_t kMaxCommandsCap = 65536u;
 constexpr uint32_t kWasmPageSize = 65536u;
 constexpr uint32_t kArenaAlignment = 16u;
@@ -404,6 +404,7 @@ struct ArenaLayout {
     uint32_t script_data_off = 0u;
     uint32_t input_events_off = 0u;
     uint32_t pose_events_off = 0u;
+    uint32_t ui_events_off = 0u;
     uint32_t commands_off = 0u;
     uint32_t string_arena_off = 0u;
     uint32_t command_capacity = 0u;
@@ -412,7 +413,7 @@ struct ArenaLayout {
 
 bool compute_arena_layout(uint32_t entity_count, uint32_t gather_mask, uint32_t flags,
                           uint32_t max_commands_req, uint32_t input_count, uint32_t pose_count,
-                          ArenaLayout& out) {
+                          uint32_t ui_event_count, ArenaLayout& out) {
     out = ArenaLayout{};
     uint32_t cursor = 0u;
 
@@ -471,6 +472,11 @@ bool compute_arena_layout(uint32_t entity_count, uint32_t gather_mask, uint32_t 
     }
     if ((flags & META_WASM_FLAG_READ_POSES) != 0u && pose_count > 0u) {
         if (!alloc_slice(pose_count, sizeof(MetaPoseEvent), out.pose_events_off)) {
+            return false;
+        }
+    }
+    if ((flags & META_WASM_FLAG_READ_UI_EVENTS) != 0u && ui_event_count > 0u) {
+        if (!alloc_slice(ui_event_count, sizeof(MetaWasmUiEvent), out.ui_events_off)) {
             return false;
         }
     }
@@ -1291,8 +1297,25 @@ struct WasmRuntime::Impl {
         }
     }
 
+    bool read_arena_slice(const uint8_t* str_arena, uint32_t str_arena_cap, uint32_t off,
+                          uint32_t len, std::string& out) const {
+        if (len == 0u) {
+            out.clear();
+            return true;
+        }
+        if (str_arena == nullptr || off > str_arena_cap || len > str_arena_cap - off) {
+            return false;
+        }
+        const char* start = reinterpret_cast<const char*>(str_arena + off);
+        if (std::memchr(start, '\0', len) != nullptr) {
+            return false;
+        }
+        out.assign(start, len);
+        return true;
+    }
+
     void execute_command(MetaEngine& engine, const MetaWasmCommand& cmd, const uint8_t* str_arena,
-                         uint32_t str_arena_cap) {
+                         uint32_t str_arena_cap, entt::entity& last_spawned) {
         entt::registry& reg = engine.registry();
 
         switch (static_cast<MetaWasmCommandType>(cmd.type)) {
@@ -1316,6 +1339,7 @@ struct WasmRuntime::Impl {
                 sd.flags = cmd.u3;
                 reg.emplace<ScriptData>(e, sd);
             }
+            last_spawned = e;
             ++stats.commands_executed;
             return;
         }
@@ -1439,6 +1463,210 @@ struct WasmRuntime::Impl {
             return;
         }
 
+        case META_WASM_CMD_SET_CAMERA: {
+            MetaCameraState cam{};
+            cam.px = cmd.f[0];
+            cam.py = cmd.f[1];
+            cam.pz = cmd.f[2];
+            cam.qx = cmd.f[3];
+            cam.qy = cmd.f[4];
+            cam.qz = cmd.f[5];
+            cam.qw = cmd.f[6];
+            cam.flags = cmd.u0 | static_cast<uint32_t>(META_CAMERA_ACTIVE);
+            if ((cam.flags & static_cast<uint32_t>(META_CAMERA_ORTHOGRAPHIC)) != 0u) {
+                cam.ortho_size = cmd.f[7] > 0.0f ? cmd.f[7] : 10.0f;
+                cam.fov_y_deg = 60.0f;
+            } else {
+                cam.fov_y_deg = cmd.f[7] > 0.0f ? cmd.f[7] : 60.0f;
+                cam.ortho_size = 10.0f;
+            }
+            cam.near_plane = cmd.f[8] > 0.0f ? cmd.f[8] : 0.1f;
+            cam.far_plane = cmd.f[9] > cam.near_plane ? cmd.f[9] : 500.0f;
+            engine.set_camera(cam);
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_SET_TIME_SCALE: {
+            engine.set_time_scale(cmd.f[0]);
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_AUDIO_PLAY: {
+            if (cmd.u2 > static_cast<uint32_t>(META_AUDIO_BUS_UI)) {
+                META_LOG_WARN("wasm cmd AUDIO_PLAY: invalid bus %u", cmd.u2);
+                return;
+            }
+            const float vol = std::isfinite(cmd.f[0]) ? cmd.f[0] : 1.0f;
+            const float pitch = (std::isfinite(cmd.f[1]) && cmd.f[1] > 0.0f) ? cmd.f[1] : 1.0f;
+            engine.play_audio(cmd.u0, cmd.u1, static_cast<MetaAudioBus>(cmd.u2), cmd.u3, vol,
+                              pitch);
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_AUDIO_CONTROL: {
+            if (cmd.u1 > static_cast<uint32_t>(META_AUDIO_RESUME_BUS)) {
+                META_LOG_WARN("wasm cmd AUDIO_CONTROL: invalid action %u", cmd.u1);
+                return;
+            }
+            engine.control_audio(cmd.u0, static_cast<MetaAudioControlAction>(cmd.u1), cmd.f[0]);
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_AUDIO_BUS_VOLUME: {
+            if (cmd.u0 > static_cast<uint32_t>(META_AUDIO_BUS_UI)) {
+                META_LOG_WARN("wasm cmd AUDIO_BUS_VOLUME: invalid bus %u", cmd.u0);
+                return;
+            }
+            engine.set_audio_bus_volume(static_cast<MetaAudioBus>(cmd.u0), cmd.f[0], cmd.u1 != 0u);
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_HOST_ACTION: {
+            if (cmd.u0 != static_cast<uint32_t>(META_HOST_ACTION_QUIT) &&
+                cmd.u0 != static_cast<uint32_t>(META_HOST_ACTION_RELOAD)) {
+                META_LOG_WARN("wasm cmd HOST_ACTION: invalid action %u", cmd.u0);
+                return;
+            }
+            engine.emit_host_action(static_cast<MetaHostAction>(cmd.u0));
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_UI_SET_TEXT: {
+            std::string id;
+            std::string text;
+            if (cmd.u1 == 0u || !read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id) ||
+                !read_arena_slice(str_arena, str_arena_cap, cmd.u2, cmd.u3, text)) {
+                META_LOG_WARN("wasm cmd UI_SET_TEXT: invalid string slice");
+                return;
+            }
+            (void)engine.set_ui_element_text(id, text);
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_UI_SET_PROPERTY: {
+            const uint32_t prop_len = cmd.u3 & 0xFFFFu;
+            const uint32_t val_len = cmd.u3 >> 16u;
+            std::string id;
+            std::string prop;
+            std::string val;
+            if (cmd.u1 == 0u || prop_len == 0u ||
+                !read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id) ||
+                !read_arena_slice(str_arena, str_arena_cap, cmd.u2, prop_len, prop) ||
+                !read_arena_slice(str_arena, str_arena_cap, cmd.u2 + prop_len, val_len, val)) {
+                META_LOG_WARN("wasm cmd UI_SET_PROPERTY: invalid string slice");
+                return;
+            }
+            (void)engine.set_ui_element_property(id, prop, val);
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_UI_SET_CLASS: {
+            const uint32_t cls_len = cmd.u3 & 0xFFFFu;
+            const bool active = (cmd.u3 >> 16u) != 0u;
+            std::string id;
+            std::string cls;
+            if (cmd.u1 == 0u || cls_len == 0u ||
+                !read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id) ||
+                !read_arena_slice(str_arena, str_arena_cap, cmd.u2, cls_len, cls)) {
+                META_LOG_WARN("wasm cmd UI_SET_CLASS: invalid string slice");
+                return;
+            }
+            (void)engine.set_ui_element_class(id, cls, active);
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_UI_SET_VALUE: {
+            std::string id;
+            std::string val;
+            if (cmd.u1 == 0u || !read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id) ||
+                !read_arena_slice(str_arena, str_arena_cap, cmd.u2, cmd.u3, val)) {
+                META_LOG_WARN("wasm cmd UI_SET_VALUE: invalid string slice");
+                return;
+            }
+            (void)engine.set_ui_input_value(id, val);
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_UI_FOCUS: {
+            if (cmd.u1 == 0u) {
+                engine.blur_ui_focus();
+            } else {
+                std::string id;
+                if (!read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id)) {
+                    META_LOG_WARN("wasm cmd UI_FOCUS: invalid string slice");
+                    return;
+                }
+                (void)engine.focus_ui_element(id);
+            }
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_SET_SCRIPT_DATA: {
+            const entt::entity target =
+                (cmd.entity_id == 0u) ? last_spawned : static_cast<entt::entity>(cmd.entity_id);
+            if (!reg.valid(target)) {
+                return;
+            }
+            auto& sd = reg.get_or_emplace<ScriptData>(target);
+            sd.u0 = cmd.u0;
+            sd.u1 = cmd.u1;
+            for (int k = 0; k < 10; ++k) {
+                sd.f[k] = std::isfinite(cmd.f[k]) ? cmd.f[k] : 0.0f;
+            }
+            if (cmd.u2 != 0u) {
+                if (auto* r = reg.try_get<Renderable>(target)) {
+                    r->tint_rgba = cmd.u2;
+                }
+            }
+            ++stats.commands_executed;
+            return;
+        }
+
+        case META_WASM_CMD_ADD_RIGID_BODY: {
+            const entt::entity target =
+                (cmd.entity_id == 0u) ? last_spawned : static_cast<entt::entity>(cmd.entity_id);
+            if (!reg.valid(target) || cmd.u0 > static_cast<uint32_t>(BodyMotionType::Dynamic) ||
+                cmd.u1 > static_cast<uint32_t>(ColliderShapeType::Capsule)) {
+                return;
+            }
+            RigidBody rb{};
+            rb.motion_type = static_cast<BodyMotionType>(cmd.u0);
+            rb.mass = (std::isfinite(cmd.f[3]) && cmd.f[3] > 0.0f) ? cmd.f[3] : 1.0f;
+            rb.linear_damping = (std::isfinite(cmd.f[6]) && cmd.f[6] >= 0.0f) ? cmd.f[6] : 0.05f;
+            if ((cmd.u2 & (1u << 1u)) != 0u) {
+                rb.lock_rotation_x = 1u;
+                rb.lock_rotation_y = 1u;
+                rb.lock_rotation_z = 1u;
+            }
+            if ((cmd.u2 & (1u << 2u)) != 0u && rb.motion_type == BodyMotionType::Dynamic) {
+                rb.continuous_collision = 1u;
+            }
+            Collider col{};
+            col.shape = static_cast<ColliderShapeType>(cmd.u1);
+            col.half_extents = {cmd.f[0] > 0.0f ? cmd.f[0] : 0.5f,
+                                cmd.f[1] > 0.0f ? cmd.f[1] : 0.5f,
+                                cmd.f[2] > 0.0f ? cmd.f[2] : 0.5f};
+            col.friction = (std::isfinite(cmd.f[4]) && cmd.f[4] >= 0.0f) ? cmd.f[4] : 0.5f;
+            col.restitution =
+                (std::isfinite(cmd.f[5]) && cmd.f[5] >= 0.0f && cmd.f[5] <= 1.0f) ? cmd.f[5] : 0.1f;
+            col.is_sensor = (cmd.u2 & (1u << 0u)) != 0u ? 1u : 0u;
+            if (engine.add_rigid_body(target, rb, col)) {
+                ++stats.commands_executed;
+            }
+            return;
+        }
+
         default:
             META_LOG_WARN("wasm cmd: unknown command type %u ignored", cmd.type);
             return;
@@ -1446,9 +1674,10 @@ struct WasmRuntime::Impl {
     }
 
     void execute_system(LoadedSystem& sys, const ScheduledSystemAccess& access, MetaEngine& engine,
-                        ComponentPools& pools, float dt, uint64_t frame_index,
-                        const std::vector<MetaInputEvent>& inputs,
-                        const std::vector<MetaPoseEvent>& poses) {
+                        ComponentPools& pools, float dt, float unscaled_dt, float time_scale,
+                        uint64_t frame_index, const std::vector<MetaInputEvent>& inputs,
+                        const std::vector<MetaPoseEvent>& poses,
+                        const std::vector<MetaWasmUiEvent>& ui_events) {
         if (sys.disabled) {
             return;
         }
@@ -1464,7 +1693,7 @@ struct WasmRuntime::Impl {
         // Pure component-transform system with 0 matching entities has nothing to run.
         const bool has_global_io =
             (flags & (META_WASM_FLAG_READ_INPUT | META_WASM_FLAG_READ_POSES |
-                      META_WASM_FLAG_EMIT_COMMANDS)) != 0u;
+                      META_WASM_FLAG_EMIT_COMMANDS | META_WASM_FLAG_READ_UI_EVENTS)) != 0u;
         if (gather_mask != 0u && entity_count == 0u && !has_global_io) {
             return;
         }
@@ -1473,10 +1702,13 @@ struct WasmRuntime::Impl {
             ((flags & META_WASM_FLAG_READ_INPUT) != 0u) ? static_cast<uint32_t>(inputs.size()) : 0u;
         const uint32_t pose_count =
             ((flags & META_WASM_FLAG_READ_POSES) != 0u) ? static_cast<uint32_t>(poses.size()) : 0u;
+        const uint32_t ui_event_count = ((flags & META_WASM_FLAG_READ_UI_EVENTS) != 0u)
+                                            ? static_cast<uint32_t>(ui_events.size())
+                                            : 0u;
 
         ArenaLayout layout{};
         if (!compute_arena_layout(entity_count, gather_mask, flags, sys.desc.max_commands,
-                                  input_count, pose_count, layout)) {
+                                  input_count, pose_count, ui_event_count, layout)) {
             META_LOG_ERROR("wasm: '%s' arena byte-size overflow", sys.meta.name.c_str());
             return;
         }
@@ -1536,6 +1768,10 @@ struct WasmRuntime::Impl {
         ctx.string_arena_capacity = layout.string_arena_capacity;
         ctx.frame_index = frame_index;
         ctx.delta_time = dt;
+        ctx.unscaled_delta_time = unscaled_dt;
+        ctx.time_scale = time_scale;
+        ctx.ui_events_ptr = (ui_event_count > 0u) ? (data_base + layout.ui_events_off) : 0u;
+        ctx.ui_event_count = ui_event_count;
         ctx.reserved0 = 0u;
 
         std::memcpy(base_ptr + ctx_off, &ctx, sizeof(ctx));
@@ -1611,6 +1847,11 @@ struct WasmRuntime::Impl {
         if (pose_count > 0u) {
             const size_t bytes = static_cast<size_t>(pose_count) * sizeof(MetaPoseEvent);
             std::memcpy(base_ptr + ctx.pose_events_ptr, poses.data(), bytes);
+            gathered_bytes += bytes;
+        }
+        if (ui_event_count > 0u) {
+            const size_t bytes = static_cast<size_t>(ui_event_count) * sizeof(MetaWasmUiEvent);
+            std::memcpy(base_ptr + ctx.ui_events_ptr, ui_events.data(), bytes);
             gathered_bytes += bytes;
         }
         stats.bytes_gathered += gathered_bytes;
@@ -1762,17 +2003,20 @@ struct WasmRuntime::Impl {
                             static_cast<size_t>(cmd_count) * sizeof(MetaWasmCommand));
                 const uint8_t* str_arena =
                     (ctx.string_arena_ptr != 0u) ? (base_ptr + ctx.string_arena_ptr) : nullptr;
+                entt::entity last_spawned = entt::null;
                 for (uint32_t i = 0u; i < cmd_count; ++i) {
                     execute_command(engine, command_scratch[i], str_arena,
-                                    ctx.string_arena_capacity);
+                                    ctx.string_arena_capacity, last_spawned);
                 }
             }
         }
     }
 
-    void execute_stage(bool fixed_step, MetaEngine& engine, float dt, uint64_t frame_index,
+    void execute_stage(bool fixed_step, MetaEngine& engine, float dt, float unscaled_dt,
+                       float time_scale, uint64_t frame_index,
                        const std::vector<MetaInputEvent>& inputs,
-                       const std::vector<MetaPoseEvent>& poses) {
+                       const std::vector<MetaPoseEvent>& poses,
+                       const std::vector<MetaWasmUiEvent>& ui_events) {
         if (systems.empty()) {
             return;
         }
@@ -1793,8 +2037,8 @@ struct WasmRuntime::Impl {
         ComponentPools pools(engine.registry());
         for (const ScheduledSystemAccess& access : sched.access_table) {
             const uint32_t global_idx = stage_map[access.system_index];
-            execute_system(*systems[global_idx], access, engine, pools, dt, frame_index, inputs,
-                           poses);
+            execute_system(*systems[global_idx], access, engine, pools, dt, unscaled_dt, time_scale,
+                           frame_index, inputs, poses, ui_events);
         }
     }
 #else
@@ -1813,8 +2057,9 @@ struct WasmRuntime::Impl {
     bool unload_system(std::string_view) { return false; }
     bool adopt(Impl&, const std::string&) { return true; } // nothing can be loaded
     bool rebuild_schedule(const std::string&) { return true; }
-    void execute_stage(bool, MetaEngine&, float, uint64_t, const std::vector<MetaInputEvent>&,
-                       const std::vector<MetaPoseEvent>&) {}
+    void execute_stage(bool, MetaEngine&, float, float, float, uint64_t,
+                       const std::vector<MetaInputEvent>&, const std::vector<MetaPoseEvent>&,
+                       const std::vector<MetaWasmUiEvent>&) {}
 #endif
 };
 
@@ -1851,16 +2096,22 @@ bool WasmRuntime::rebuild_schedule(const std::string& baked_graph_path) {
     return impl_->rebuild_schedule(baked_graph_path);
 }
 
-void WasmRuntime::execute_variable_systems(MetaEngine& engine, float dt, uint64_t frame_index,
+void WasmRuntime::execute_variable_systems(MetaEngine& engine, float dt, float unscaled_dt,
+                                           float time_scale, uint64_t frame_index,
                                            const std::vector<MetaInputEvent>& inputs,
-                                           const std::vector<MetaPoseEvent>& poses) {
-    impl_->execute_stage(false, engine, dt, frame_index, inputs, poses);
+                                           const std::vector<MetaPoseEvent>& poses,
+                                           const std::vector<MetaWasmUiEvent>& ui_events) {
+    impl_->execute_stage(false, engine, dt, unscaled_dt, time_scale, frame_index, inputs, poses,
+                         ui_events);
 }
 
-void WasmRuntime::execute_fixed_systems(MetaEngine& engine, float fixed_dt, uint64_t frame_index,
+void WasmRuntime::execute_fixed_systems(MetaEngine& engine, float fixed_dt, float time_scale,
+                                        uint64_t frame_index,
                                         const std::vector<MetaInputEvent>& inputs,
-                                        const std::vector<MetaPoseEvent>& poses) {
-    impl_->execute_stage(true, engine, fixed_dt, frame_index, inputs, poses);
+                                        const std::vector<MetaPoseEvent>& poses,
+                                        const std::vector<MetaWasmUiEvent>& ui_events) {
+    impl_->execute_stage(true, engine, fixed_dt, fixed_dt, time_scale, frame_index, inputs, poses,
+                         ui_events);
 }
 
 bool WasmRuntime::has_variable_systems() const noexcept {
