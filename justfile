@@ -100,8 +100,10 @@ sync-unity-scripts:
     cp bindings/unity/meta_scene.txt bindings/unity/hud.rml {{unity_project}}/Assets/StreamingAssets/
 
 # Build Release and deploy the Linux plugin (plus scripts) into the Unity demo.
+# A running Editor keeps the old plugin mapped: replace the file rather than
+# writing into it (which can crash the Editor), and restart to load the new one.
 sync-unity: build-release sync-unity-scripts
-    cp build-release/libmeta_engine.so {{unity_project}}/Assets/Plugins/x86_64/meta_engine.so
+    cp --remove-destination build-release/libmeta_engine.so {{unity_project}}/Assets/Plugins/x86_64/meta_engine.so
 
 # Same for the WebGL player.
 sync-unity-webgl: build-webgl sync-unity-scripts
