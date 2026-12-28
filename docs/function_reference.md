@@ -74,6 +74,9 @@ internal C++ symbols hidden).
   Callbacks run without the logger mutex; a message logged from inside a
   callback goes to `stderr`. `emit_to` reports create-time ABI errors to
   `config->log_callback`.
+* `SinkContext(engine_sink)` — routes this thread's messages to that engine
+  (set by the C-ABI, the constructor/destructor and the sim worker);
+  `ErrorsAsWarnings` — for load attempts that have a fallback.
 
 ### `math.h` — Dependency-Free RH Y-Up TRS Math
 
@@ -285,7 +288,9 @@ internal C++ symbols hidden).
 * Guest calls run under `WasmSystemConfig::instruction_budget` (scene token
   `instruction_budget`): WAMR instruction metering when interpreted, the
   `meta.fuel` global for AOT. An exhausted system is disabled
-  (`WasmRuntimeStats::budget_exhausted`).
+  (`WasmRuntimeStats::budget_exhausted`). For bytecode, the start function,
+  `__post_instantiate` and `__wasm_call_ctors` are taken over from WAMR
+  (`defer_load_hooks`) so that they run under the budget too.
 
 ### `tools/meta_aotc.py` — AOT Compiler Wrapper
 

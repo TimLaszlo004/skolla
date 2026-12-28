@@ -4,11 +4,20 @@
 // validates ABI struct sizes at startup, routes native logs to Unity's
 // console, forwards batched input & 6DOF poses, steps the simulation, polls
 // the single per-frame snapshot, and drains durable lifecycle/haptic commands.
+//
+// One MetaHost is one engine instance. To add a project at runtime, create
+// another (LoadAsync keeps the running ones rendering meanwhile) and call
+// Frame() on each. Asset ids and render handles are per instance, so give each
+// host its own MetaInstancedRenderer.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -49,6 +58,22 @@ namespace MetaEngine
         // native function pointer passed into MetaEngineConfig.
         private static readonly MetaLogCallback s_logDelegate = OnNativeLog;
 
+        // log_user_data is an id into this table: it tells instances apart.
+        private static readonly ConcurrentDictionary<int, MetaHost> s_hosts =
+            new ConcurrentDictionary<int, MetaHost>();
+        private static int s_lastId;
+        private readonly int _id;
+        private int _errorCount;
+
+        /// <summary>Project folder name; prefixes this instance's log messages.</summary>
+        public string Name { get; }
+
+        /// <summary>True if the project could not be loaded; the engine is then empty.</summary>
+        public bool LoadFailed { get; private set; }
+
+        /// <summary>Error-level messages from this instance so far.</summary>
+        public int ErrorCount => Volatile.Read(ref _errorCount);
+
         public MetaFrameSnapshot Snapshot;
         public bool HasSnapshot { get; private set; }
 
@@ -69,10 +94,18 @@ namespace MetaEngine
         [AOT.MonoPInvokeCallback(typeof(MetaLogCallback))]
         private static void OnNativeLog(uint level, IntPtr messageUtf8, IntPtr userData)
         {
-            _ = userData;
+            // Runs on whichever thread is in the engine, including a loader thread.
             string msg = messageUtf8 != IntPtr.Zero
                 ? Marshal.PtrToStringUTF8(messageUtf8)
                 : "(null native log message)";
+            if (s_hosts.TryGetValue(userData.ToInt32(), out MetaHost host))
+            {
+                msg = $"[{host.Name}] {msg}";
+                if ((MetaLogLevel)level == MetaLogLevel.Error)
+                {
+                    Interlocked.Increment(ref host._errorCount);
+                }
+            }
             switch ((MetaLogLevel)level)
             {
                 case MetaLogLevel.Error:
@@ -112,10 +145,15 @@ namespace MetaEngine
 #endif
             _asyncSimThread = asyncSimThread;
 
+            bool hasRoot = !string.IsNullOrEmpty(projectRoot);
+            Name = hasRoot ? Path.GetFileName(projectRoot.TrimEnd('/', '\\')) : "api";
+            _id = Interlocked.Increment(ref s_lastId);
+            s_hosts[_id] = this;
+
             IntPtr rootPtr = IntPtr.Zero;
             try
             {
-                if (!string.IsNullOrEmpty(projectRoot))
+                if (hasRoot)
                 {
                     byte[] utf8 = Encoding.UTF8.GetBytes(projectRoot + "\0");
                     rootPtr = Marshal.AllocHGlobal(utf8.Length);
@@ -130,7 +168,7 @@ namespace MetaEngine
                     is_compiled_mode = compiledMode ? 1u : 0u,
                     flags = asyncSimThread ? (uint)MetaEngineConfigFlags.AsyncSimThread : 0u,
                     log_callback = Marshal.GetFunctionPointerForDelegate(s_logDelegate),
-                    log_user_data = IntPtr.Zero,
+                    log_user_data = (IntPtr)_id,
                 };
 
                 _engine = MetaNative.meta_engine_create(ref cfg);
@@ -139,6 +177,10 @@ namespace MetaEngine
                     throw new InvalidOperationException(
                         "meta_engine_create failed (ABI mismatch or missing native plugin).");
                 }
+                // A missing scene is only a native warning, but for a host
+                // asking for a project it is a failure too.
+                LoadFailed = ErrorCount > 0 ||
+                    (hasRoot && !File.Exists(Path.Combine(projectRoot, "meta_scene.txt")));
             }
             finally
             {
@@ -146,7 +188,25 @@ namespace MetaEngine
                 {
                     Marshal.FreeHGlobal(rootPtr);
                 }
+                if (_engine == IntPtr.Zero)
+                {
+                    s_hosts.TryRemove(_id, out _);
+                }
             }
+        }
+
+        /// <summary>
+        /// Creates a host on a worker thread. Await it on the main thread, check
+        /// LoadFailed, then call Frame() on it like on any other host.
+        /// </summary>
+        public static Task<MetaHost> LoadAsync(string projectRoot, bool compiledMode,
+                                               bool asyncSimThread = false)
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            return Task.FromResult(new MetaHost(projectRoot, compiledMode, asyncSimThread));
+#else
+            return Task.Run(() => new MetaHost(projectRoot, compiledMode, asyncSimThread));
+#endif
         }
 
         public void Dispose()
@@ -156,6 +216,7 @@ namespace MetaEngine
                 MetaNative.meta_engine_destroy(_engine);
                 _engine = IntPtr.Zero;
                 HasSnapshot = false;
+                s_hosts.TryRemove(_id, out _); // no more callbacks after destroy
             }
         }
 

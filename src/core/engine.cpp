@@ -44,6 +44,7 @@ MetaEngine::MetaEngine(const MetaEngineConfig& config)
     : log_sink_(config.log_callback, config.log_user_data),
       project_root_(config.project_root_path != nullptr ? config.project_root_path : ""),
       compiled_mode_(config.is_compiled_mode != 0u) {
+    const log::SinkContext log_context(log_sink_);
     registry_.on_destroy<PhysicsBodyHandle>()
         .connect<&MetaEngine::on_destroy_physics_handle_>(this);
     registry_.on_construct<RigidBody>().connect<&mark_spawn_pending>();
@@ -66,6 +67,7 @@ MetaEngine::MetaEngine(const MetaEngineConfig& config)
 }
 
 MetaEngine::~MetaEngine() {
+    teardown_log_context_.emplace(log_sink_);
     // Stop the simulation worker FIRST so no concurrent step() touches the
     // ECS registry, PhysicsWorld, or SnapshotManager during teardown.
     sim_worker_.stop();
@@ -92,17 +94,20 @@ void MetaEngine::ensure_wasm_runtime_() {
 
 bool MetaEngine::load_wasm_system_bytes(const uint8_t* data, size_t size,
                                         const wasm::WasmSystemConfig& config) {
+    const log::SinkContext log_context(log_sink_);
     ensure_wasm_runtime_();
     return wasm_runtime_->load_system_bytes(data, size, config);
 }
 
 bool MetaEngine::load_wasm_system_file(const std::string& path,
                                        const wasm::WasmSystemConfig& config) {
+    const log::SinkContext log_context(log_sink_);
     ensure_wasm_runtime_();
     return wasm_runtime_->load_system_file(path, config);
 }
 
 bool MetaEngine::unload_wasm_system(std::string_view name) {
+    const log::SinkContext log_context(log_sink_);
     if (!wasm_runtime_) {
         return false;
     }
@@ -110,6 +115,7 @@ bool MetaEngine::unload_wasm_system(std::string_view name) {
 }
 
 bool MetaEngine::load_wasm_schedule(const std::string& baked_graph_path) {
+    const log::SinkContext log_context(log_sink_);
     if (!wasm_runtime_) {
         return true;
     }
@@ -359,7 +365,16 @@ physics::PhysicsStats MetaEngine::physics_stats() const noexcept {
 }
 
 bool MetaEngine::start_sim_worker(double target_hz) {
-    return sim_worker_.start([this](float dt) { (void)step_internal_(dt); }, target_hz);
+    return sim_worker_.start(
+        [this](float dt) {
+            const log::SinkContext log_context(log_sink_);
+            try {
+                (void)step_internal_(dt);
+            } catch (const std::exception& e) { // logged here, while routed to this engine
+                META_LOG_ERROR("SimulationWorker: exception in step: %s", e.what());
+            }
+        },
+        target_hz);
 }
 
 void MetaEngine::stop_sim_worker() noexcept {
@@ -370,7 +385,7 @@ void MetaEngine::try_load_project_scene_() {
     const std::string scene_path = project_root_ + "/meta_scene.txt";
     const uint32_t created = scene::load_scene_file(*this, scene_path);
     if (created > 0u) {
-        META_LOG_INFO("interpreted mode: loaded %u entities from %s", created, scene_path.c_str());
+        META_LOG_INFO("project: loaded %u entities from %s", created, scene_path.c_str());
     }
 }
 
@@ -593,6 +608,7 @@ void MetaEngine::run_fixed_physics_step_(float fixed_dt) {
 }
 
 MetaResult MetaEngine::step_internal_(float delta_time) {
+    const log::SinkContext log_context(log_sink_);
     if (!std::isfinite(delta_time) || delta_time < 0.0f) {
         META_LOG_WARN("step: rejected invalid delta_time=%f", static_cast<double>(delta_time));
         return META_ERR_INVALID_ARGUMENT;

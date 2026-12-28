@@ -12,7 +12,7 @@ The **Meta-Game Engine** is a headless, data-oriented C++20 simulation library t
 
 1. **Host-Owned Lifecycle & Strict One-Way Data Flow:** The host engine boots the process, owns the window/camera/frame loop, and wakes the Meta-Engine via `meta_engine_create()`. Data flows strictly one way: `Raw Input + 6DOF Poses + WASM Systems -> Meta-Engine (Headless Simulation) -> Host Game Engine (Render & Haptics)`. The Meta-Engine must **never** query scene state back from the host.
 2. **Dual Execution Modes:**
-   * **Interpreted Mode:** Dynamic loading of `.wasm` gameplay systems, hierarchy scene files, `.rml`/`.rcss` UI files, and `.glb` 3D asset references placed next to a generic host engine runner.
+   * **Interpreted Mode:** Dynamic loading of `.wasm` gameplay systems, hierarchy scene files, `.rml`/`.rcss` UI files, and `.glb` 3D asset references placed next to a generic host engine runner, **while the host is already running** (not only at startup). Each loaded project is its own engine instance (`meta_engine_create`), stepped, polled and logged independently of the others; no extra C-ABI entry point is needed.
    * **Compiled Mode:** Pre-compiled/AOT WASM modules (or natively compiled C++ systems) and precalculated component-access optimization tables baked directly into the final build.
 3. **Engine-Agnostic Determinism & Canonical Space:** Physics (Jolt), UI layout (RmlUi), and skeletal animation (ozz-animation) execute entirely inside the Meta-Engine in **Canonical Right-Handed, Y-Up, Meter space** (forward `-Z`, CCW positive rotation — matching Jolt, glTF 2.0, ozz, and Godot). Left-handed hosts (Unity, Unreal) perform the trivial Z-mirror conversion at their render/pose boundary.
 

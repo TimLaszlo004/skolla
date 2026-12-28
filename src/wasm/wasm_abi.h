@@ -39,8 +39,9 @@
  *    the previous fixed tick (so a tick may get none).
  *
  * Limits and Compiled Mode:
- *  - Every guest call has an instruction budget; a system that exceeds it is
- *    disabled until reloaded (WasmSystemConfig::instruction_budget).
+ *  - Every guest call has an instruction budget, including the start function
+ *    and static constructors; a system that exceeds it is disabled until
+ *    reloaded (WasmSystemConfig::instruction_budget).
  *  - Modules must not import anything.
  *  - AOT modules MUST be built with tools/meta_aotc.py (never plain wamrc): it
  *    enables memory and stack bounds checks, which wamrc omits by default, and

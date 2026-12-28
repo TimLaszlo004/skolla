@@ -154,7 +154,7 @@ in `include/meta_engine/` (valid in both C++20 and strict ISO C11).
 
 | Call                        | Thread                           | Blocking |
 |-----------------------------|----------------------------------|----------|
-| `meta_engine_create/destroy`| main thread                      | no       |
+| `meta_engine_create/destroy`| any (e.g. a loader thread); not racing other calls on the same engine | loads the project synchronously |
 | `meta_engine_push_input`    | any single input producer thread | never (lock-free batch; drop + `META_ERR_QUEUE_FULL` on overflow) |
 | `meta_engine_push_poses`    | any single pose producer thread  | never (lock-free batch; drop + `META_ERR_QUEUE_FULL` on overflow) |
 | `meta_engine_step`          | simulation thread                | no (concurrent with push_* and swap_and_poll) |
@@ -176,6 +176,26 @@ in `include/meta_engine/` (valid in both C++20 and strict ISO C11).
    modules load only when built by `tools/meta_aotc.py`.
 4. **Zero asset stalls** — engine emits `META_CMD_REGISTER_ASSET` and never
    waits on host async loading.
+
+## Runtime Loading (Interpreted Mode)
+
+To load a scene or WASM systems while running, the host creates **another
+engine** for that project folder and steps/polls it beside the ones already
+running. Engines share no simulation state.
+
+* `meta_engine_create` may run on a loader thread; other engines keep stepping.
+  Nothing is published until the new engine's first step, which delivers its
+  `REGISTER_ASSET` and `INSTANTIATE` commands.
+* Asset ids and render handles are **per engine**: the host keys them by
+  `(engine, id)`.
+* Each engine's messages go to its own `log_callback`/`log_user_data`. A project
+  that fails to load yields an empty engine and at least one error-level message
+  during `meta_engine_create`; one that loads reports none. A missing
+  `meta_scene.txt` is only a warning.
+* Load-time guest code (start function, constructors, `wasm_system_init`) runs
+  under the instruction budget, so a broken project cannot hang the loader.
+* Unity: `MetaHost.LoadAsync(projectRoot, ...)`, check `LoadFailed`, then call
+  `Frame()` on every host, each with its own `MetaInstancedRenderer`.
 
 ## WASM Toolchain
 

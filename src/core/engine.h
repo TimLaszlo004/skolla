@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -238,6 +239,9 @@ public:
     /** @brief Race-free snapshot of diagnostic counters (safe from any thread). */
     [[nodiscard]] EngineStatsSnapshot stats() const noexcept;
 
+    /** @brief This engine's log callback registration, for log::SinkContext. */
+    [[nodiscard]] const log::ScopedSink& log_sink() const noexcept { return log_sink_; }
+
     [[nodiscard]] bool is_compiled_mode() const noexcept { return compiled_mode_; }
     [[nodiscard]] const std::string& project_root() const noexcept { return project_root_; }
 
@@ -285,6 +289,8 @@ private:
     //  4) physics_world_ frees all Jolt bodies & releases the global ref-count.
     //  5) log_sink_ unregisters LAST (even if constructor throws).
     log::ScopedSink log_sink_;
+    // Emplaced by ~MetaEngine so member teardown logs to this engine.
+    std::optional<log::SinkContext> teardown_log_context_;
 
     physics::PhysicsWorldConfig            physics_config_{};
     std::unique_ptr<physics::PhysicsWorld> physics_world_;

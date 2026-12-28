@@ -61,6 +61,167 @@ constexpr const char* kAotFuelExport = "meta.fuel";
            std::memcmp(content, kAotMarker, len) == 0;
 }
 
+// ---------------------------------------------------------------------------
+// Load-time guest code. While instantiating, WAMR runs the start function,
+// __post_instantiate() and __wasm_call_ctors() without any instruction budget,
+// so a loop there would hang the loading thread. For bytecode the engine takes
+// these over: it renames the two exports, turns the start section into an
+// export, and calls all three itself. AOT modules are bounded by their fuel.
+// ---------------------------------------------------------------------------
+constexpr uint8_t kExportSectionId = 7u;
+constexpr uint8_t kStartSectionId = 8u;
+
+/** @brief Reads an unsigned LEB128 at `pos`; false if truncated or oversized. */
+bool read_uleb(const std::vector<uint8_t>& data, size_t& pos, size_t end, uint32_t& out) {
+    uint64_t value = 0u;
+    for (uint32_t shift = 0u; shift < 35u && pos < end; shift += 7u) {
+        const uint8_t byte = data[pos++];
+        value |= static_cast<uint64_t>(byte & 0x7Fu) << shift;
+        if ((byte & 0x80u) == 0u) {
+            out = static_cast<uint32_t>(value);
+            return value <= UINT32_MAX;
+        }
+    }
+    return false;
+}
+
+void append_uleb(std::vector<uint8_t>& out, uint32_t value) {
+    do {
+        const auto byte = static_cast<uint8_t>(value & 0x7Fu);
+        value >>= 7u;
+        out.push_back(value != 0u ? static_cast<uint8_t>(byte | 0x80u) : byte);
+    } while (value != 0u);
+}
+
+void append_export(std::vector<uint8_t>& out, std::string_view name, uint8_t kind,
+                   uint32_t index) {
+    append_uleb(out, static_cast<uint32_t>(name.size()));
+    out.insert(out.end(), name.begin(), name.end());
+    out.push_back(kind);
+    append_uleb(out, index);
+}
+
+/**
+ * @brief Rewrites `binary` so instantiation runs no guest code.
+ * @return Exports to call, in WAMR's order. A malformed module is left as is,
+ *         for the loader to reject.
+ */
+std::vector<const char*> defer_load_hooks(std::vector<uint8_t>& binary) {
+    constexpr size_t kHeaderSize = 8u;
+    constexpr uint8_t kFunctionKind = 0u;
+    struct Section {
+        uint8_t id;
+        size_t  begin; // payload
+        size_t  end;
+    };
+
+    std::vector<Section> sections;
+    const Section* exports = nullptr;
+    const Section* start = nullptr;
+    for (size_t pos = kHeaderSize; pos < binary.size();) {
+        const uint8_t id = binary[pos++];
+        uint32_t size = 0u;
+        if (!read_uleb(binary, pos, binary.size(), size) || size > binary.size() - pos) {
+            return {};
+        }
+        sections.push_back({id, pos, pos + size});
+        pos += size;
+    }
+    for (const Section& section : sections) {
+        if (section.id == kExportSectionId) {
+            if (exports != nullptr) {
+                return {};
+            }
+            exports = &section;
+        } else if (section.id == kStartSectionId) {
+            if (start != nullptr) {
+                return {};
+            }
+            start = &section;
+        }
+    }
+
+    uint32_t start_function = 0u;
+    if (start != nullptr) {
+        size_t pos = start->begin;
+        if (!read_uleb(binary, pos, start->end, start_function)) {
+            return {};
+        }
+    }
+
+    std::vector<uint8_t> entries;
+    uint32_t entry_count = 0u;
+    bool has_post_instantiate = false;
+    bool has_ctors = false;
+    if (exports != nullptr) {
+        size_t pos = exports->begin;
+        if (!read_uleb(binary, pos, exports->end, entry_count)) {
+            return {};
+        }
+        for (uint32_t i = 0u; i < entry_count; ++i) {
+            uint32_t length = 0u;
+            if (!read_uleb(binary, pos, exports->end, length) || length >= exports->end - pos) {
+                return {};
+            }
+            std::string_view name(reinterpret_cast<const char*>(binary.data()) + pos, length);
+            pos += length;
+            const uint8_t kind = binary[pos++];
+            uint32_t index = 0u;
+            if (!read_uleb(binary, pos, exports->end, index)) {
+                return {};
+            }
+            if (kind == kFunctionKind && name == "__post_instantiate") {
+                name = "meta.post_instantiate";
+                has_post_instantiate = true;
+            } else if (kind == kFunctionKind && name == "__wasm_call_ctors") {
+                name = "meta.call_ctors";
+                has_ctors = true;
+            }
+            append_export(entries, name, kind, index);
+        }
+    }
+    if (start == nullptr && !has_post_instantiate && !has_ctors) {
+        return {};
+    }
+
+    std::vector<const char*> hooks;
+    if (start != nullptr) {
+        append_export(entries, "meta.start", kFunctionKind, start_function);
+        ++entry_count;
+        hooks.push_back("meta.start");
+    }
+    if (has_post_instantiate) {
+        hooks.push_back("meta.post_instantiate");
+    }
+    if (has_ctors) {
+        hooks.push_back("meta.call_ctors");
+    }
+
+    std::vector<uint8_t> export_payload;
+    append_uleb(export_payload, entry_count);
+    export_payload.insert(export_payload.end(), entries.begin(), entries.end());
+
+    std::vector<uint8_t> out(binary.begin(), binary.begin() + kHeaderSize);
+    const auto emit = [&out](uint8_t id, const uint8_t* payload, size_t size) {
+        out.push_back(id);
+        append_uleb(out, static_cast<uint32_t>(size));
+        out.insert(out.end(), payload, payload + size);
+    };
+    for (const Section& section : sections) {
+        if (section.id == kStartSectionId) {
+            if (exports == nullptr) { // the new export section takes its place
+                emit(kExportSectionId, export_payload.data(), export_payload.size());
+            }
+        } else if (section.id == kExportSectionId) {
+            emit(kExportSectionId, export_payload.data(), export_payload.size());
+        } else {
+            emit(section.id, binary.data() + section.begin, section.end - section.begin);
+        }
+    }
+    binary = std::move(out);
+    return hooks;
+}
+
 // A faulting system usually fails on every step: log the first occurrence and
 // then only every Nth so it cannot flood the host's log callback.
 constexpr uint64_t kFaultLogInterval = 600u;
@@ -525,6 +686,10 @@ struct WasmRuntime::Impl {
 
         auto sys = std::make_unique<LoadedSystem>();
         sys->binary.assign(data, data + size);
+        std::vector<const char*> load_hooks;
+        if (pkg == Wasm_Module_Bytecode) {
+            load_hooks = defer_load_hooks(sys->binary);
+        }
 
         char err_buf[256] = {};
         sys->module = wasm_runtime_load(sys->binary.data(),
@@ -576,6 +741,21 @@ struct WasmRuntime::Impl {
         if (sys->memory == nullptr) {
             META_LOG_ERROR("wasm: module does not export default linear memory");
             return false;
+        }
+
+        for (const char* hook : load_hooks) {
+            wasm_function_inst_t fn = wasm_runtime_lookup_function(sys->inst, hook);
+            if (!check_func_signature(sys->inst, fn, {}, {})) {
+                continue; // WAMR ignores these unless they are () -> ()
+            }
+            if (!sys->call(fn, 0u, nullptr)) {
+                if (!sys->disabled) {
+                    const char* exc = wasm_runtime_get_exception(sys->inst);
+                    META_LOG_ERROR("wasm: load-time function '%s' trapped: %s", hook,
+                                   exc != nullptr ? exc : "unknown");
+                }
+                return false;
+            }
         }
 
         // Lookup and strictly validate required exports.
@@ -783,6 +963,7 @@ struct WasmRuntime::Impl {
                 // A stale or foreign-target .aot (or a build without AOT, e.g.
                 // iOS) must not take the system down when bytecode ships too.
                 std::vector<uint8_t> aot;
+                const log::ErrorsAsWarnings not_fatal_yet;
                 if (read_binary_file(aot_candidate, aot) &&
                     load_system_bytes(aot.data(), aot.size(), cfg)) {
                     return true;

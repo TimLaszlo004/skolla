@@ -19,6 +19,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <mutex>
 #include <limits>
 #include <new>
 #include <string>
@@ -243,6 +245,7 @@ struct ModuleSpec {
     std::vector<uint8_t> update_locals;
     Code                 update_body;
     std::vector<FuncDef> extra_funcs;
+    int32_t              start_func{-1}; // >= 0: start section
     int32_t              table_func{-1}; // >= 0: 1-slot funcref table holding this function
 };
 
@@ -378,6 +381,12 @@ std::vector<uint8_t> build_module(const ModuleSpec& spec) {
             }
         }
         push_section(mod, 7u, sec);
+    }
+
+    if (spec.start_func >= 0) {
+        std::vector<uint8_t> sec;
+        push_uleb(sec, static_cast<uint32_t>(spec.start_func));
+        push_section(mod, 8u, sec);
     }
 
     // Element section: table[0] = spec.table_func.
@@ -542,7 +551,7 @@ bool load_system(meta::MetaEngine& engine, const std::vector<uint8_t>& wasm,
 // Test 1: ABI & descriptor validation guards
 // ---------------------------------------------------------------------------
 void test_wasm_abi_and_validation_guards() {
-    std::printf("[1/27] WASM ABI & validation guards...\n");
+    std::printf("[1/30] WASM ABI & validation guards...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -622,7 +631,7 @@ void test_wasm_abi_and_validation_guards() {
 // Test 2: Bulk linear-memory gather/scatter & single-call invariant (1000 ents)
 // ---------------------------------------------------------------------------
 void test_bulk_gather_scatter_and_single_call_invariant() {
-    std::printf("[2/27] Bulk gather/scatter & single-call invariant (1000 entities)...\n");
+    std::printf("[2/30] Bulk gather/scatter & single-call invariant (1000 entities)...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -672,7 +681,7 @@ void test_bulk_gather_scatter_and_single_call_invariant() {
 // Test 3: Read-only vs read-write mask enforcement (halves scatter traffic)
 // ---------------------------------------------------------------------------
 void test_readonly_vs_readwrite_mask_enforcement() {
-    std::printf("[3/27] Read-only vs read-write mask enforcement...\n");
+    std::printf("[3/30] Read-only vs read-write mask enforcement...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -750,7 +759,7 @@ void test_readonly_vs_readwrite_mask_enforcement() {
 // Test 4: script_kind filtering & read-only WorldTransform observation
 // ---------------------------------------------------------------------------
 void test_script_kind_filtering_and_world_transform_readonly() {
-    std::printf("[4/27] script_kind filtering & read-only WorldTransform...\n");
+    std::printf("[4/30] script_kind filtering & read-only WorldTransform...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -800,7 +809,7 @@ void test_script_kind_filtering_and_world_transform_readonly() {
 // Test 5: Input & 6DOF pose bulk delivery into WASM linear memory
 // ---------------------------------------------------------------------------
 void test_input_and_pose_bulk_delivery() {
-    std::printf("[5/27] Input & 6DOF pose bulk delivery...\n");
+    std::printf("[5/30] Input & 6DOF pose bulk delivery...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -873,7 +882,7 @@ void test_input_and_pose_bulk_delivery() {
 // Test 6: Bulk command read-back (spawn, destroy, impulse, haptic, asset)
 // ---------------------------------------------------------------------------
 void test_bulk_command_readback() {
-    std::printf("[6/27] Bulk command read-back (spawn/destroy/impulse/haptic/asset)...\n");
+    std::printf("[6/30] Bulk command read-back (spawn/destroy/impulse/haptic/asset)...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1041,7 +1050,7 @@ void test_bulk_command_readback() {
 // Test 7: Fixed-timestep WASM system + 120 Hz render interpolation
 // ---------------------------------------------------------------------------
 void test_fixed_timestep_wasm_and_jolt_interpolation() {
-    std::printf("[7/27] Fixed-timestep WASM system + 120 Hz Jolt interpolation...\n");
+    std::printf("[7/30] Fixed-timestep WASM system + 120 Hz Jolt interpolation...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
     engine.set_fixed_timestep(1.0 / 60.0);
@@ -1091,7 +1100,7 @@ void test_fixed_timestep_wasm_and_jolt_interpolation() {
 //         fallback, priority inversion without false cycle, cycle rejection)
 // ---------------------------------------------------------------------------
 void test_dependency_graph_runtime_and_baked_fallback() {
-    std::printf("[8/27] Component-dependency graph (runtime + baked + cycle detection)...\n");
+    std::printf("[8/30] Component-dependency graph (runtime + baked + cycle detection)...\n");
     LogCapture logs;
 
     // Producer: writes ScriptData.f[0] = 42.0f
@@ -1281,7 +1290,7 @@ void test_dependency_graph_runtime_and_baked_fallback() {
 // Test 9: Trap containment & NaN sanitization
 // ---------------------------------------------------------------------------
 void test_trap_containment_and_nan_sanitization() {
-    std::printf("[9/27] WASM trap containment & NaN sanitization...\n");
+    std::printf("[9/30] WASM trap containment & NaN sanitization...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1327,7 +1336,7 @@ void test_trap_containment_and_nan_sanitization() {
 // Test 10: Guest internal memory.grow safety (linear memory relocation)
 // ---------------------------------------------------------------------------
 void test_guest_internal_memory_grow_safety() {
-    std::printf("[10/27] Guest internal memory.grow safety...\n");
+    std::printf("[10/30] Guest internal memory.grow safety...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1354,7 +1363,7 @@ void test_guest_internal_memory_grow_safety() {
 // Test 11: Static arena fast path (zero wasm_system_bind required)
 // ---------------------------------------------------------------------------
 void test_static_arena_zero_bind_path() {
-    std::printf("[11/27] Static arena zero-bind path...\n");
+    std::printf("[11/30] Static arena zero-bind path...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1384,7 +1393,7 @@ void test_static_arena_zero_bind_path() {
 // Test 12: Zero steady-state C++ heap allocations with active WASM system
 // ---------------------------------------------------------------------------
 void test_zero_steady_state_allocations() {
-    std::printf("[12/27] Zero steady-state heap allocations...\n");
+    std::printf("[12/30] Zero steady-state heap allocations...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1438,7 +1447,7 @@ void test_zero_steady_state_allocations() {
 // Test 13: Scene loader integration (wasm_system, wasm_graph, script) & rollback
 // ---------------------------------------------------------------------------
 void test_scene_loader_wasm_and_transactional_rollback() {
-    std::printf("[13/27] Scene loader WASM integration & transactional rollback...\n");
+    std::printf("[13/30] Scene loader WASM integration & transactional rollback...\n");
     LogCapture logs;
 
     const std::filesystem::path tmp_dir =
@@ -1504,7 +1513,7 @@ void test_scene_loader_wasm_and_transactional_rollback() {
 // Test 14: Dedicated SimulationWorker thread concurrency with WAMR + Jolt (TSan)
 // ---------------------------------------------------------------------------
 void test_async_sim_worker_with_wasm_concurrency() {
-    std::printf("[14/27] Async SimulationWorker + WAMR + Jolt concurrency...\n");
+    std::printf("[14/30] Async SimulationWorker + WAMR + Jolt concurrency...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1555,7 +1564,7 @@ void test_async_sim_worker_with_wasm_concurrency() {
 //          and 0-entity global input-spawner system
 // ---------------------------------------------------------------------------
 void test_lifecycle_hooks_guest_alloc_and_physics_velocity_sync() {
-    std::printf("[15/27] Lifecycle hooks, guest alloc, PhysicsBody scatter & 0-entity spawner...\n");
+    std::printf("[15/30] Lifecycle hooks, guest alloc, PhysicsBody scatter & 0-entity spawner...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1675,7 +1684,7 @@ void test_lifecycle_hooks_guest_alloc_and_physics_velocity_sync() {
 // Test 16: Fixed-step systems see every input event exactly once
 // ---------------------------------------------------------------------------
 void test_fixed_step_input_delivered_exactly_once() {
-    std::printf("[16/27] Fixed-step input & pose exactly-once delivery...\n");
+    std::printf("[16/30] Fixed-step input & pose exactly-once delivery...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1727,7 +1736,7 @@ void test_fixed_step_input_delivered_exactly_once() {
 // Test 17: A system that writes nothing must not perturb the simulation
 // ---------------------------------------------------------------------------
 void test_untouched_write_slices_do_not_perturb_physics() {
-    std::printf("[17/27] Untouched read-write slices leave physics bit-identical...\n");
+    std::printf("[17/30] Untouched read-write slices leave physics bit-identical...\n");
     LogCapture logs;
     meta::MetaEngine control(make_config(&logs));
     meta::MetaEngine scripted(make_config(&logs));
@@ -1772,7 +1781,7 @@ void test_untouched_write_slices_do_not_perturb_physics() {
 // Test 18: Angular velocity written by a system reaches the Jolt body
 // ---------------------------------------------------------------------------
 void test_angular_velocity_write_reaches_physics() {
-    std::printf("[18/27] PhysicsBody angular velocity write-back...\n");
+    std::printf("[18/30] PhysicsBody angular velocity write-back...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1803,7 +1812,7 @@ void test_angular_velocity_write_reaches_physics() {
 // Test 19: A failed arena reallocation must never leave a freed arena in use
 // ---------------------------------------------------------------------------
 void test_failed_arena_growth_keeps_a_live_arena() {
-    std::printf("[19/27] Failed arena growth never reuses freed guest memory...\n");
+    std::printf("[19/30] Failed arena growth never reuses freed guest memory...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1871,7 +1880,7 @@ void test_failed_arena_growth_keeps_a_live_arena() {
 // Test 20: call_indirect as emitted by LLVM 19+ (clang, rustc, zig)
 // ---------------------------------------------------------------------------
 void test_modern_toolchain_call_indirect_encoding() {
-    std::printf("[20/27] LLVM 19+ call_indirect encoding...\n");
+    std::printf("[20/30] LLVM 19+ call_indirect encoding...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1900,7 +1909,7 @@ void test_modern_toolchain_call_indirect_encoding() {
 // Test 21: Compiled Mode falls back to .wasm when the sibling .aot is unusable
 // ---------------------------------------------------------------------------
 void test_compiled_mode_unusable_aot_falls_back_to_bytecode() {
-    std::printf("[21/27] Compiled Mode .aot -> .wasm fallback...\n");
+    std::printf("[21/30] Compiled Mode .aot -> .wasm fallback...\n");
     LogCapture logs;
     const std::filesystem::path tmp_dir =
         test_dir("meta_phase3_aot_test");
@@ -1918,6 +1927,7 @@ void test_compiled_mode_unusable_aot_falls_back_to_bytecode() {
     meta::MetaEngine engine(cfg);
     CHECK(engine.load_wasm_system_file((tmp_dir / "sys.wasm").string()));
     CHECK(engine.wasm_stats().systems_loaded == 1u);
+    CHECK(logs.errors.load() == 0u); // a load that succeeds reports no error
     std::filesystem::remove_all(tmp_dir);
 }
 
@@ -1925,7 +1935,7 @@ void test_compiled_mode_unusable_aot_falls_back_to_bytecode() {
 // Test 22: Repeating faults are rate limited; unbakeable names are rejected
 // ---------------------------------------------------------------------------
 void test_fault_log_rate_limit_and_name_validation() {
-    std::printf("[22/27] Fault log rate limiting & system name validation...\n");
+    std::printf("[22/30] Fault log rate limiting & system name validation...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -1952,7 +1962,7 @@ void test_fault_log_rate_limit_and_name_validation() {
 // Test 23: A guest that never returns is stopped and disabled
 // ---------------------------------------------------------------------------
 void test_runaway_guest_is_terminated_and_disabled() {
-    std::printf("[23/27] Runaway guest is terminated, disabled, and the sim continues...\n");
+    std::printf("[23/30] Runaway guest is terminated, disabled, and the sim continues...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -2012,7 +2022,7 @@ void test_runaway_guest_is_terminated_and_disabled() {
 // Test 24: A trap is not sticky: the system runs again on the next step
 // ---------------------------------------------------------------------------
 void test_trap_is_not_sticky() {
-    std::printf("[24/27] A trapped system runs again next step...\n");
+    std::printf("[24/30] A trapped system runs again next step...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -2048,7 +2058,7 @@ void test_trap_is_not_sticky() {
 // Test 25: Out-of-bounds accesses and runaway recursion trap
 // ---------------------------------------------------------------------------
 void test_memory_and_stack_bounds() {
-    std::printf("[25/27] Out-of-bounds access & stack overflow are contained...\n");
+    std::printf("[25/30] Out-of-bounds access & stack overflow are contained...\n");
     LogCapture logs;
     meta::MetaEngine engine(make_config(&logs));
 
@@ -2096,7 +2106,7 @@ void test_memory_and_stack_bounds() {
 // Test 26: Only .aot files built by meta_aotc.py are loaded
 // ---------------------------------------------------------------------------
 void test_aot_requires_safety_marker() {
-    std::printf("[26/27] AOT modules require meta_aotc.py...\n");
+    std::printf("[26/30] AOT modules require meta_aotc.py...\n");
 #if defined(META_TEST_WAMRC)
     if (!g_aot) {
         return;
@@ -2135,7 +2145,7 @@ void test_aot_requires_safety_marker() {
 // Test 27: A system written in C and built with a stock clang toolchain
 // ---------------------------------------------------------------------------
 void test_clang_built_c_guest() {
-    std::printf("[27/27] clang-built C guest...\n");
+    std::printf("[27/30] clang-built C guest...\n");
 #if defined(META_TEST_C_GUEST)
     std::ifstream file(META_TEST_C_GUEST, std::ios::binary);
     const std::vector<uint8_t> wasm{std::istreambuf_iterator<char>(file),
@@ -2170,6 +2180,356 @@ void test_clang_built_c_guest() {
 #else
     std::printf("      skipped: no wasm-capable clang (META_WASM_CLANG)\n");
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// Runtime loading (plan "Interpreted Mode"): the host loads further projects,
+// each as its own engine instance, while others keep running. These tests use
+// only the six C-ABI functions, as a host does.
+// ---------------------------------------------------------------------------
+struct HostLog {
+    std::mutex                       mutex;
+    std::string                      text;
+    std::atomic<uint32_t>            errors{0};
+    std::function<void(const char*)> on_message; // set before the engine exists
+
+    static void callback(uint32_t level, const char* msg, void* ud) {
+        auto* self = static_cast<HostLog*>(ud);
+        if (level == META_LOG_LEVEL_ERROR) {
+            self->errors.fetch_add(1u);
+        }
+        {
+            std::lock_guard<std::mutex> lock(self->mutex);
+            self->text.append(msg).push_back('\n');
+        }
+        if (self->on_message) {
+            self->on_message(msg);
+        }
+    }
+
+    bool mentions(const char* needle) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return text.find(needle) != std::string::npos;
+    }
+};
+
+/** @brief Writes `<tmp>/<dir>/meta_scene.txt` plus its WASM system. */
+std::string write_project(const char* dir, const std::vector<uint8_t>& wasm, float speed,
+                          const std::string& asset, const std::string& system_options = {}) {
+    const std::filesystem::path root = test_dir(dir);
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "systems");
+    write_file(root / "systems" / "main.wasm", wasm);
+#if defined(META_TEST_WAMRC)
+    if (g_aot) {
+        write_file(root / "systems" / "main.aot", compile_aot(wasm));
+    }
+#endif
+    std::ofstream(root / "meta_scene.txt")
+        << "asset 1 " << asset << "\n"
+        << "wasm_system systems/main.wasm " << system_options << "\n"
+        << "entity Mover pos 0 0 0 asset 1 script 1 script_f 0 " << speed << "\n"
+        << "entity Crate pos 3 5 0 asset 1 body dynamic\n"
+        << "entity Floor pos -3 -1 0 asset 1 collider box 10 1 10\n";
+    return root.string();
+}
+
+MetaEngineConfig host_config(const std::string& root, HostLog& log,
+                             uint32_t flags = META_CONFIG_NONE) {
+    MetaEngineConfig cfg{};
+    cfg.abi_version = META_ENGINE_ABI_VERSION;
+    cfg.struct_size = static_cast<uint32_t>(sizeof(cfg));
+    cfg.project_root_path = root.c_str();
+    cfg.is_compiled_mode = g_aot ? 1u : 0u; // AOT mode: load the .aot siblings
+    cfg.flags = flags;
+    cfg.log_callback = &HostLog::callback;
+    cfg.log_user_data = &log;
+    return cfg;
+}
+
+constexpr float kFrame = 1.0f / 60.0f;
+
+MetaFrameSnapshot step_and_poll(void* engine) {
+    MetaFrameSnapshot snap{};
+    CHECK(meta_engine_step(engine, kFrame) == META_OK);
+    CHECK(meta_engine_swap_and_poll(engine, &snap) == META_OK);
+    return snap;
+}
+
+/** @brief Height of the Mover (the only entity at x = 0). */
+float mover_height(const MetaFrameSnapshot& snap) {
+    for (uint32_t i = 0u; i < snap.transform_count; ++i) {
+        if (snap.transforms[i].px == 0.0f) {
+            return snap.transforms[i].py;
+        }
+    }
+    return std::numeric_limits<float>::quiet_NaN();
+}
+
+uint32_t count_commands(const MetaFrameSnapshot& snap, uint32_t type) {
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < snap.command_count; ++i) {
+        n += snap.commands[i].type == type ? 1u : 0u;
+    }
+    return n;
+}
+
+/**
+ * @brief Loads a project on a loader thread while `frame()` keeps running on
+ *        this one. Returns the new engine.
+ */
+template <typename Frame>
+void* load_while_running(const MetaEngineConfig& cfg, Frame&& frame) {
+    std::atomic<bool> loaded{false};
+    void* engine = nullptr;
+    std::thread loader([&] {
+        engine = meta_engine_create(&cfg);
+        loaded.store(true, std::memory_order_release);
+    });
+    while (!loaded.load(std::memory_order_acquire)) {
+        frame();
+    }
+    loader.join();
+    return engine;
+}
+
+/** @brief Parks the loading thread until `frames` advances: proves no blocking. */
+void require_progress_during_load(HostLog& log, const char* at_message,
+                                  const std::atomic<uint64_t>& frames,
+                                  std::atomic<bool>& progressed) {
+    log.on_message = [&frames, &progressed, at_message](const char* msg) {
+        if (std::strstr(msg, at_message) == nullptr) {
+            return;
+        }
+        const uint64_t start = frames.load();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (frames.load() < start + 10u && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        progressed.store(frames.load() >= start + 10u);
+    };
+}
+
+void test_runtime_load_while_another_engine_runs() {
+    std::printf("[28/30] Loading a project while another one runs...\n");
+    HostLog log_a;
+    HostLog log_b;
+    HostLog log_control;
+    const std::string dir_a =
+        write_project("meta_rt_a", build_velocity_integrator_wasm("MoverA"), 1.0f, "a.glb");
+    const std::string dir_b =
+        write_project("meta_rt_b", build_velocity_integrator_wasm("MoverB"), 2.0f, "b.glb");
+
+    const MetaEngineConfig cfg_a = host_config(dir_a, log_a);
+    const MetaEngineConfig cfg_b = host_config(dir_b, log_b);
+    const MetaEngineConfig cfg_control = host_config(dir_a, log_control);
+    void* a = meta_engine_create(&cfg_a);
+    void* control = meta_engine_create(&cfg_control); // never shares a moment with B
+
+    std::atomic<uint64_t> frames{0};
+    uint32_t mismatches = 0u;
+    float a_expected = 0.0f; // the guest adds speed * dt once per step
+    float a_height = 0.0f;
+    const auto frame = [&] {
+        const MetaFrameSnapshot sa = step_and_poll(a);
+        const MetaFrameSnapshot sc = step_and_poll(control);
+        a_height = mover_height(sa);
+        if (sa.transform_count != 3u || sc.transform_count != 3u ||
+            std::memcmp(sa.transforms, sc.transforms, 3u * sizeof(MetaRenderTransform)) != 0) {
+            ++mismatches;
+        }
+        a_expected += kFrame;
+        frames.fetch_add(1u);
+    };
+    frame();
+
+    std::atomic<bool> progressed{false};
+    require_progress_during_load(log_b, "system 'MoverB'", frames, progressed);
+    void* b = load_while_running(cfg_b, frame);
+    log_b.on_message = nullptr;
+    CHECK(b != nullptr);
+    CHECK(progressed.load()); // A kept stepping while B was mid-load
+
+    // B announces itself on its first step, with its own handles and assets.
+    MetaFrameSnapshot sb = step_and_poll(b);
+    CHECK(count_commands(sb, META_CMD_REGISTER_ASSET) == 1u);
+    CHECK(count_commands(sb, META_CMD_INSTANTIATE) == 3u);
+    for (uint32_t i = 0u; i < sb.command_count; ++i) {
+        if (sb.commands[i].type == META_CMD_REGISTER_ASSET) {
+            CHECK(std::strcmp(sb.string_arena + sb.commands[i].payload, "b.glb") == 0);
+        } else if (sb.commands[i].type == META_CMD_INSTANTIATE) {
+            CHECK(sb.commands[i].handle_id >= 1u && sb.commands[i].handle_id <= 3u);
+        }
+    }
+    float b_expected = 2.0f * kFrame;
+    for (int i = 0; i < 9; ++i) {
+        frame();
+        sb = step_and_poll(b);
+        b_expected += 2.0f * kFrame;
+    }
+    CHECK(mismatches == 0u); // loading and running B did not perturb A
+    CHECK(a_height == a_expected);
+    CHECK(mover_height(sb) == b_expected);
+
+    // Each callback hears its own engine only.
+    CHECK(log_a.mentions("MoverA") && !log_a.mentions("MoverB"));
+    CHECK(log_b.mentions("MoverB") && !log_b.mentions("MoverA"));
+    const MetaInputEvent ev{};
+    CHECK(meta_engine_push_input(a, &ev, 1u, 16u) == META_ERR_ABI_MISMATCH);
+    CHECK(log_a.errors.load() == 1u);
+    CHECK(log_b.errors.load() == 0u);
+
+    // Unload and reload the second project, on a loader thread, repeatedly.
+    for (int round = 0; round < 3; ++round) {
+        std::thread unloader([b] { meta_engine_destroy(b); });
+        frame();
+        unloader.join();
+        b = load_while_running(cfg_b, frame);
+        CHECK(b != nullptr);
+        sb = step_and_poll(b);
+        CHECK(sb.transform_count == 3u);
+        CHECK(count_commands(sb, META_CMD_INSTANTIATE) == 3u);
+    }
+    CHECK(mismatches == 0u);
+
+    // The first engine may also go first; the second one keeps working.
+    meta_engine_destroy(a);
+    meta_engine_destroy(control);
+    const float before = mover_height(step_and_poll(b));
+    CHECK_NEAR(mover_height(step_and_poll(b)) - before, 2.0f * kFrame, 1e-5f);
+    CHECK(log_b.errors.load() == 0u);
+    meta_engine_destroy(b);
+}
+
+void test_runtime_load_beside_a_sim_worker() {
+    std::printf("[29/30] Loading a project beside a sim worker engine...\n");
+    HostLog log_a;
+    HostLog log_b;
+    const std::string dir_a =
+        write_project("meta_rt_wa", build_velocity_integrator_wasm("WorkerA"), 1.0f, "a.glb");
+    const std::string dir_b =
+        write_project("meta_rt_wb", build_velocity_integrator_wasm("WorkerB"), 2.0f, "b.glb");
+
+    const MetaEngineConfig cfg_a = host_config(dir_a, log_a, META_CONFIG_ASYNC_SIM_THREAD);
+    const MetaEngineConfig cfg_b = host_config(dir_b, log_b, META_CONFIG_ASYNC_SIM_THREAD);
+    void* a = meta_engine_create(&cfg_a);
+
+    std::atomic<uint64_t> frames{0};
+    std::atomic<bool> progressed{false};
+    const auto poll_a = [&] {
+        MetaFrameSnapshot snap{};
+        CHECK(meta_engine_swap_and_poll(a, &snap) == META_OK);
+        frames.store(snap.frame_index);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    };
+    require_progress_during_load(log_b, "system 'WorkerB'", frames, progressed);
+    void* b = load_while_running(cfg_b, poll_a);
+    log_b.on_message = nullptr;
+    CHECK(b != nullptr);
+    CHECK(progressed.load());
+
+    MetaFrameSnapshot sb{};
+    uint32_t instantiated = 0u;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (sb.frame_index < 5u && std::chrono::steady_clock::now() < deadline) {
+        poll_a();
+        CHECK(meta_engine_swap_and_poll(b, &sb) == META_OK);
+        instantiated += count_commands(sb, META_CMD_INSTANTIATE);
+    }
+    CHECK(sb.frame_index >= 5u);
+    CHECK(instantiated == 3u);
+    CHECK(!log_a.mentions("WorkerB") && !log_b.mentions("WorkerA"));
+    CHECK(log_a.errors.load() == 0u && log_b.errors.load() == 0u);
+    meta_engine_destroy(b);
+    meta_engine_destroy(a);
+}
+
+/** @brief sd[0].u0 = value left by start function then static constructor. */
+std::vector<uint8_t> build_hooked_wasm(bool hang_in_start, bool hang_in_ctors) {
+    ModuleSpec s{};
+    s.desc = make_desc("Hooked", META_WASM_COMP_SCRIPT_DATA, META_WASM_COMP_SCRIPT_DATA);
+    s.update_locals = {kI32};
+    Code& c = s.update_body;
+    c.global_get(0u); c.i32_load(24u); c.local_set(2u);
+    c.local_get(2u); c.i32_const(20); c.i32_load(0u); c.i32_store(8u);
+
+    FuncDef start; // function 3: mem[16] = 7
+    if (hang_in_start) {
+        start.body.loop(); start.body.br(0u); start.body.end();
+    }
+    start.body.i32_const(16); start.body.i32_const(7); start.body.i32_store(0u);
+    s.extra_funcs.push_back(std::move(start));
+    s.start_func = 3;
+
+    FuncDef ctors; // mem[20] = mem[16] + 1
+    ctors.export_name = "__wasm_call_ctors";
+    if (hang_in_ctors) {
+        ctors.body.loop(); ctors.body.br(0u); ctors.body.end();
+    }
+    ctors.body.i32_const(20); ctors.body.i32_const(16); ctors.body.i32_load(0u);
+    ctors.body.i32_const(1); ctors.body.i32_add(); ctors.body.i32_store(0u);
+    s.extra_funcs.push_back(std::move(ctors));
+    return build_module(s);
+}
+
+void test_runtime_load_of_broken_or_hanging_projects() {
+    std::printf("[30/30] Broken or hanging projects cannot disturb a running one...\n");
+
+    // Well-behaved load-time code still runs, start function first.
+    {
+        LogCapture logs;
+        meta::MetaEngine engine(make_config(&logs));
+        CHECK(load_system(engine, build_hooked_wasm(false, false)));
+        const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
+        engine.registry().emplace<meta::ScriptData>(e);
+        CHECK(engine.step(kFrame) == META_OK);
+        CHECK(engine.registry().get<meta::ScriptData>(e).u0 == 8u);
+        CHECK(logs.errors.load() == 0u);
+    }
+
+    ModuleSpec spin_init{};
+    spin_init.desc = make_desc("SpinInit", 0u, 0u);
+    FuncDef init_fn;
+    init_fn.export_name = "wasm_system_init";
+    init_fn.body.loop(); init_fn.body.br(0u); init_fn.body.end();
+    spin_init.extra_funcs.push_back(std::move(init_fn));
+
+    const std::string budget = "instruction_budget 1000000";
+    const std::string projects[] = {
+        write_project("meta_rt_bad_module", {0x00u, 0x61u, 0x73u, 0x6Du}, 1.0f, "x.glb"),
+        write_project("meta_rt_spin_init", build_module(spin_init), 1.0f, "x.glb", budget),
+        write_project("meta_rt_spin_start", build_hooked_wasm(true, false), 1.0f, "x.glb", budget),
+        write_project("meta_rt_spin_ctors", build_hooked_wasm(false, true), 1.0f, "x.glb", budget),
+    };
+
+    HostLog log_a;
+    const std::string dir_a =
+        write_project("meta_rt_good", build_velocity_integrator_wasm("Good"), 1.0f, "a.glb");
+    const MetaEngineConfig cfg_a = host_config(dir_a, log_a);
+    void* a = meta_engine_create(&cfg_a);
+    float a_expected = 0.0f; // the guest adds speed * dt once per step
+    float a_height = 0.0f;
+    const auto frame = [&] {
+        a_height = mover_height(step_and_poll(a));
+        a_expected += kFrame;
+    };
+
+    for (const std::string& dir : projects) {
+        HostLog log_bad;
+        const MetaEngineConfig cfg = host_config(dir, log_bad);
+        void* bad = load_while_running(cfg, frame);
+        // The handle is valid but empty; the errors tell the host the load failed.
+        CHECK(bad != nullptr);
+        CHECK(log_bad.errors.load() > 0u);
+        const MetaFrameSnapshot snap = step_and_poll(bad);
+        CHECK(snap.transform_count == 0u);
+        CHECK(snap.command_count == 0u);
+        meta_engine_destroy(bad);
+    }
+    frame();
+    CHECK(log_a.errors.load() == 0u);
+    CHECK(a_height == a_expected);
+    meta_engine_destroy(a);
 }
 
 } // namespace
@@ -2211,9 +2571,12 @@ int main(int argc, char** argv) {
     test_memory_and_stack_bounds();
     test_aot_requires_safety_marker();
     test_clang_built_c_guest();
+    test_runtime_load_while_another_engine_runs();
+    test_runtime_load_beside_a_sim_worker();
+    test_runtime_load_of_broken_or_hanging_projects();
 
     if (g_failures == 0) {
-        std::printf("=== ALL 27 PHASE 3 TESTS PASSED ===\n");
+        std::printf("=== ALL 30 PHASE 3 TESTS PASSED ===\n");
         return 0;
     }
     std::fprintf(stderr, "=== PHASE 3 FAILED (%d checks) ===\n", g_failures);

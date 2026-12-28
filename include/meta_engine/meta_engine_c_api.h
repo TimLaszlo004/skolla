@@ -135,10 +135,12 @@ typedef enum MetaLogLevel {
  *                   of the callback).
  * @param user_data  Opaque pointer supplied in MetaEngineConfig::log_user_data.
  *
- * @note Thread-safety: may be invoked from the main, simulation, or input
- *       producer thread; the callback must be thread-safe and must not throw.
- * @note Routing is process-global: with several engines, messages go to the
- *       most recently registered callback, whichever engine produced them.
+ * @note Thread-safety: may be invoked from any thread that calls into the
+ *       engine (including the thread loading it in meta_engine_create) and from
+ *       its simulation worker; the callback must be thread-safe and not throw.
+ * @note Routing: messages from an engine go to that engine's callback (stderr
+ *       if it has none). Messages tied to no engine, such as NULL-handle
+ *       misuse, go to the most recently registered callback.
  * @note No engine lock is held during the call. A message logged from inside
  *       the callback goes to stderr instead of re-entering it.
  * @note meta_engine_destroy() waits for calls running on other threads, so do
@@ -359,7 +361,13 @@ META_STATIC_ASSERT(sizeof(MetaFrameSnapshot) == 8 * sizeof(void*) + 40,
  * @return Opaque engine handle, or NULL on ABI mismatch / allocation failure.
  *         Caller owns the handle and must release it with meta_engine_destroy().
  *
- * @note Thread-safety: main thread only.
+ * @note Thread-safety: any thread. Engines are independent, so one may be
+ *       created (e.g. on a loader thread, to add a project at runtime) while
+ *       others are stepped and polled. Hand the handle to its stepping thread
+ *       with the usual synchronisation (thread join, future, ...).
+ * @note A project that fails to load still yields a handle, of an empty engine;
+ *       the failure is reported as error-level messages during this call.
+ * @note Render handles and asset ids are per engine.
  * @note Memory ownership: heap-allocated internally; caller holds opaque handle.
  */
 META_API void* meta_engine_create(const MetaEngineConfig* config) META_NOEXCEPT;
@@ -370,7 +378,8 @@ META_API void* meta_engine_create(const MetaEngineConfig* config) META_NOEXCEPT;
  * Safe to call with a NULL handle (no-op). All previously returned snapshot
  * pointers become invalid immediately.
  *
- * @note Thread-safety: main thread only; must not race with any other call.
+ * @note Thread-safety: any thread; must not race with other calls on the same
+ *       engine. Calls on other engines may run concurrently.
  */
 META_API void meta_engine_destroy(void* engine) META_NOEXCEPT;
 

@@ -37,6 +37,11 @@ struct ActiveCall {
 };
 thread_local const ActiveCall* t_active_call = nullptr;
 
+// Innermost engine this thread is running; null outside any engine.
+thread_local const SinkContext* t_context = nullptr;
+
+thread_local bool t_errors_as_warnings = false;
+
 bool inside_callback(MetaLogCallback callback, void* user_data) noexcept {
     for (const ActiveCall* call = t_active_call; call != nullptr; call = call->outer) {
         if (call->callback == callback && call->user_data == user_data) {
@@ -54,13 +59,32 @@ void invoke(MetaLogCallback callback, void* user_data, const Sink* sink, MetaLog
     t_active_call = call.outer;
 }
 
+} // namespace
+
+struct SinkRouting {
+    /** @brief The sink for a message logged now. Call with g_sink_mutex held. */
+    static std::shared_ptr<Sink> target() noexcept {
+        std::shared_ptr<Sink> sink;
+        if (t_context != nullptr) {
+            sink = t_context->sink_;
+        } else if (!g_sinks.empty()) {
+            sink = g_sinks.back();
+        }
+        if (sink && (sink->refcount == 0u || inside_callback(sink->callback, sink->user_data))) {
+            sink.reset();
+        }
+        return sink;
+    }
+};
+
+namespace {
+
 void dispatch(MetaLogLevel level, const char* message) noexcept {
     std::shared_ptr<Sink> sink;
     {
         std::lock_guard<std::mutex> lock(g_sink_mutex);
-        if (!g_sinks.empty() &&
-            !inside_callback(g_sinks.back()->callback, g_sinks.back()->user_data)) {
-            sink = g_sinks.back();
+        sink = SinkRouting::target();
+        if (sink) {
             ++sink->running;
         }
     }
@@ -135,7 +159,27 @@ ScopedSink::~ScopedSink() {
     g_call_finished.wait(lock, [&] { return sink_->running == own_calls; });
 }
 
+SinkContext::SinkContext(const ScopedSink& engine_sink) noexcept
+    : sink_(engine_sink.sink_), outer_(t_context) {
+    t_context = this;
+}
+
+SinkContext::~SinkContext() {
+    t_context = outer_;
+}
+
+ErrorsAsWarnings::ErrorsAsWarnings() noexcept : previous_(t_errors_as_warnings) {
+    t_errors_as_warnings = true;
+}
+
+ErrorsAsWarnings::~ErrorsAsWarnings() {
+    t_errors_as_warnings = previous_;
+}
+
 void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) noexcept {
+    if (t_errors_as_warnings && level == META_LOG_LEVEL_ERROR) {
+        level = META_LOG_LEVEL_WARN;
+    }
     char formatted[640];
     va_list args;
     va_start(args, fmt);

@@ -99,6 +99,7 @@ META_API MetaResult meta_engine_push_input(void* engine, const void* input_event
         META_LOG_WARN("meta_engine_push_input: null engine handle; %u events ignored", count);
         return META_ERR_INVALID_ARGUMENT;
     }
+    const meta::log::SinkContext log_context(static_cast<MetaEngine*>(engine)->log_sink());
     if (event_stride != static_cast<uint32_t>(sizeof(MetaInputEvent))) {
         META_LOG_ERROR("meta_engine_push_input: stride mismatch (host=%u, expected=%zu)",
                        event_stride, sizeof(MetaInputEvent));
@@ -127,6 +128,7 @@ META_API MetaResult meta_engine_push_poses(void* engine, const void* pose_events
         META_LOG_WARN("meta_engine_push_poses: null engine handle; %u poses ignored", count);
         return META_ERR_INVALID_ARGUMENT;
     }
+    const meta::log::SinkContext log_context(static_cast<MetaEngine*>(engine)->log_sink());
     if (event_stride != static_cast<uint32_t>(sizeof(MetaPoseEvent))) {
         META_LOG_ERROR("meta_engine_push_poses: stride mismatch (host=%u, expected=%zu)",
                        event_stride, sizeof(MetaPoseEvent));
@@ -154,6 +156,7 @@ META_API MetaResult meta_engine_step(void* engine, float delta_time) noexcept {
         META_LOG_WARN("meta_engine_step: null engine handle ignored");
         return META_ERR_INVALID_ARGUMENT;
     }
+    const meta::log::SinkContext log_context(static_cast<MetaEngine*>(engine)->log_sink());
     try {
         return static_cast<MetaEngine*>(engine)->step(delta_time);
     } catch (const std::bad_alloc&) {
@@ -174,6 +177,7 @@ META_API MetaResult meta_engine_swap_and_poll(void* engine,
         META_LOG_WARN("meta_engine_swap_and_poll: null engine handle ignored");
         return META_ERR_INVALID_ARGUMENT;
     }
+    const meta::log::SinkContext log_context(static_cast<MetaEngine*>(engine)->log_sink());
     if (out_snapshot == nullptr) {
         META_LOG_WARN("meta_engine_swap_and_poll: null out_snapshot ignored");
         return META_ERR_INVALID_ARGUMENT;
