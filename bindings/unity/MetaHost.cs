@@ -107,6 +107,9 @@ namespace MetaEngine
         public MetaHost(string projectRoot, bool compiledMode, bool asyncSimThread = false)
         {
             ValidateAbiSizes();
+#if UNITY_WEBGL && !UNITY_EDITOR
+            asyncSimThread = false; // the WebGL plugin has no threads: step in Frame()
+#endif
             _asyncSimThread = asyncSimThread;
 
             IntPtr rootPtr = IntPtr.Zero;

@@ -58,6 +58,13 @@ META_API void* meta_engine_create(const MetaEngineConfig* config) noexcept {
                            config->flags);
         return nullptr;
     }
+    if (META_HAS_THREADS == 0 &&
+        (config->flags & static_cast<uint32_t>(META_CONFIG_ASYNC_SIM_THREAD)) != 0u) {
+        meta::log::emit_to(cb, cb_ud, META_LOG_LEVEL_ERROR, __FILE__, __LINE__,
+                           "meta_engine_create: META_CONFIG_ASYNC_SIM_THREAD needs threads, "
+                           "which this platform does not have");
+        return nullptr;
+    }
     try {
         return new MetaEngine(*config);
     } catch (const std::bad_alloc&) {

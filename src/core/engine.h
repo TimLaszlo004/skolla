@@ -117,11 +117,20 @@ public:
      */
     void enable_physics(const physics::PhysicsWorldConfig& config = {});
 
+    /** @brief Sets Jolt capacities. Only effective before the PhysicsWorld exists. */
+    void set_physics_limits(uint32_t max_bodies, uint32_t max_body_pairs,
+                            uint32_t max_contact_constraints);
+
     /*
      * Physics behaviour notes:
      *  - Dynamic bodies are simulated in world space: moving a parent does not
      *    drag them (teleport_body() on the parent does carry them).
      *  - Static and Kinematic bodies follow their hierarchy parent.
+     *  - A solid Static collider below a Dynamic body is part of that body's
+     *    compound shape: hits on it move the body, and RigidBody::mass is the
+     *    total. It uses the body's friction and restitution.
+     *  - Kinematic bodies and sensors below a Dynamic body stay separate: they
+     *    never collide with it and add no mass or shape to it.
      *  - Kinematic bodies moved inside the fixed-step callback are
      *    interpolated; moved between steps (per frame) they render as written.
      *  - None of these calls are safe while the simulation worker is running,
@@ -223,6 +232,9 @@ private:
     MetaResult step_internal_(float delta_time);
     void ensure_physics_world_();
     void run_fixed_physics_step_(float fixed_dt);
+    void sync_bodies_(); // composition, spawns, compound shapes
+    void spawn_body_now_(entt::entity entity);
+    void mark_composition_dirty_(entt::entity entity);
     void on_destroy_physics_handle_(entt::registry& reg, entt::entity e) noexcept;
     void flatten_renderables_(SnapshotManager::FrameBuffer& buffer);
     void try_load_project_scene_();
@@ -237,6 +249,7 @@ private:
 
     physics::PhysicsWorldConfig            physics_config_{};
     std::unique_ptr<physics::PhysicsWorld> physics_world_;
+    bool composition_dirty_{false}; // hierarchy or body types changed
 
     entt::registry registry_;
     std::vector<entt::entity> traversal_scratch_;

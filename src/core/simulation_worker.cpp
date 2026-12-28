@@ -22,6 +22,10 @@ SimulationWorker::~SimulationWorker() {
 }
 
 bool SimulationWorker::start(StepCallback step_cb, double target_hz) {
+    if (META_HAS_THREADS == 0) {
+        META_LOG_WARN("SimulationWorker::start: this platform has no threads");
+        return false;
+    }
     if (!step_cb || !std::isfinite(target_hz) || target_hz <= 0.0 || target_hz > 1000.0) {
         META_LOG_WARN("SimulationWorker::start rejected invalid callback or target_hz=%f",
                       target_hz);

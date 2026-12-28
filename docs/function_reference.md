@@ -152,7 +152,7 @@ internal C++ symbols hidden).
 * `swap_and_poll(out)` — acquires latest snapshot and drains durable commands.
 * Internal authoring & physics API: `create_entity`, `attach`, `detach`,
   `destroy_entity`, `set_local_transform`, `register_asset`, `unregister_asset`,
-  `emit_haptic`, `enable_physics`, `add_rigid_body`, `apply_impulse`,
+  `emit_haptic`, `enable_physics`, `set_physics_limits`, `add_rigid_body`, `apply_impulse`,
   `apply_force`, `set_linear_velocity`, `teleport_body`, `set_gravity`,
   `set_fixed_timestep`, `set_interpolation_enabled`, `set_fixed_step_callback`,
   `physics_stats`, `start_sim_worker`, `stop_sim_worker`, and race-free
@@ -169,6 +169,10 @@ internal C++ symbols hidden).
   `PrevLocalTransform`, `RenderPose`, `HierarchyNode`,
   `Renderable`, `RenderHandle`, `BodyMotionType`, `ColliderShapeType`,
   `Collider`, `RigidBody`, `PhysicsBodyHandle`, `DemoWave`, `DemoOrbit`.
+* Physics tags that limit per-tick passes to what can have changed:
+  `CompoundPart`, `CompoundRebuildTag`, `CompoundMovedTag`,
+  `StaticBodyTag`, `KinematicBodyTag`, `CarriedBodyTag`, `SpawnPendingTag`,
+  `TeleportPendingTag`, `MovedBodyTag`.
 
 ### `hierarchy.h` / `hierarchy.cpp`
 
@@ -178,20 +182,26 @@ internal C++ symbols hidden).
 * `unlink_from_parent(registry, child)` — splices `child` out of parent and
   sibling links (used before re-parenting and `destroy_entity`).
 * `detach_child(registry, child)` — unlinks and restores `RootTag`.
-* `collect_subtree(registry, entity, out)` — iterative subtree gather.
+* `has_children(registry, entity)` / `collect_subtree(registry, entity, out)` —
+  child test and iterative subtree gather.
 * `update_world_transforms(registry, scratch)` — iterates `RootTag` view;
   childless roots finish in a direct copy fast path, while trees propagate via
   iterative DFS with zero per-frame allocation.
 * Spawned Dynamic bodies keep their Jolt-owned `WorldTransform` during
   propagation; their `LocalTransform` is derived from it.
+* `resolve_world_transform(registry, entity, scratch)` — current world
+  transform of one entity from its ancestor chain, for use between steps
+  (`teleport_body`, early spawn in `apply_impulse` / `apply_force`).
+* `update_moved_body_subtrees(registry, scratch)` — after a physics step,
+  propagates only below the Dynamic bodies tagged `MovedBodyTag`.
 * `snapshot_previous_transforms(registry, scratch)` — per fixed tick: captures
-  `WorldTransform -> PrevWorldTransform` for bodies and
-  `LocalTransform -> PrevLocalTransform` for their descendants.
+  `WorldTransform -> PrevWorldTransform` for bodies that moved and
+  `LocalTransform -> PrevLocalTransform` for non-Dynamic descendants of bodies.
 * `commit_fixed_step_locals` / `snap_externally_changed_locals` — separate
   in-tick writes (interpolated) from between-tick writes (shown immediately).
 * `build_render_poses(registry, alpha, scratch)` — rebuilds `RenderPose`:
-  bodies interpolate `Prev -> World`; descendants compose from the
-  interpolated parent.
+  moved bodies interpolate `Prev -> World`; descendants (including carried
+  Kinematic bodies) compose from the parent's pose.
 * `sync_subtree_teleport(registry, root, scratch)` — snaps `WorldTransform` and
   `PrevWorldTransform` across a subtree on teleport.
 
@@ -203,14 +213,28 @@ internal C++ symbols hidden).
 
 * pImpl-isolated `PhysicsWorld` (zero Jolt headers exposed to engine/ECS/tests)
   with process-wide ref-counted `JoltGlobalGuard`, `NonMoving`/`Moving` object
-  and broadphase layers, `MetaTempAllocator` (10 MB pre-allocated stack arena
-  with graceful fallback counter), `JobSystemThreadPool` / single-threaded job
-  system, and atomic `MetaContactListener`.
-* `sync_spawns`, `snapshot_kinematic_prev_transforms`, `apply_pose_changes`
-  (teleports + moved Static bodies), `track_kinematic_motion`, `sync_from_ecs`
-  (`MoveKinematic` + broadphase optimize), `step`, `sync_to_ecs`,
-  `destroy_body` (destroy, teleport, and gravity changes wake sleepers), `apply_impulse`, `apply_force`, `set_linear_velocity`,
-  `set_body_transform`, `set_gravity`, and `stats`.
+  and broadphase layers, `MetaTempAllocator` (pre-allocated stack arena sized
+  from `max_contact_constraints`, with graceful fallback counter),
+  `JobSystemThreadPool` / single-threaded job system, a shared shape cache,
+  `MetaSleepListener`, `MetaCarrierGroupFilter`, and an opt-in
+  `MetaContactListener` (`collect_contact_stats`).
+* `sync_spawns` (batched body creation, or a single entity; sets `LinearCast`
+  for `continuous_collision`), `refresh_composition`, `update_compounds`,
+  `apply_pose_changes` (teleports + moved Static bodies),
+  `track_kinematic_motion`, `sync_from_ecs` (`MoveKinematic` + broadphase
+  optimize), `step` (rate-limited capacity warning), `sync_to_ecs` (awake and
+  just-slept bodies only), `destroy_body` (destroy, teleport, and gravity
+  changes wake sleepers), `apply_impulse`, `apply_force`,
+  `set_linear_velocity`, `set_body_transform`, `set_gravity`, and `stats`.
+* A solid Static collider below a Dynamic body becomes a `CompoundPart`: a sub
+  shape of that body's `MutableCompoundShape`, rebuilt when parts come or go and
+  modified in place when they move relative to the body.
+* A Kinematic body or sensor below a Dynamic one is *carried*: it never
+  collides with that ancestor, collides with everything else, and adds no mass
+  or shape to the ancestor.
+* Frame driven Kinematic bodies move `fixed_dt / accumulator` of the way from
+  their Jolt pose to `WorldTransform` each tick, giving the true velocity at any
+  host frame rate.
 
 ---
 

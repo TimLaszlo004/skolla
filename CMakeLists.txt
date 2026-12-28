@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
+
+# Lowest iOS that Unity 6 and std::filesystem support. Must precede project().
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0 CACHE STRING "Minimum iOS version")
+endif()
+
 project(meta_game_engine VERSION 0.2.0 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
@@ -15,6 +21,19 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 option(META_ENABLE_ASAN "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
 option(META_ENABLE_TSAN "Build with ThreadSanitizer" OFF)
+
+# iOS and WebGL cannot load a shared library: Unity links the plugin into the
+# player and imports it from "__Internal".
+set(META_STATIC_DEFAULT OFF)
+if(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(META_STATIC_DEFAULT ON)
+endif()
+option(META_BUILD_STATIC "Build one static library (static/libmeta_engine.a) instead of the shared one"
+    ${META_STATIC_DEFAULT})
+# Emscripten: deliberately no exception flags. Objects without them link into a
+# Unity player whatever its exception mode (JS and wasm exceptions do not mix).
+# A C++ exception then aborts instead of returning a MetaResult; the only likely
+# one is out of memory, which aborts a Unity WebGL player anyway.
 
 # ---------------------------------------------------------------------------
 # Dependencies (declarative FetchContent, no manual Makefile editing).
@@ -37,9 +56,27 @@ set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
 set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
-set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+option(META_ENABLE_LTO "Link-time optimization in Release builds" ON)
+if(META_BUILD_STATIC)
+    set(META_ENABLE_LTO OFF) # the archive is linked by the host's own toolchain
+endif()
+# The engine uses no GPU compute. Left on, Jolt would also pull in Metal (and
+# shader compilation) on Apple platforms, DirectX or Vulkan elsewhere.
+foreach(meta_compute DX12 VK MTL CPU_COMPUTE)
+    set(JPH_USE_${meta_compute} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(INTERPROCEDURAL_OPTIMIZATION ${META_ENABLE_LTO} CACHE BOOL "" FORCE)
+# x86 baseline: SSE4.2 + POPCNT. Jolt enables AVX2 & co. by default and exports
+# the flags to everything linking it, which crashes older CPUs (LZCNT would even
+# silently compute wrong results there). ARM builds get no such flags anyway.
+foreach(meta_isa AVX AVX2 AVX512 LZCNT TZCNT F16C FMADD)
+    set(USE_${meta_isa} OFF CACHE BOOL "" FORCE)
+endforeach()
 set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
 set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+# Jolt's -g in every configuration makes the static bundle exceed 100 MB; Debug
+# and RelWithDebInfo builds get debug info from CMake anyway.
+set(GENERATE_DEBUG_SYMBOLS OFF CACHE BOOL "" FORCE)
 set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
 set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
 set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "" FORCE)
@@ -70,6 +107,16 @@ if(NOT MSVC)
 endif()
 
 find_package(Threads REQUIRED)
+
+if(META_ENABLE_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT META_IPO_SUPPORTED OUTPUT META_IPO_OUTPUT)
+    if(META_IPO_SUPPORTED)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON) # targets declared below
+    else()
+        message(WARNING "LTO not supported by this toolchain: ${META_IPO_OUTPUT}")
+    endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # Shared warning and sanitizer helper.
@@ -120,6 +167,7 @@ target_link_libraries(meta_engine_core
 )
 meta_apply_compile_flags(meta_engine_core)
 
+if(NOT META_BUILD_STATIC)
 # ---------------------------------------------------------------------------
 # Public engine shared library (Windows .dll / Linux .so / macOS .dylib).
 # Exports ONLY the 6 C-ABI entry points; EnTT, Jolt, and all C++ internals
@@ -135,6 +183,10 @@ set_target_properties(meta_engine PROPERTIES
     VISIBILITY_INLINES_HIDDEN ON
 )
 target_compile_definitions(meta_engine PRIVATE META_ENGINE_BUILDING)
+if(NOT MSVC)
+    # LTO generates code at link time: keep the no-FMA determinism rule there.
+    target_link_options(meta_engine PRIVATE -ffp-contract=off)
+endif()
 target_include_directories(meta_engine
     PUBLIC  include   # public C-ABI boundary only
     PRIVATE src
@@ -155,6 +207,7 @@ elseif(UNIX)
     set_target_properties(meta_engine PROPERTIES
         LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/api/meta_engine.map")
 endif()
+endif() # NOT META_BUILD_STATIC
 
 # ---------------------------------------------------------------------------
 # Internal static library for white-box tests and the mock-host demo that
@@ -170,14 +223,46 @@ target_link_libraries(meta_engine_internal PUBLIC EnTT::EnTT Threads::Threads PR
 meta_apply_compile_flags(meta_engine_internal)
 
 # ---------------------------------------------------------------------------
+# Static plugin: engine + Jolt in one archive (iOS, WebGL).
+# ---------------------------------------------------------------------------
+if(META_BUILD_STATIC)
+    set(META_BUNDLE ${CMAKE_BINARY_DIR}/static/libmeta_engine.a)
+    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/static)
+    add_custom_command(OUTPUT ${META_BUNDLE}
+        COMMAND ${CMAKE_COMMAND}
+            -DOUT=${META_BUNDLE}
+            "-DLIBS=$<TARGET_FILE:meta_engine_internal>|$<TARGET_FILE:Jolt>"
+            -DAR=${CMAKE_AR}
+            -DAPPLE=${APPLE}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/merge_static.cmake
+        DEPENDS meta_engine_internal Jolt ${CMAKE_CURRENT_SOURCE_DIR}/cmake/merge_static.cmake
+        VERBATIM)
+    add_custom_target(meta_engine_bundle ALL DEPENDS ${META_BUNDLE})
+endif()
+
+# iOS cannot run plain executables: library only.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    return()
+endif()
+
+# ---------------------------------------------------------------------------
 # Tests (CTest).
 # ---------------------------------------------------------------------------
 enable_testing()
 
 # 1. Pure ISO C11 black-box test linking the SHARED library (verifies exports,
-#    hidden C++ internals, zero EnTT leakage, and full C11 compatibility).
+#    hidden C++ internals, zero EnTT leakage, and full C11 compatibility), or
+#    the static bundle (verifies it is self-contained).
 add_executable(meta_c_abi_compile_check tests/c_abi_compile_check.c)
-target_link_libraries(meta_c_abi_compile_check PRIVATE meta_engine)
+if(META_BUILD_STATIC)
+    add_dependencies(meta_c_abi_compile_check meta_engine_bundle)
+    set_target_properties(meta_c_abi_compile_check PROPERTIES LINKER_LANGUAGE CXX)
+    target_compile_definitions(meta_c_abi_compile_check PRIVATE META_ENGINE_STATIC)
+    target_include_directories(meta_c_abi_compile_check PRIVATE include)
+    target_link_libraries(meta_c_abi_compile_check PRIVATE ${META_BUNDLE} Threads::Threads)
+else()
+    target_link_libraries(meta_c_abi_compile_check PRIVATE meta_engine)
+endif()
 if(NOT MSVC)
     target_compile_options(meta_c_abi_compile_check PRIVATE -Wall -Wextra -Wpedantic)
     if(META_ENABLE_ASAN)
@@ -191,7 +276,7 @@ endif()
 add_test(NAME c_abi_check COMMAND meta_c_abi_compile_check)
 
 # 1b. Verify the shared library exports strictly the 6 public C-ABI symbols.
-if(UNIX AND NOT META_ENABLE_ASAN AND NOT META_ENABLE_TSAN)
+if(UNIX AND NOT META_BUILD_STATIC AND NOT META_ENABLE_ASAN AND NOT META_ENABLE_TSAN)
     add_test(
         NAME exported_symbols
         COMMAND ${CMAKE_COMMAND}
@@ -201,23 +286,36 @@ if(UNIX AND NOT META_ENABLE_ASAN AND NOT META_ENABLE_TSAN)
 endif()
 
 # 2. Comprehensive Phase 1 unit, regression, and multithreaded concurrency suite.
-add_executable(meta_phase1_tests tests/test_phase1.cpp)
-target_link_libraries(meta_phase1_tests PRIVATE meta_engine_internal Threads::Threads)
-meta_apply_compile_flags(meta_phase1_tests)
-add_test(NAME phase1 COMMAND meta_phase1_tests)
-set_tests_properties(phase1 PROPERTIES TIMEOUT 60) # a deadlock regression fails, not hangs
+if(NOT EMSCRIPTEN) # built on threads throughout
+    add_executable(meta_phase1_tests tests/test_phase1.cpp)
+    target_link_libraries(meta_phase1_tests PRIVATE meta_engine_internal Threads::Threads)
+    meta_apply_compile_flags(meta_phase1_tests)
+    add_test(NAME phase1 COMMAND meta_phase1_tests)
+    set_tests_properties(phase1 PROPERTIES TIMEOUT 60) # a deadlock regression fails, not hangs
+endif()
 
 # 3. Comprehensive Phase 2 Jolt Physics, interpolation & async worker suite.
 add_executable(meta_phase2_tests tests/test_phase2.cpp)
-target_link_libraries(meta_phase2_tests PRIVATE meta_engine_internal Threads::Threads)
+# Jolt: the allocation test hooks its allocator.
+target_link_libraries(meta_phase2_tests PRIVATE meta_engine_internal Jolt Threads::Threads)
 meta_apply_compile_flags(meta_phase2_tests)
 add_test(NAME phase2 COMMAND meta_phase2_tests)
 set_tests_properties(phase2 PROPERTIES TIMEOUT 60)
+if(EMSCRIPTEN)
+    # Stricter than a Unity player: a growing heap, and half of its 512 KB stack
+    # (its other half is for the C# frames above the engine).
+    foreach(meta_test meta_phase2_tests meta_c_abi_compile_check)
+        target_link_options(${meta_test} PRIVATE
+            -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=256KB -sSTACK_OVERFLOW_CHECK=2)
+    endforeach()
+endif()
 
 # ---------------------------------------------------------------------------
 # Interactive terminal demo: mock host driving the engine through the C-ABI.
 # ---------------------------------------------------------------------------
-add_executable(meta_demo demo/terminal_demo.cpp)
-target_link_libraries(meta_demo PRIVATE meta_engine_internal)
-meta_apply_compile_flags(meta_demo)
-add_test(NAME demo_auto_scripted COMMAND meta_demo --auto 260)
+if(NOT EMSCRIPTEN)
+    add_executable(meta_demo demo/terminal_demo.cpp)
+    target_link_libraries(meta_demo PRIVATE meta_engine_internal)
+    meta_apply_compile_flags(meta_demo)
+    add_test(NAME demo_auto_scripted COMMAND meta_demo --auto 260)
+endif()

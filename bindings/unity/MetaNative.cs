@@ -252,7 +252,12 @@ namespace MetaEngine
     /// <summary>The six exported C-ABI entry points (cdecl, noexcept).</summary>
     internal static unsafe class MetaNative
     {
+        // iOS and WebGL link the static plugin into the player itself.
+#if (UNITY_IOS || UNITY_WEBGL) && !UNITY_EDITOR
+        private const string Lib = "__Internal";
+#else
         private const string Lib = "meta_engine";
+#endif
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr meta_engine_create(ref MetaEngineConfig config);

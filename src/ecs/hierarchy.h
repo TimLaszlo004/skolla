@@ -14,6 +14,8 @@
 
 #include <entt/entt.hpp>
 
+#include "core/math.h"
+
 namespace meta::hierarchy {
 
 /**
@@ -45,6 +47,9 @@ void unlink_from_parent(entt::registry& registry, entt::entity child);
  */
 void detach_child(entt::registry& registry, entt::entity child);
 
+/** @brief True if `entity` has at least one child. */
+bool has_children(const entt::registry& registry, entt::entity entity);
+
 /**
  * @brief Collects `entity` and all descendants iteratively (no recursion).
  *
@@ -71,9 +76,33 @@ void update_world_transforms(entt::registry& registry,
                              std::vector<entt::entity>& traversal_scratch);
 
 /**
+ * @brief Up-to-date world transform of one entity, computed from its ancestor
+ *        chain (up to the nearest simulated Dynamic body) without touching the
+ *        rest of the world. Matches update_world_transforms() bit for bit.
+ *
+ * Use it between steps, when WorldTransform may be stale.
+ *
+ * @note Thread-safety: simulation thread only. `entity` needs Local and
+ *       WorldTransform.
+ */
+math::TRS resolve_world_transform(const entt::registry& registry, entt::entity entity,
+                                  std::vector<entt::entity>& chain_scratch);
+
+/**
+ * @brief Run after a physics step: propagates only below the Dynamic bodies
+ *        tagged MovedBodyTag (and derives their LocalTransform if parented), so
+ *        a fixed tick costs nothing for entities physics did not touch.
+ *
+ * @note Thread-safety: simulation thread only.
+ */
+void update_moved_body_subtrees(entt::registry& registry,
+                                std::vector<entt::entity>& traversal_scratch);
+
+/**
  * @brief Run at the start of each fixed tick: copies WorldTransform ->
- *        PrevWorldTransform for every body, and LocalTransform ->
- *        PrevLocalTransform for every non-body descendant of a body.
+ *        PrevWorldTransform for bodies that moved in the last tick (clearing
+ *        MovedBodyTag), and LocalTransform -> PrevLocalTransform for every
+ *        descendant of a body that is not itself Dynamic.
  *
  * @note Thread-safety: simulation thread only.
  */
@@ -87,9 +116,9 @@ void commit_fixed_step_locals(entt::registry& registry);
 void snap_externally_changed_locals(entt::registry& registry);
 
 /**
- * @brief Rebuilds every RenderPose: Dynamic and tick-driven Kinematic bodies
- *        interpolate Prev -> World by `alpha`; their descendants compose from
- *        the interpolated parent.
+ * @brief Rebuilds every RenderPose: moved Dynamic and tick-driven Kinematic
+ *        bodies interpolate Prev -> World by `alpha`; descendants of bodies
+ *        (including carried Kinematic ones) compose from the parent's pose.
  *
  * @note Thread-safety: simulation thread only.
  */

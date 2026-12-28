@@ -6,10 +6,13 @@
 // All physics (Jolt) runs inside the engine: Unity only draws the transforms.
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.Networking;
 
 namespace MetaEngine
 {
@@ -17,6 +20,7 @@ namespace MetaEngine
     public sealed class MetaUnityDemo : MonoBehaviour
     {
         private MetaHost _host;
+        private string _projectRoot;
         private MetaInstancedRenderer _renderer;
         private Camera _camera;
 
@@ -33,12 +37,31 @@ namespace MetaEngine
             new Dictionary<string, (Mesh mesh, Material material)>();
         private readonly List<UnityEngine.Object> _owned = new List<UnityEngine.Object>();
 
-        private void Start()
+        private IEnumerator Start()
         {
             _camera = GetComponent<Camera>();
 
             _renderer = new MetaInstancedRenderer();
             _renderer.SetWorldBounds(new Bounds(Vector3.zero, new Vector3(140f, 120f, 140f)));
+
+            _projectRoot = Application.streamingAssetsPath;
+            // Android and WebGL serve StreamingAssets from a URL, which the engine
+            // cannot open as a file: copy the scene out first.
+            if (_projectRoot.Contains("://"))
+            {
+                using var request = UnityWebRequest.Get($"{_projectRoot}/meta_scene.txt");
+                yield return request.SendWebRequest();
+                _projectRoot = Application.temporaryCachePath;
+                if (request.result == UnityWebRequest.Result.Success)
+                {
+                    File.WriteAllBytes(Path.Combine(_projectRoot, "meta_scene.txt"),
+                        request.downloadHandler.data);
+                }
+                else
+                {
+                    Debug.LogError($"[MetaDemo] cannot load meta_scene.txt: {request.error}");
+                }
+            }
 
             CreateHost();
         }
@@ -46,12 +69,11 @@ namespace MetaEngine
         // A new engine reloads meta_scene.txt, so this also restarts the physics.
         private void CreateHost()
         {
-            string projectRoot = Application.streamingAssetsPath;
-            _host = new MetaHost(projectRoot, compiledMode: false);
+            _host = new MetaHost(_projectRoot, compiledMode: false);
             _host.OnAssetRegistered += ResolveAsset;
             _host.OnAssetUnregistered += id => _renderer.RemoveVisual(id);
 
-            Debug.Log($"[MetaDemo] engine created (ABI v{MetaAbi.Version}), project root: {projectRoot}");
+            Debug.Log($"[MetaDemo] engine created (ABI v{MetaAbi.Version}), project root: {_projectRoot}");
         }
 
         private void OnDestroy()
@@ -125,14 +147,11 @@ namespace MetaEngine
             }
         }
 
-        private static Mesh PrimitiveMesh(PrimitiveType type)
-        {
-            var primitive = GameObject.CreatePrimitive(type);
-            var mesh = primitive.GetComponent<MeshFilter>().sharedMesh;
-            primitive.SetActive(false);
-            Destroy(primitive);
-            return mesh;
-        }
+        // Not GameObject.CreatePrimitive: it also adds a collider, and code stripping
+        // removes collider classes from players that do not use Unity physics.
+        private static Mesh PrimitiveMesh(PrimitiveType type) =>
+            Resources.GetBuiltinResource<Mesh>(
+                type == PrimitiveType.Sphere ? "New-Sphere.fbx" : "Cube.fbx");
 
         private Mesh BoxMesh(string[] parts)
         {
@@ -155,12 +174,15 @@ namespace MetaEngine
 
         private static Material MakeMaterial(Color color, float smoothness, Color? emission = null)
         {
-            var shader = Shader.Find("Universal Render Pipeline/Lit");
-            var mat = new Material(shader)
-            {
-                name = "MetaDemoAsset",
-                enableInstancing = true,
-            };
+            // A player build only contains the shader variants that some asset uses, so
+            // copy a material from Resources. Shader.Find alone works in the editor only.
+            var template = Resources.Load<Material>(
+                emission.HasValue ? "MetaDemoLitEmissive" : "MetaDemoLit");
+            var mat = template != null
+                ? new Material(template)
+                : new Material(Shader.Find("Universal Render Pipeline/Lit"));
+            mat.name = "MetaDemoAsset";
+            mat.enableInstancing = true;
             mat.SetColor("_BaseColor", color);
             mat.SetFloat("_Smoothness", smoothness);
             if (emission.HasValue)
@@ -173,6 +195,10 @@ namespace MetaEngine
 
         private void Update()
         {
+            if (_host == null)
+            {
+                return; // still loading the scene file
+            }
             float dt = Time.deltaTime;
             var keyboard = Keyboard.current;
             if (keyboard != null && keyboard.rKey.wasPressedThisFrame)

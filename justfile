@@ -4,6 +4,9 @@ build_dir := "build"
 # Path to the existing Unity reference demo project.
 unity_project := "../../Unity/DemoEngine"
 
+# Unity's WebGL support, whose bundled Emscripten the WebGL plugin must be built with.
+unity_webgl := env_var_or_default("UNITY_WEBGL", home_directory() + "/Unity/Hub/Editor/6000.5.0f1/Editor/Data/PlaybackEngines/WebGLSupport")
+
 # Default: show available recipes.
 default:
     @just --list
@@ -53,16 +56,51 @@ demo: build
 demo-auto n="260": build
     {{build_dir}}/meta_demo --auto {{n}}
 
-# Build Release and deploy the native plugin and C# bindings into the Unity demo.
-sync-unity: build-release
+# Build the WebGL static plugin with Unity's own Emscripten (build-webgl/static/).
+build-webgl:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sdk="{{unity_webgl}}/BuildTools/Emscripten"
+    mkdir -p build-webgl/em
+    export EM_CONFIG="$PWD/build-webgl/em/config" EM_CACHE="$PWD/build-webgl/em/cache"
+    printf "LLVM_ROOT='%s'\nBINARYEN_ROOT='%s'\nNODE_JS='%s'\n" "$sdk/llvm" "$sdk/binaryen" "$sdk/node/node" > "$EM_CONFIG"
+    "$sdk/emscripten/emcmake" cmake -B build-webgl -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-webgl -j
+
+# Run the physics tests and the ABI check as WebAssembly under node.
+test-webgl: build-webgl
+    ctest --test-dir build-webgl --output-on-failure
+
+# Build the iOS device static plugin (build-ios/static/). macOS with Xcode only.
+build-ios:
+    cmake -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64
+    cmake --build build-ios --config Release --target meta_engine_bundle
+
+# Deploy the C# bindings, demo materials and scene into the Unity demo.
+sync-unity-scripts:
     test -d {{unity_project}}/Assets
-    cp build-release/libmeta_engine.so {{unity_project}}/Assets/Plugins/x86_64/meta_engine.so
-    cp bindings/unity/MetaHost.cs bindings/unity/MetaInstancedRenderer.cs bindings/unity/MetaNative.cs bindings/unity/MetaUnityDemo.cs {{unity_project}}/Assets/MetaEngine/Scripts/
+    mkdir -p {{unity_project}}/Assets/MetaEngine/Scripts {{unity_project}}/Assets/MetaEngine/Resources {{unity_project}}/Assets/StreamingAssets
+    cp bindings/unity/*.cs {{unity_project}}/Assets/MetaEngine/Scripts/
+    cp bindings/unity/Resources/* {{unity_project}}/Assets/MetaEngine/Resources/
     cp bindings/unity/meta_scene.txt {{unity_project}}/Assets/StreamingAssets/meta_scene.txt
+
+# Build Release and deploy the Linux plugin (plus scripts) into the Unity demo.
+sync-unity: build-release sync-unity-scripts
+    cp build-release/libmeta_engine.so {{unity_project}}/Assets/Plugins/x86_64/meta_engine.so
+
+# Same for the WebGL player.
+sync-unity-webgl: build-webgl sync-unity-scripts
+    mkdir -p {{unity_project}}/Assets/Plugins/WebGL
+    cp build-webgl/static/libmeta_engine.a {{unity_project}}/Assets/Plugins/WebGL/
+
+# Same for iOS (run on the Mac).
+sync-unity-ios: build-ios sync-unity-scripts
+    mkdir -p {{unity_project}}/Assets/Plugins/iOS
+    cp build-ios/static/libmeta_engine.a {{unity_project}}/Assets/Plugins/iOS/
 
 # Remove all build directories.
 clean:
-    rm -rf {{build_dir}} build-release build-asan build-tsan
+    rm -rf {{build_dir}} build-release build-asan build-tsan build-webgl build-ios
 
 # Regenerate the build dir from scratch (fetch deps again).
 rebuild: clean

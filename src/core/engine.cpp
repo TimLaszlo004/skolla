@@ -18,6 +18,17 @@ namespace {
 // Upper bound on a single step's delta_time (protects against OS sleep or
 // debugger-pause spikes blowing up integration).
 constexpr float kMaxDeltaTimeSeconds = 0.25f;
+
+void mark_spawn_pending(entt::registry& registry, entt::entity e) {
+    registry.emplace_or_replace<SpawnPendingTag>(e);
+}
+
+void mark_compound_dirty(entt::registry& registry, entt::entity e) {
+    const entt::entity owner = registry.get<CompoundPart>(e).owner;
+    if (registry.valid(owner)) { // false while the whole body is being destroyed
+        registry.emplace_or_replace<CompoundRebuildTag>(owner);
+    }
+}
 } // namespace
 
 MetaEngine::MetaEngine(const MetaEngineConfig& config)
@@ -26,6 +37,12 @@ MetaEngine::MetaEngine(const MetaEngineConfig& config)
       compiled_mode_(config.is_compiled_mode != 0u) {
     registry_.on_destroy<PhysicsBodyHandle>()
         .connect<&MetaEngine::on_destroy_physics_handle_>(this);
+    registry_.on_construct<RigidBody>().connect<&mark_spawn_pending>();
+    registry_.on_update<RigidBody>().connect<&mark_spawn_pending>();
+    registry_.on_construct<CompoundPart>().connect<&mark_compound_dirty>();
+    registry_.on_destroy<CompoundPart>().connect<&mark_compound_dirty>();
+    // Exists up front: signals must not create storages during destroy().
+    (void)registry_.storage<CompoundRebuildTag>();
 
     if (project_root_.empty()) {
         META_LOG_WARN("engine created without a project root; "
@@ -67,6 +84,34 @@ void MetaEngine::enable_physics(const physics::PhysicsWorldConfig& config) {
     }
 }
 
+void MetaEngine::set_physics_limits(uint32_t max_bodies, uint32_t max_body_pairs,
+                                    uint32_t max_contact_constraints) {
+    if (physics_world_) {
+        META_LOG_WARN("set_physics_limits: ignored, the PhysicsWorld already exists");
+        return;
+    }
+    physics_config_.max_bodies = max_bodies;
+    physics_config_.max_body_pairs = max_body_pairs;
+    physics_config_.max_contact_constraints = max_contact_constraints;
+}
+
+void MetaEngine::sync_bodies_() {
+    if (composition_dirty_) {
+        physics_world_->refresh_composition(registry_);
+        composition_dirty_ = false;
+    }
+    physics_world_->sync_spawns(registry_);
+    physics_world_->update_compounds(registry_, true);
+}
+
+void MetaEngine::mark_composition_dirty_(entt::entity entity) {
+    // A childless entity without a body cannot change who belongs to whom.
+    if (registry_.valid(entity) &&
+        (registry_.all_of<RigidBody>(entity) || hierarchy::has_children(registry_, entity))) {
+        composition_dirty_ = true;
+    }
+}
+
 bool MetaEngine::add_rigid_body(entt::entity entity, const RigidBody& body,
                                 const Collider& collider) {
     if (!registry_.valid(entity) || !registry_.all_of<LocalTransform, WorldTransform>(entity)) {
@@ -83,7 +128,11 @@ bool MetaEngine::add_rigid_body(entt::entity entity, const RigidBody& body,
     registry_.emplace_or_replace<RigidBody>(entity, body);
     registry_.emplace_or_replace<Collider>(entity, collider);
     // If replacing an existing body, destroy old handle so sync_spawns recreates it.
-    registry_.remove<PhysicsBodyHandle>(entity);
+    registry_.remove<PhysicsBodyHandle, CompoundPart, StaticBodyTag, KinematicBodyTag,
+                     CarriedBodyTag, TeleportPendingTag, MovedBodyTag>(entity);
+    if (hierarchy::has_children(registry_, entity)) {
+        composition_dirty_ = true; // its descendants may belong elsewhere now
+    }
     if (body.motion_type != BodyMotionType::Static) {
         registry_.emplace_or_replace<PrevWorldTransform>(
             entity, registry_.get<const WorldTransform>(entity).trs);
@@ -91,6 +140,18 @@ bool MetaEngine::add_rigid_body(entt::entity entity, const RigidBody& body,
         registry_.remove<PrevWorldTransform>(entity);
     }
     return true;
+}
+
+void MetaEngine::spawn_body_now_(entt::entity entity) {
+    if (registry_.all_of<PhysicsBodyHandle>(entity) ||
+        !registry_.all_of<LocalTransform, WorldTransform>(entity)) {
+        return;
+    }
+    // Only this entity: a whole-world pass per new body would make spawning
+    // many of them quadratic.
+    registry_.get<WorldTransform>(entity).trs =
+        hierarchy::resolve_world_transform(registry_, entity, traversal_scratch_);
+    physics_world_->sync_spawns(registry_, entity);
 }
 
 void MetaEngine::apply_impulse(entt::entity entity, const math::Vec3& impulse) {
@@ -102,10 +163,7 @@ void MetaEngine::apply_impulse(entt::entity entity, const math::Vec3& impulse) {
         return;
     }
     ensure_physics_world_();
-    if (!registry_.all_of<PhysicsBodyHandle>(entity)) {
-        hierarchy::update_world_transforms(registry_, traversal_scratch_);
-        physics_world_->sync_spawns(registry_);
-    }
+    spawn_body_now_(entity);
     if (const auto* handle = registry_.try_get<PhysicsBodyHandle>(entity)) {
         physics_world_->apply_impulse(handle->body_id, impulse);
     }
@@ -120,10 +178,7 @@ void MetaEngine::apply_force(entt::entity entity, const math::Vec3& force) {
         return;
     }
     ensure_physics_world_();
-    if (!registry_.all_of<PhysicsBodyHandle>(entity)) {
-        hierarchy::update_world_transforms(registry_, traversal_scratch_);
-        physics_world_->sync_spawns(registry_);
-    }
+    spawn_body_now_(entity);
     if (const auto* handle = registry_.try_get<PhysicsBodyHandle>(entity)) {
         physics_world_->apply_force(handle->body_id, force);
     }
@@ -158,9 +213,11 @@ void MetaEngine::teleport_body(entt::entity entity, const math::TRS& world_trs) 
 
     registry_.get<WorldTransform>(entity).trs = sanitized;
     const auto* hnode = registry_.try_get<const HierarchyNode>(entity);
-    if (hnode != nullptr && hnode->parent != entt::null &&
-        registry_.valid(hnode->parent) && registry_.all_of<WorldTransform>(hnode->parent)) {
-        const math::TRS& parent_world = registry_.get<const WorldTransform>(hnode->parent).trs;
+    if (hnode != nullptr && hnode->parent != entt::null && registry_.valid(hnode->parent) &&
+        registry_.all_of<LocalTransform, WorldTransform>(hnode->parent)) {
+        // Not the parent's WorldTransform: it may have moved since the last step.
+        const math::TRS parent_world =
+            hierarchy::resolve_world_transform(registry_, hnode->parent, traversal_scratch_);
         registry_.get<LocalTransform>(entity).trs = math::inverse_compose(parent_world, sanitized);
     } else {
         registry_.get<LocalTransform>(entity).trs = sanitized;
@@ -285,11 +342,16 @@ entt::entity MetaEngine::create_entity(const math::TRS& local_trs, uint32_t asse
 }
 
 bool MetaEngine::attach(entt::entity parent, entt::entity child) {
-    return hierarchy::attach_child(registry_, parent, child);
+    if (!hierarchy::attach_child(registry_, parent, child)) {
+        return false;
+    }
+    mark_composition_dirty_(child);
+    return true;
 }
 
 void MetaEngine::detach(entt::entity child) {
     hierarchy::detach_child(registry_, child);
+    mark_composition_dirty_(child);
     if (registry_.valid(child)) {
         registry_.remove<PrevLocalTransform>(child);
     }
@@ -348,6 +410,7 @@ void MetaEngine::set_local_transform(entt::entity entity, const math::TRS& trs) 
         if (const auto* rb = registry_.try_get<const RigidBody>(entity);
             rb != nullptr && rb->motion_type != BodyMotionType::Kinematic) {
             handle->needs_teleport = true;
+            registry_.emplace_or_replace<TeleportPendingTag>(entity);
         }
     }
 }
@@ -399,15 +462,12 @@ MetaResult MetaEngine::step(float delta_time) {
 void MetaEngine::run_fixed_physics_step_(float fixed_dt) {
     // 1) Snapshot previous fixed-step transforms BEFORE advancing physics so
     //    high-refresh hosts (120/144/240 Hz) interpolate Prev -> World by alpha.
-    //    Kinematic bodies read their previous settled pose from Jolt so they
-    //    stay in lockstep with dynamic bodies riding on them.
     hierarchy::snapshot_previous_transforms(registry_, traversal_scratch_);
-    if (physics_world_) {
-        physics_world_->snapshot_kinematic_prev_transforms(registry_);
-    }
 
-    // 2) Optional deterministic fixed-rate gameplay/physics callback.
-    if (fixed_step_callback_) {
+    // 2) Optional deterministic fixed-rate gameplay/physics callback. It can
+    //    write any transform, so everything is propagated after it.
+    const bool has_callback = static_cast<bool>(fixed_step_callback_);
+    if (has_callback) {
         fixed_step_callback_(*this, fixed_dt);
         hierarchy::commit_fixed_step_locals(registry_);
         hierarchy::update_world_transforms(registry_, traversal_scratch_);
@@ -418,12 +478,22 @@ void MetaEngine::run_fixed_physics_step_(float fixed_dt) {
 
     // 3) Two-way internal sync: EnTT (Kinematic/Spawn/Teleport) -> Jolt ->
     //    Fixed Step -> EnTT (Dynamic Transforms) -> Hierarchy propagation.
+    //    Without a callback only physics moves anything between ticks, so all
+    //    passes are limited to what it moved.
     if (physics_world_) {
-        physics_world_->sync_from_ecs(registry_, fixed_dt);
+        if (has_callback) {
+            sync_bodies_();
+            physics_world_->apply_pose_changes(registry_, true);
+            physics_world_->track_kinematic_motion(registry_, true);
+        } else {
+            physics_world_->apply_pose_changes(registry_, false);
+        }
+        // The accumulator still holds this tick's time.
+        const double frame_alpha = std::min(1.0, fixed_dt_ / physics_accumulator_);
+        physics_world_->sync_from_ecs(registry_, fixed_dt, static_cast<float>(frame_alpha));
         physics_world_->step(fixed_dt);
         physics_world_->sync_to_ecs(registry_);
-        hierarchy::update_world_transforms(registry_, traversal_scratch_);
-        physics_world_->track_kinematic_motion(registry_, true);
+        hierarchy::update_moved_body_subtrees(registry_, traversal_scratch_);
     }
 
     stats_.physics_steps.fetch_add(1u, std::memory_order_relaxed);
@@ -480,11 +550,11 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     if (physics_world_ != nullptr || has_rigid_bodies || fixed_step_callback_) {
         if (has_rigid_bodies) {
             ensure_physics_world_();
-            physics_world_->sync_spawns(registry_);
         }
         if (physics_world_) {
+            sync_bodies_();
             // Applied now so a teleport is visible even without a fixed tick.
-            physics_world_->apply_pose_changes(registry_);
+            physics_world_->apply_pose_changes(registry_, true);
             physics_world_->track_kinematic_motion(registry_, false);
         }
 

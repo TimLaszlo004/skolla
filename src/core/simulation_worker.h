@@ -14,6 +14,13 @@
 #include <mutex>
 #include <thread>
 
+// Emscripten without -pthread (Unity's default WebGL player) has no threads.
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#define META_HAS_THREADS 0
+#else
+#define META_HAS_THREADS 1
+#endif
+
 namespace meta {
 
 class SimulationWorker {

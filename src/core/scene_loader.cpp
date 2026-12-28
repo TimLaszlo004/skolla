@@ -26,6 +26,12 @@ namespace {
 
 constexpr uint64_t kMaxWaveGridEntities = 1'000'000ull;
 
+// Upper bounds of the physics_limits directive (they size up-front allocations).
+constexpr uint32_t kMaxPhysicsBodies = 1u << 20;
+constexpr uint32_t kMaxPhysicsBodyPairs = 1u << 20;
+constexpr uint32_t kMaxPhysicsContacts = 1u << 18;
+constexpr uint32_t kMinPhysicsContactSpace = 16u;
+
 struct ParsedAsset {
     uint32_t id = 0;
     std::string uri;
@@ -157,6 +163,8 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     // Nothing in `engine` is mutated until the whole file is verified clean.
     bool have_gravity = false;
     math::Vec3 parsed_gravity{0.0f, -9.81f, 0.0f};
+    bool have_limits = false;
+    uint32_t limits[3] = {}; // max_bodies, max_body_pairs, max_contact_constraints
     std::vector<ParsedAsset> parsed_assets;
     std::unordered_set<uint32_t> asset_ids;
     std::vector<ParsedWaveGrid> parsed_grids;
@@ -190,6 +198,27 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 break;
             }
             have_gravity = true;
+            continue;
+        }
+
+        if (t[0] == "physics_limits" && t.size() == 4) {
+            if (!parse_u32(t[1], limits[0], path, line_no) ||
+                !parse_u32(t[2], limits[1], path, line_no) ||
+                !parse_u32(t[3], limits[2], path, line_no)) {
+                failed = true;
+                break;
+            }
+            if (limits[0] == 0u || limits[0] > kMaxPhysicsBodies ||
+                limits[1] < kMinPhysicsContactSpace || limits[1] > kMaxPhysicsBodyPairs ||
+                limits[2] < kMinPhysicsContactSpace || limits[2] > kMaxPhysicsContacts) {
+                META_LOG_ERROR("scene %s:%zu: physics_limits out of range (bodies 1..%u, "
+                               "body pairs %u..%u, contacts %u..%u)",
+                               path.c_str(), line_no, kMaxPhysicsBodies, kMinPhysicsContactSpace,
+                               kMaxPhysicsBodyPairs, kMinPhysicsContactSpace, kMaxPhysicsContacts);
+                failed = true;
+                break;
+            }
+            have_limits = true;
             continue;
         }
 
@@ -292,6 +321,9 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     }
                     ent.have_physics = true;
                     i += 2;
+                } else if (t[i] == "ccd") {
+                    ent.body.continuous_collision = 1u;
+                    i += 1;
                 } else if (t[i] == "mass" && i + 1 < t.size()) {
                     ent.have_physics_param = true;
                     if (!parse_float(t[i + 1], ent.body.mass, path, line_no) ||
@@ -390,6 +422,13 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 failed = true;
                 break;
             }
+            if (ent.body.continuous_collision != 0u &&
+                (!ent.have_physics || ent.body.motion_type != BodyMotionType::Dynamic)) {
+                META_LOG_ERROR("scene %s:%zu: entity '%s': ccd requires 'body dynamic'",
+                               path.c_str(), line_no, ent.name.c_str());
+                failed = true;
+                break;
+            }
             ent.world_scale = ent.local.scale;
             if (ent.parent_index >= 0) {
                 ent.world_scale = math::cw_mul(
@@ -431,6 +470,9 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     entt::registry& registry = engine.registry();
     uint32_t created = 0u;
 
+    if (have_limits) {
+        engine.set_physics_limits(limits[0], limits[1], limits[2]);
+    }
     if (have_gravity) {
         engine.set_gravity(parsed_gravity);
     }

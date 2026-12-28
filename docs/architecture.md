@@ -70,6 +70,39 @@ meta_engine_swap_and_poll(): atomic exchange mailbox_ -> read_idx_ (if newer)
   state frame** that produced them. Steady-state frames perform zero heap
   allocations.
 
+## Physics Rules & Limits
+
+* Dynamic bodies are simulated in world space. Static and Kinematic bodies
+  follow their parent.
+* A solid Static collider below a Dynamic body (in a scene file: a child with a
+  `collider` and no `body`) is part of that body's compound shape. Hits on it
+  move the body, `mass` stays the body's total, and the body's friction and
+  restitution apply. Moving it updates the shape without allocating.
+* Kinematic bodies and sensors below a Dynamic body stay bodies of their own:
+  they never collide with it and add no mass or shape to it.
+* Jolt capacities default to 16384 bodies, 65536 body pairs, and 20480 contact
+  constraints. Exceeding pairs or contacts drops collisions (logged); raise them
+  with the `physics_limits <bodies> <pairs> <contacts>` scene directive.
+* Continuous collision detection is off by default. Enable it per small, fast
+  body (`RigidBody::continuous_collision`, scene token `ccd`). It covers Dynamic
+  non-sensor bodies only, and not collisions missed by rotating.
+
+## Platforms
+
+* Desktop and Android: shared library (`DllImport("meta_engine")`).
+* iOS and WebGL: one static library with Jolt merged in,
+  `static/libmeta_engine.a`, linked into the player (`DllImport("__Internal")`).
+  `just build-ios` (on a Mac) and `just build-webgl` (with Unity's own
+  Emscripten). Put it in `Assets/Plugins/iOS` or `Assets/Plugins/WebGL`.
+* WebGL has no threads (no simulation worker or physics job threads) and no C++
+  exception handling (a C++ exception aborts).
+
+## CPU Baseline
+
+x86-64 builds require SSE4.2 and POPCNT only: AVX, AVX2, F16C, LZCNT, TZCNT and
+FMA are switched off in `CMakeLists.txt`. ARM builds use NEON. Release builds use
+link-time optimization (`-DMETA_ENABLE_LTO=OFF` to disable).
+
 ## Input, Pose & Haptic Contract
 
 * **Host as Thin Translator:** Consistency across Unity, Godot, and Unreal is

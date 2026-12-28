@@ -142,8 +142,26 @@ struct RigidBody {
     uint8_t        lock_rotation_x{0};
     uint8_t        lock_rotation_y{0};
     uint8_t        lock_rotation_z{0};
+    /**
+     * Continuous collision detection, for small fast bodies that would pass
+     * through thin geometry. Sweeps the shape on ticks where it moves more than
+     * 75% of its inner radius. Dynamic non-sensor bodies only; it does not
+     * detect sensors or collisions missed by rotating.
+     */
+    uint8_t        continuous_collision{0};
     math::Vec3     linear_velocity{};  /**< Current / initial linear velocity (m/s, RH Y-up). */
     math::Vec3     angular_velocity{}; /**< Current / initial angular velocity (rad/s, RH Y-up). */
+};
+
+/**
+ * @brief Internal: a solid Static collider below a Dynamic body. It is a sub
+ *        shape of that body's compound shape and has no Jolt body of its own.
+ */
+struct CompoundPart {
+    entt::entity owner{entt::null};
+    math::Vec3   position{}; /**< Pose in the owner's body frame, as given to Jolt. */
+    math::Quat   rotation{};
+    uint32_t     index{0};   /**< Sub shape index in the owner's shape (0 = owner). */
 };
 
 /**
@@ -162,7 +180,35 @@ struct PhysicsBodyHandle {
     bool           frame_driven{false}; /**< Kinematic only: last moved between fixed ticks. */
     math::Vec3     synced_position{};   /**< Last pose handed to Jolt (Static/Kinematic). */
     math::Quat     synced_rotation{};
+    /** Jolt collision group: this entity, or the Dynamic ancestor carrying it. */
+    entt::entity   collision_owner{entt::null};
 };
+
+// ---------------------------------------------------------------------------
+// Physics tags: they let per-tick passes visit only what can have changed
+// instead of every body in the world.
+// ---------------------------------------------------------------------------
+
+struct StaticBodyTag {};
+struct KinematicBodyTag {};
+
+/** @brief The owner gained or lost a CompoundPart: rebuild its shape. */
+struct CompoundRebuildTag {};
+
+/** @brief Parts of the owner moved: update its mass properties. */
+struct CompoundMovedTag {};
+
+/** @brief Static/Kinematic body with a Dynamic ancestor; never collides with it. */
+struct CarriedBodyTag {};
+
+/** @brief Has a RigidBody that still needs a Jolt body. */
+struct SpawnPendingTag {};
+
+/** @brief PhysicsBodyHandle::needs_teleport was raised. */
+struct TeleportPendingTag {};
+
+/** @brief Moved in the last fixed tick, so WorldTransform may differ from its history. */
+struct MovedBodyTag {};
 
 // ---------------------------------------------------------------------------
 // Phase 1 demo placeholder gameplay components (replaced by WASM in Phase 3).

@@ -5,18 +5,27 @@
  *
  * File grammar (whitespace-separated, '#' starts a comment):
  *   gravity <x> <y> <z>                - optional world gravity (default 0 -9.81 0).
+ *   physics_limits <bodies> <pairs> <contacts>
+ *                                     - optional Jolt capacities (default 16384
+ *                                       65536 20480). Raise pairs/contacts for big
+ *                                       piles; each contact costs about 1 KB.
  *   asset <id> <name>                  - declares a host asset (META_CMD_REGISTER_ASSET).
  *   wave_grid <nx> <ny> <spacing> <id> - spawns nx*ny wave-tagged entities at origin.
  *   entity <name> [parent <name>] [pos x y z] [scale s]
  *          [asset <id>] [orbit <speed>]
  *          [body static|kinematic|dynamic] [mass <m>]
  *          [collider box <hx> <hy> <hz> | sphere <r> | capsule <r> <hh>]
- *          [friction <f>] [restitution <r>]
+ *          [friction <f>] [restitution <r>] [ccd]
  *                                     - spawns a renderable (and optional physics) entity.
  *                                       Collider sizes are in meters; without a
  *                                       `collider`, a box matching the entity's
  *                                       world scale is used. mass/friction/
  *                                       restitution require body or collider.
+ *                                       A `collider` child (no `body`, or
+ *                                       `body static`) of a dynamic entity is
+ *                                       part of that body's compound shape.
+ *                                       `ccd` (continuous collision, for small
+ *                                       fast bodies) requires `body dynamic`.
  *
  * Transactional safety: the entire file is parsed and validated before any
  * assets or entities are committed into MetaEngine. A malformed line aborts

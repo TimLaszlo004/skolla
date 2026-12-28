@@ -20,6 +20,11 @@
 #include <thread>
 #include <vector>
 
+// Jolt.h MUST be the first Jolt header included.
+#include <Jolt/Jolt.h>
+
+#include <Jolt/Core/Memory.h>
+
 #include "core/engine.h"
 #include "ecs/components.h"
 #include "meta_engine/meta_engine_c_api.h"
@@ -33,6 +38,57 @@
 namespace {
 std::atomic<bool> g_track_allocs{false};
 std::atomic<uint64_t> g_alloc_count{0};
+
+// Jolt allocates through its own function pointers, invisible to operator new.
+struct JoltAllocCounter {
+    static inline JPH::AllocateFunction        allocate = nullptr;
+    static inline JPH::ReallocateFunction      reallocate = nullptr;
+    static inline JPH::FreeFunction            release = nullptr;
+    static inline JPH::AlignedAllocateFunction aligned_allocate = nullptr;
+    static inline JPH::AlignedFreeFunction     aligned_release = nullptr;
+    static inline std::atomic<uint64_t>        allocations{0};
+    static inline std::atomic<uint64_t>        frees{0};
+
+    // Requires a live PhysicsWorld (which registers the allocator).
+    JoltAllocCounter() {
+        allocate = JPH::Allocate;
+        reallocate = JPH::Reallocate;
+        release = JPH::Free;
+        aligned_allocate = JPH::AlignedAllocate;
+        aligned_release = JPH::AlignedFree;
+        allocations = 0;
+        frees = 0;
+        JPH::Allocate = [](size_t size) -> void* {
+            ++allocations;
+            return allocate(size);
+        };
+        JPH::Reallocate = [](void* block, size_t old_size, size_t new_size) -> void* {
+            if (block == nullptr) {
+                ++allocations;
+            }
+            return reallocate(block, old_size, new_size);
+        };
+        JPH::Free = [](void* block) {
+            frees += block != nullptr ? 1u : 0u;
+            release(block);
+        };
+        JPH::AlignedAllocate = [](size_t size, size_t alignment) -> void* {
+            ++allocations;
+            return aligned_allocate(size, alignment);
+        };
+        JPH::AlignedFree = [](void* block) {
+            frees += block != nullptr ? 1u : 0u;
+            aligned_release(block);
+        };
+    }
+    ~JoltAllocCounter() {
+        JPH::Allocate = allocate;
+        JPH::Reallocate = reallocate;
+        JPH::Free = release;
+        JPH::AlignedAllocate = aligned_allocate;
+        JPH::AlignedFree = aligned_release;
+    }
+};
 } // namespace
 
 void* operator new(std::size_t size) {
@@ -127,6 +183,9 @@ int main() {
         const MetaEngineConfig cfg = make_config();
         void* handle = meta_engine_create(&cfg);
         auto* eng = static_cast<MetaEngine*>(handle);
+        meta::physics::PhysicsWorldConfig stats_cfg{};
+        stats_cfg.collect_contact_stats = true;
+        eng->enable_physics(stats_cfg);
 
         (void)spawn_floor(*eng, 1u);
 
@@ -439,6 +498,7 @@ int main() {
         meta_engine_swap_and_poll(handle, &snap);
         const MetaRenderTransform* th = find_by_asset(snap, 40u);
         const MetaRenderTransform* tt = find_by_asset(snap, 41u);
+        // (1.5 m: 100 plus the distance of the ticks after the teleport.)
         CHECK(th != nullptr && near(th->px, 100.0f, 1.5f) && near(th->py, 50.0f, 0.1f) &&
                   near(th->pz, -20.0f, 0.1f),
               "teleport snapped parent without interpolation streak (px=%.2f, py=%.2f, pz=%.2f)",
@@ -447,10 +507,19 @@ int main() {
         CHECK(tt != nullptr && near(tt->px, th->px, 1e-2f) && near(tt->py, 52.0f, 0.1f),
               "teleport snapped child subtree without streak");
 
-        // Detach child removes PrevWorldTransform cleanly.
+        // Detaching drops the interpolation history, so the former child stays
+        // where it is while the hull flies on.
+        CHECK(eng->registry().all_of<meta::PrevLocalTransform>(turret),
+              "child of a body keeps local history for interpolation");
         eng->detach(turret);
-        CHECK(!eng->registry().all_of<meta::PrevWorldTransform>(turret),
-              "detaching non-physics child removes PrevWorldTransform");
+        CHECK(!eng->registry().all_of<meta::PrevLocalTransform>(turret),
+              "detaching removes the local history");
+        eng->set_local_transform(turret, TRS{Vec3{1.0f, 2.0f, 3.0f}});
+        meta_engine_step(handle, 1.0f / 120.0f);
+        meta_engine_swap_and_poll(handle, &snap);
+        tt = find_by_asset(snap, 41u);
+        CHECK(tt != nullptr && near(tt->px, 1.0f) && near(tt->py, 2.0f) && near(tt->pz, 3.0f),
+              "detached child renders at its own pose");
 
         meta_engine_destroy(handle);
     }
@@ -576,13 +645,31 @@ int main() {
 
 #if META_TEST_TRACK_ALLOCS
         const uint64_t fallbacks_before = eng->physics_stats().temp_allocator_fallbacks;
+        const uint32_t ticks_before = eng->stats().physics_steps;
         g_alloc_count.store(0u, std::memory_order_relaxed);
-        g_track_allocs.store(true, std::memory_order_release);
-        for (int i = 0; i < 100; ++i) {
-            meta_engine_step(handle, 1.0f / 120.0f);
-            meta_engine_swap_and_poll(handle, &warm);
+        uint64_t jolt_allocs = 0u;
+        uint64_t jolt_frees = 0u;
+        {
+            const JoltAllocCounter jolt;
+            g_track_allocs.store(true, std::memory_order_release);
+            for (int i = 0; i < 100; ++i) {
+                meta_engine_step(handle, 1.0f / 120.0f);
+                meta_engine_swap_and_poll(handle, &warm);
+            }
+            g_track_allocs.store(false, std::memory_order_release);
+            jolt_allocs = JoltAllocCounter::allocations.load();
+            jolt_frees = JoltAllocCounter::frees.load();
         }
-        g_track_allocs.store(false, std::memory_order_release);
+        const uint32_t ticks = eng->stats().physics_steps - ticks_before;
+        std::printf("  Jolt heap over %u ticks: %llu allocations, %llu frees\n", ticks,
+                    static_cast<unsigned long long>(jolt_allocs),
+                    static_cast<unsigned long long>(jolt_frees));
+        // Jolt's broadphase rebuild allocates a few blocks per tick. That cannot
+        // be avoided from outside, but it must stay small and must not pile up.
+        CHECK(jolt_allocs > 0u && jolt_allocs <= 3u * ticks && jolt_allocs <= jolt_frees + 4u,
+              "Jolt heap traffic stays bounded (allocations=%llu, frees=%llu, ticks=%u)",
+              static_cast<unsigned long long>(jolt_allocs),
+              static_cast<unsigned long long>(jolt_frees), ticks);
         const uint64_t cpp_allocs = g_alloc_count.load(std::memory_order_relaxed);
         const uint64_t temp_fallbacks =
             eng->physics_stats().temp_allocator_fallbacks - fallbacks_before;
@@ -659,6 +746,7 @@ int main() {
         MetaEngineConfig bad_cfg = make_config(nullptr, 1u << 15);
         CHECK(meta_engine_create(&bad_cfg) == nullptr, "unsupported config flags rejected");
 
+#if META_HAS_THREADS
         // Test A: C-ABI META_CONFIG_ASYNC_SIM_THREAD flag
         const MetaEngineConfig async_cfg = make_config(nullptr, META_CONFIG_ASYNC_SIM_THREAD);
         void* async_eng = meta_engine_create(&async_cfg);
@@ -748,6 +836,10 @@ int main() {
               static_cast<unsigned long long>(worker_last_frame));
 
         meta_engine_destroy(phys_handle);
+#else
+        const MetaEngineConfig async_cfg = make_config(nullptr, META_CONFIG_ASYNC_SIM_THREAD);
+        CHECK(meta_engine_create(&async_cfg) == nullptr, "async flag rejected without threads");
+#endif
     }
 
     std::printf("== 11. Sleeping bodies wake on support removal/move and gravity change ==\n");
@@ -1044,6 +1136,594 @@ int main() {
             CHECK(snap.transform_count == 0u, "friction without body/collider rejects the scene");
             meta_engine_destroy(handle);
         }
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    std::printf("== 20. Kinematic child of a dynamic body renders rigidly attached ==\n");
+    {
+        const MetaEngineConfig cfg = make_config();
+        void* handle = meta_engine_create(&cfg);
+        auto* eng = static_cast<MetaEngine*>(handle);
+        eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
+
+        const entt::entity hull = eng->create_entity(TRS{}, 1u);
+        const entt::entity pod = eng->create_entity(TRS{Vec3{0.0f, 2.0f, 0.0f}}, 2u);
+        eng->attach(hull, pod);
+        RigidBody moving{};
+        moving.linear_damping = 0.0f;
+        moving.linear_velocity = {60.0f, 0.0f, 0.0f};
+        eng->add_rigid_body(hull, moving, Collider{});
+        RigidBody kinematic{};
+        kinematic.motion_type = BodyMotionType::Kinematic;
+        eng->add_rigid_body(pod, kinematic, Collider{});
+
+        MetaFrameSnapshot snap{};
+        float max_err = 0.0f;
+        for (int i = 0; i < 24; ++i) {
+            meta_engine_step(handle, 1.0f / 240.0f);
+            meta_engine_swap_and_poll(handle, &snap);
+            const MetaRenderTransform* h = find_by_asset(snap, 1u);
+            const MetaRenderTransform* p = find_by_asset(snap, 2u);
+            max_err = std::max(max_err, std::hypot(p->px - h->px, p->py - h->py - 2.0f));
+        }
+        CHECK(max_err < 1e-3f, "kinematic child keeps its offset (err=%.4f m)",
+              static_cast<double>(max_err));
+        meta_engine_destroy(handle);
+    }
+
+    std::printf("== 21. Per-frame driven kinematic velocity is independent of the frame rate ==\n");
+    for (const bool with_callback : {false, true}) {
+        for (const double hz : {30.0, 45.0, 60.0, 144.0}) {
+            const MetaEngineConfig cfg = make_config();
+            void* handle = meta_engine_create(&cfg);
+            auto* eng = static_cast<MetaEngine*>(handle);
+            const entt::entity e = eng->create_entity(TRS{}, 1u);
+            RigidBody rb{};
+            rb.motion_type = BodyMotionType::Kinematic;
+            eng->add_rigid_body(e, rb, Collider{});
+            if (with_callback) {
+                eng->set_fixed_step_callback([](MetaEngine&, float) {});
+            }
+
+            const float dt = static_cast<float>(1.0 / hz);
+            float x = 0.0f;
+            float max_err = 0.0f;
+            for (int i = 0; i < 64; ++i) {
+                x += 3.0f * dt;
+                eng->set_local_transform(e, TRS{Vec3{x, 0.0f, 0.0f}});
+                meta_engine_step(handle, dt);
+                if (i >= 16) {
+                    const float v = eng->registry().get<RigidBody>(e).linear_velocity.x;
+                    max_err = std::max(max_err, std::fabs(v - 3.0f));
+                }
+            }
+            CHECK(max_err < 0.01f, "%.0f Hz (callback=%d): body moves at 3 m/s (err=%.3f)", hz,
+                  with_callback ? 1 : 0, static_cast<double>(max_err));
+            meta_engine_destroy(handle);
+        }
+    }
+
+    std::printf("== 22. Colliders below a dynamic body do not push it, but stay solid ==\n");
+    for (const BodyMotionType type : {BodyMotionType::Static, BodyMotionType::Kinematic}) {
+        const MetaEngineConfig cfg = make_config();
+        void* handle = meta_engine_create(&cfg);
+        auto* eng = static_cast<MetaEngine*>(handle);
+        eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
+        const auto position = [eng](entt::entity e) {
+            return eng->registry().get<meta::WorldTransform>(e).trs.position;
+        };
+        const auto run = [handle](int steps) {
+            for (int i = 0; i < steps; ++i) {
+                meta_engine_step(handle, 1.0f / 60.0f);
+            }
+        };
+
+        const entt::entity body = eng->create_entity(TRS{}, 1u);
+        const entt::entity hitbox = eng->create_entity(TRS{Vec3{0.25f, 0.0f, 0.0f}}, 2u);
+        eng->attach(body, hitbox);
+        eng->add_rigid_body(body, RigidBody{}, Collider{});
+        RigidBody child{};
+        child.motion_type = type;
+        eng->add_rigid_body(hitbox, child, Collider{});
+        run(60);
+        CHECK(near(position(body).x, 0.0f), "overlapping child leaves its parent alone (x=%.3f)",
+              static_cast<double>(position(body).x));
+
+        const entt::entity ball = eng->create_entity(TRS{Vec3{5.0f, 0.0f, 0.0f}}, 3u);
+        RigidBody incoming{};
+        incoming.linear_velocity = {-5.0f, 0.0f, 0.0f};
+        eng->add_rigid_body(ball, incoming, Collider{});
+        run(90);
+        if (type == BodyMotionType::Static) {
+            // Part of the body's shape: the hit moves the body.
+            CHECK(position(body).x < -1.0f && position(ball).x > position(body).x + 1.0f,
+                  "a hit on the child pushes its body (body x=%.3f, ball x=%.3f)",
+                  static_cast<double>(position(body).x), static_cast<double>(position(ball).x));
+        } else {
+            CHECK(position(ball).x > 1.0f && near(position(body).x, 0.0f),
+                  "other bodies still collide with the child (ball x=%.3f)",
+                  static_cast<double>(position(ball).x));
+        }
+        eng->destroy_entity(ball);
+        // Bring the pair to rest at the origin again.
+        eng->teleport_body(body, TRS{});
+        eng->set_linear_velocity(body, Vec3{});
+
+        // Detaching makes it an ordinary body again: now the two separate.
+        eng->detach(hitbox);
+        run(60);
+        CHECK(std::fabs(position(body).x - position(hitbox).x) > 0.9f,
+              "detached collider collides again (x=%.3f)",
+              static_cast<double>(position(body).x));
+        meta_engine_destroy(handle);
+    }
+    for (const bool body_added_late : {false, true}) {
+        const MetaEngineConfig cfg = make_config();
+        void* handle = meta_engine_create(&cfg);
+        auto* eng = static_cast<MetaEngine*>(handle);
+        eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
+        const entt::entity body = eng->create_entity(TRS{}, 1u);
+        const entt::entity hitbox = eng->create_entity(TRS{Vec3{0.25f, 0.0f, 0.0f}}, 2u);
+        RigidBody fixed{};
+        fixed.motion_type = BodyMotionType::Static;
+        if (body_added_late) {
+            // The parent gets its body after the child already has one.
+            eng->attach(body, hitbox);
+            eng->add_rigid_body(hitbox, fixed, Collider{});
+            meta_engine_step(handle, 1.0f / 60.0f);
+            eng->add_rigid_body(body, RigidBody{}, Collider{});
+        } else {
+            // Re-parented at runtime, after both bodies exist.
+            eng->add_rigid_body(hitbox, fixed, Collider{});
+            eng->add_rigid_body(body, RigidBody{}, Collider{});
+            eng->attach(body, hitbox);
+        }
+        for (int i = 0; i < 60; ++i) {
+            meta_engine_step(handle, 1.0f / 60.0f);
+        }
+        const float x = eng->registry().get<meta::WorldTransform>(body).trs.position.x;
+        CHECK(near(x, 0.0f), "carrier found after a runtime change (late=%d, x=%.3f)",
+              body_added_late ? 1 : 0, static_cast<double>(x));
+        meta_engine_destroy(handle);
+    }
+
+    std::printf("== 23. Large piles fit the default limits; physics_limits overrides them ==\n");
+    {
+        const auto pile = [](MetaEngine& eng, int count) {
+            for (int i = 0; i < count; ++i) {
+                const entt::entity e = eng.create_entity(
+                    TRS{Vec3{static_cast<float>(i % 20) * 0.99f,
+                             static_cast<float>(i / 400) * 0.99f,
+                             static_cast<float>((i / 20) % 20) * 0.99f}},
+                    2u);
+                eng.add_rigid_body(e, RigidBody{}, Collider{});
+            }
+        };
+        {
+            const MetaEngineConfig cfg = make_config();
+            void* handle = meta_engine_create(&cfg);
+            auto* eng = static_cast<MetaEngine*>(handle);
+            pile(*eng, 3000);
+            for (int i = 0; i < 3; ++i) {
+                meta_engine_step(handle, 1.0f / 60.0f);
+            }
+            const meta::physics::PhysicsStats ps = eng->physics_stats();
+            CHECK(ps.capacity_errors == 0u && ps.temp_allocator_fallbacks == 0u,
+                  "3000 touching boxes fit (errors=%llu, temp fallbacks=%llu)",
+                  static_cast<unsigned long long>(ps.capacity_errors),
+                  static_cast<unsigned long long>(ps.temp_allocator_fallbacks));
+            meta_engine_destroy(handle);
+        }
+
+        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_phase2_limits";
+        std::filesystem::create_directories(dir);
+        const std::string root = dir.string();
+        {
+            std::ofstream f(dir / "meta_scene.txt");
+            f << "physics_limits 1024 16 16\nasset 1 m\nentity A asset 1\n";
+        }
+        {
+            static int capacity_warnings = 0;
+            MetaEngineConfig cfg = make_config(root.c_str());
+            cfg.log_callback = [](uint32_t, const char* message, void*) {
+                capacity_warnings += std::strstr(message, "out of contact space") != nullptr;
+            };
+            void* handle = meta_engine_create(&cfg);
+            auto* eng = static_cast<MetaEngine*>(handle);
+            pile(*eng, 64);
+            for (int i = 0; i < 10; ++i) {
+                meta_engine_step(handle, 1.0f / 60.0f);
+            }
+            CHECK(eng->physics_stats().capacity_errors > 1u && capacity_warnings == 1,
+                  "tiny scene limits overflow and warn once (errors=%llu, warnings=%d)",
+                  static_cast<unsigned long long>(eng->physics_stats().capacity_errors),
+                  capacity_warnings);
+            meta_engine_destroy(handle);
+        }
+        {
+            std::ofstream f(dir / "meta_scene.txt");
+            f << "asset 1 m\nentity A asset 1\nphysics_limits 1024 0 16\n";
+        }
+        {
+            const MetaEngineConfig cfg = make_config(root.c_str());
+            void* handle = meta_engine_create(&cfg);
+            meta_engine_step(handle, 1.0f / 60.0f);
+            MetaFrameSnapshot snap{};
+            meta_engine_swap_and_poll(handle, &snap);
+            CHECK(snap.transform_count == 0u, "out-of-range physics_limits rejects the scene");
+            meta_engine_destroy(handle);
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    std::printf("== 24. Bodies falling asleep are synced once more ==\n");
+    {
+        const MetaEngineConfig cfg = make_config();
+        void* handle = meta_engine_create(&cfg);
+        auto* eng = static_cast<MetaEngine*>(handle);
+        eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
+        const entt::entity e = eng->create_entity(TRS{}, 1u);
+        RigidBody drifting{};
+        drifting.linear_damping = 0.0f;
+        drifting.linear_velocity = {0.01f, 0.0f, 0.0f}; // slow enough to fall asleep
+        eng->add_rigid_body(e, drifting, Collider{});
+        MetaFrameSnapshot snap{};
+        for (int i = 0; i < 90; ++i) {
+            meta_engine_step(handle, 1.0f / 60.0f);
+            meta_engine_swap_and_poll(handle, &snap);
+        }
+        CHECK(eng->physics_stats().active_body_count == 0u, "slow body fell asleep");
+        // Jolt zeroes the velocity when a body dozes off: seeing that proves the
+        // ECS was updated by the step that put it to sleep.
+        CHECK(eng->registry().get<RigidBody>(e).linear_velocity.x == 0.0f,
+              "sleeping body's final state reached the ECS (vx=%.5f)",
+              static_cast<double>(eng->registry().get<RigidBody>(e).linear_velocity.x));
+        CHECK(find_by_asset(snap, 1u)->px ==
+                  eng->registry().get<meta::WorldTransform>(e).trs.position.x,
+              "sleeping body renders at its final pose");
+        meta_engine_destroy(handle);
+    }
+
+    std::printf("== 25. Static bodies written per frame or by the callback reach Jolt ==\n");
+    for (const bool with_callback : {false, true}) {
+        const MetaEngineConfig cfg = make_config();
+        void* handle = meta_engine_create(&cfg);
+        auto* eng = static_cast<MetaEngine*>(handle);
+        const entt::entity level = eng->create_entity(TRS{}, 1u);
+        const entt::entity prop = eng->create_entity(TRS{Vec3{2.0f, 0.0f, 0.0f}}, 2u);
+        eng->attach(level, prop); // no body anywhere above the floor
+        const entt::entity floor = spawn_floor(*eng, 3u);
+        meta_engine_step(handle, 1.0f / 60.0f);
+
+        // Direct writes (as a gameplay system would do them), no teleport flag.
+        const auto raise = [floor, level](MetaEngine& engine) {
+            engine.registry().get<meta::LocalTransform>(floor).trs.position.y = 9.5f;
+            engine.registry().get<meta::LocalTransform>(level).trs.position.y = 4.0f;
+        };
+        if (with_callback) {
+            eng->set_fixed_step_callback([&](MetaEngine& engine, float) { raise(engine); });
+        } else {
+            raise(*eng);
+        }
+        const entt::entity ball = eng->create_entity(TRS{Vec3{0.0f, 13.0f, 0.0f}}, 4u);
+        eng->add_rigid_body(ball, RigidBody{}, Collider{});
+        for (int i = 0; i < 180; ++i) {
+            meta_engine_step(handle, 1.0f / 60.0f);
+        }
+        const float ball_y = eng->registry().get<meta::WorldTransform>(ball).trs.position.y;
+        const float prop_y = eng->registry().get<meta::WorldTransform>(prop).trs.position.y;
+        CHECK(near(ball_y, 10.5f, 0.05f), "ball landed on the raised floor (callback=%d, y=%.3f)",
+              with_callback ? 1 : 0, static_cast<double>(ball_y));
+        CHECK(near(prop_y, 4.0f), "non-physics child followed its parent (callback=%d, y=%.3f)",
+              with_callback ? 1 : 0, static_cast<double>(prop_y));
+        meta_engine_destroy(handle);
+    }
+
+    std::printf("== 26. Continuous collision detection is an opt-in per body ==\n");
+    for (const bool ccd : {false, true}) {
+        const MetaEngineConfig cfg = make_config();
+        void* handle = meta_engine_create(&cfg);
+        auto* eng = static_cast<MetaEngine*>(handle);
+        eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
+
+        const entt::entity wall = eng->create_entity(TRS{Vec3{5.5f, 0.0f, 0.0f}}, 1u);
+        RigidBody fixed{};
+        fixed.motion_type = BodyMotionType::Static;
+        Collider slab{};
+        slab.half_extents = {0.1f, 5.0f, 5.0f};
+        eng->add_rigid_body(wall, fixed, slab);
+
+        Collider pellet{};
+        pellet.shape = ColliderShapeType::Sphere;
+        pellet.half_extents = {0.1f, 0.0f, 0.0f};
+        RigidBody fast{};
+        fast.linear_damping = 0.0f;
+        fast.linear_velocity = {60.0f, 0.0f, 0.0f}; // 1 m per tick
+        fast.continuous_collision = ccd ? 1u : 0u;
+        const entt::entity bullet = eng->create_entity(TRS{}, 2u);
+        eng->add_rigid_body(bullet, fast, pellet);
+
+        // A second bullet with its own hitbox in front: the sweep must skip it.
+        const entt::entity shooter = eng->create_entity(TRS{Vec3{0.0f, 20.0f, 0.0f}}, 3u);
+        const entt::entity hitbox = eng->create_entity(TRS{Vec3{0.6f, 0.0f, 0.0f}}, 4u);
+        eng->attach(shooter, hitbox);
+        eng->add_rigid_body(shooter, fast, pellet);
+        eng->add_rigid_body(hitbox, fixed, pellet);
+
+        for (int i = 0; i < 30; ++i) {
+            meta_engine_step(handle, 1.0f / 60.0f);
+        }
+        const float x = eng->registry().get<meta::WorldTransform>(bullet).trs.position.x;
+        const float free_x = eng->registry().get<meta::WorldTransform>(shooter).trs.position.x;
+        CHECK(ccd ? x < 5.5f : x > 6.0f, "ccd=%d: thin wall %s the bullet (x=%.2f)", ccd ? 1 : 0,
+              ccd ? "stops" : "misses", static_cast<double>(x));
+        CHECK(near(free_x, 30.0f, 0.1f), "ccd=%d: own hitbox does not block (x=%.2f)",
+              ccd ? 1 : 0, static_cast<double>(free_x));
+        meta_engine_destroy(handle);
+    }
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_phase2_ccd";
+        std::filesystem::create_directories(dir);
+        const std::string root = dir.string();
+        const auto load = [&](const char* bullet_line) -> float {
+            std::ofstream(dir / "meta_scene.txt")
+                << "gravity 0 0 0\nasset 1 m\n"
+                << "entity Wall pos 5.5 0 0 asset 1 collider box 0.1 5 5\n"
+                << bullet_line << "\n";
+            const MetaEngineConfig cfg = make_config(root.c_str());
+            void* handle = meta_engine_create(&cfg);
+            auto* eng = static_cast<MetaEngine*>(handle);
+            entt::entity bullet = entt::null;
+            for (auto [e, rb] : eng->registry().view<RigidBody>().each()) {
+                if (rb.motion_type == BodyMotionType::Dynamic) {
+                    bullet = e;
+                }
+            }
+            float x = -1.0f;
+            if (bullet != entt::null) {
+                eng->set_linear_velocity(bullet, Vec3{60.0f, 0.0f, 0.0f});
+                eng->apply_impulse(bullet, Vec3{0.0f, 0.0f, 0.0f}); // spawns it
+                eng->set_linear_velocity(bullet, Vec3{60.0f, 0.0f, 0.0f});
+                for (int i = 0; i < 30; ++i) {
+                    meta_engine_step(handle, 1.0f / 60.0f);
+                }
+                x = eng->registry().get<meta::WorldTransform>(bullet).trs.position.x;
+            }
+            meta_engine_destroy(handle);
+            return x;
+        };
+        const float x = load("entity B asset 1 body dynamic ccd collider sphere 0.1");
+        CHECK(x > 0.0f && x < 5.5f, "scene `ccd` stops the bullet at the wall (x=%.2f)",
+              static_cast<double>(x));
+        CHECK(load("entity B asset 1 body dynamic collider sphere 0.1\n"
+                   "entity C asset 1 body static ccd") < 0.0f,
+              "`ccd` on a non-dynamic body rejects the scene");
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    std::printf("== 27. Teleport and early spawn see parents moved since the last step ==\n");
+    {
+        const MetaEngineConfig cfg = make_config();
+        void* handle = meta_engine_create(&cfg);
+        auto* eng = static_cast<MetaEngine*>(handle);
+        eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
+        const auto world_x = [eng](entt::entity e) {
+            return eng->registry().get<meta::WorldTransform>(e).trs.position.x;
+        };
+
+        const entt::entity top = eng->create_entity(TRS{}, 1u);
+        const entt::entity mid = eng->create_entity(TRS{}, 2u);
+        const entt::entity leaf = eng->create_entity(TRS{}, 3u);
+        eng->attach(top, mid);
+        eng->attach(mid, leaf);
+        RigidBody fixed{};
+        fixed.motion_type = BodyMotionType::Static;
+        eng->add_rigid_body(leaf, fixed, Collider{});
+        meta_engine_step(handle, 1.0f / 60.0f);
+
+        eng->set_local_transform(top, TRS{Vec3{10.0f, 0.0f, 0.0f}}); // grandparent
+        eng->teleport_body(leaf, TRS{Vec3{5.0f, 0.0f, 0.0f}});
+        meta_engine_step(handle, 1.0f / 60.0f);
+        CHECK(near(world_x(leaf), 5.0f), "teleported child lands on the target (x=%.3f)",
+              static_cast<double>(world_x(leaf)));
+
+        // Impulse on a body that has no Jolt body yet, under a just-moved parent.
+        eng->set_local_transform(top, TRS{Vec3{-40.0f, 0.0f, 0.0f}});
+        const entt::entity late = eng->create_entity(TRS{Vec3{1.0f, 30.0f, 0.0f}}, 4u);
+        const entt::entity bystander = eng->create_entity(TRS{Vec3{0.0f, 60.0f, 0.0f}}, 5u);
+        eng->attach(top, late);
+        eng->add_rigid_body(late, RigidBody{}, Collider{});
+        eng->add_rigid_body(bystander, RigidBody{}, Collider{});
+        const uint32_t bodies_before = eng->physics_stats().body_count;
+        eng->apply_impulse(late, Vec3{0.0f, 0.0f, 2.0f});
+        CHECK(eng->physics_stats().body_count == bodies_before + 1u,
+              "only the body that needs it is spawned early");
+        meta_engine_step(handle, 1.0f / 60.0f);
+        CHECK(near(world_x(late), -39.0f), "it spawned at its parent's new position (x=%.3f)",
+              static_cast<double>(world_x(late)));
+        CHECK(eng->registry().get<RigidBody>(late).linear_velocity.z > 1.0f &&
+                  eng->physics_stats().body_count == bodies_before + 2u,
+              "impulse applied; the other body spawned on the next step");
+        meta_engine_destroy(handle);
+    }
+
+    std::printf("== 28. Child colliders form a compound shape with their dynamic body ==\n");
+    {
+        const MetaEngineConfig cfg = make_config();
+        void* handle = meta_engine_create(&cfg);
+        auto* eng = static_cast<MetaEngine*>(handle);
+        eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
+        const auto position = [eng](entt::entity e) {
+            return eng->registry().get<meta::WorldTransform>(e).trs.position;
+        };
+        const auto velocity = [eng](entt::entity e) {
+            return eng->registry().get<RigidBody>(e).linear_velocity;
+        };
+        const auto spin = [eng](entt::entity e) {
+            return eng->registry().get<RigidBody>(e).angular_velocity;
+        };
+        const auto run = [handle](int steps) {
+            for (int i = 0; i < steps; ++i) {
+                meta_engine_step(handle, 1.0f / 60.0f);
+            }
+        };
+        RigidBody fixed{};
+        fixed.motion_type = BodyMotionType::Static;
+        RigidBody loose{};
+        loose.linear_damping = 0.0f;
+        loose.angular_damping = 0.0f;
+        loose.allow_sleeping = 0u;
+        const auto child_collider = [&](entt::entity parent, Vec3 offset) {
+            const entt::entity e = eng->create_entity(TRS{offset}, 3u);
+            eng->attach(parent, e);
+            eng->add_rigid_body(e, fixed, Collider{});
+            return e;
+        };
+        // Fires a ball along +Z at (x, 0, 0) and reports whether it got through.
+        const auto probe = [&](float x) {
+            const entt::entity ball = eng->create_entity(TRS{Vec3{x, 0.0f, -4.0f}}, 9u);
+            RigidBody shot = loose;
+            shot.linear_velocity = {0.0f, 0.0f, 8.0f};
+            eng->add_rigid_body(ball, shot, Collider{});
+            run(60);
+            const bool hit = position(ball).z < 3.5f; // z = 4 if nothing was in the way
+            eng->destroy_entity(ball);
+            return hit;
+        };
+
+        const entt::entity body = eng->create_entity(TRS{}, 1u);
+        eng->add_rigid_body(body, loose, Collider{});
+        const entt::entity arm = eng->create_entity(TRS{}, 2u); // plain node in between
+        eng->attach(body, arm);
+        const entt::entity tip = child_collider(arm, Vec3{3.0f, 0.0f, 0.0f});
+        run(1);
+        CHECK(eng->physics_stats().body_count == 1u &&
+                  eng->registry().all_of<meta::CompoundPart>(tip),
+              "a child collider is part of the body, not a body (bodies=%u)",
+              eng->physics_stats().body_count);
+
+        const auto reset = [&] {
+            eng->teleport_body(body, TRS{});
+            eng->set_linear_velocity(body, Vec3{});
+            eng->add_rigid_body(body, loose, Collider{}); // also respawns: parts must survive
+            run(1);
+        };
+        CHECK(probe(3.0f), "the part is solid");
+        CHECK(velocity(body).z > 0.5f && std::fabs(spin(body).y) > 0.2f,
+              "an off-center hit on the part pushes and spins the body (vz=%.2f, wy=%.2f)",
+              static_cast<double>(velocity(body).z), static_cast<double>(spin(body).y));
+
+        reset();
+        CHECK(eng->physics_stats().body_count == 1u &&
+                  eng->registry().all_of<meta::CompoundPart>(tip),
+              "parts survive a respawn of their body");
+        eng->apply_impulse(body, Vec3{0.0f, 2.0f, 0.0f});
+        run(1);
+        CHECK(near(velocity(body).y, 2.0f, 0.02f),
+              "RigidBody::mass stays the total mass (vy=%.3f)",
+              static_cast<double>(velocity(body).y));
+
+        // Animate the part: the shape follows, without allocating.
+        reset();
+        eng->set_local_transform(tip, TRS{Vec3{6.0f, 0.0f, 0.0f}});
+        run(1);
+        CHECK(!probe(3.0f), "a moved part no longer blocks its old place");
+        CHECK(probe(6.0f), "a moved part blocks its new place");
+#if META_TEST_TRACK_ALLOCS
+        reset();
+        const auto animate = [&](int i) {
+            eng->set_local_transform(tip, TRS{Vec3{6.0f + 0.01f * static_cast<float>(i), 0.0f, 0.0f}});
+            run(1);
+        };
+        for (int i = 0; i < 10; ++i) {
+            animate(i);
+        }
+        g_alloc_count.store(0u, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_release);
+        for (int i = 10; i < 60; ++i) {
+            animate(i);
+        }
+        g_track_allocs.store(false, std::memory_order_release);
+        CHECK(g_alloc_count.load() == 0u, "animating a part allocates nothing (%llu)",
+              static_cast<unsigned long long>(g_alloc_count.load()));
+#endif
+
+        // Colliders can come and go at runtime.
+        reset();
+        const entt::entity other = child_collider(body, Vec3{-3.0f, 0.0f, 0.0f});
+        run(1);
+        CHECK(probe(-3.0f), "a collider added at runtime is solid");
+        reset();
+        eng->destroy_entity(other);
+        run(1);
+        CHECK(!probe(-3.0f), "a destroyed collider is gone");
+
+        reset();
+        eng->detach(arm);
+        run(1);
+        CHECK(eng->physics_stats().body_count == 2u &&
+                  !eng->registry().all_of<meta::CompoundPart>(tip),
+              "detaching a subtree gives its colliders their own bodies (bodies=%u)",
+              eng->physics_stats().body_count);
+        eng->attach(body, arm);
+        run(1);
+        CHECK(eng->physics_stats().body_count == 1u, "attaching merges them again (bodies=%u)",
+              eng->physics_stats().body_count);
+
+        // A kinematic body in between keeps its colliders out of the compound.
+        eng->add_rigid_body(arm, RigidBody{BodyMotionType::Kinematic}, Collider{});
+        run(1);
+        CHECK(eng->physics_stats().body_count == 3u &&
+                  !eng->registry().all_of<meta::CompoundPart>(tip),
+              "colliders below a kinematic child stay separate (bodies=%u)",
+              eng->physics_stats().body_count);
+
+        // Sensors cannot be part of a solid body.
+        const entt::entity zone = eng->create_entity(TRS{}, 4u);
+        eng->attach(body, zone);
+        Collider sensor{};
+        sensor.is_sensor = 1u;
+        eng->add_rigid_body(zone, fixed, sensor);
+        run(1);
+        CHECK(eng->physics_stats().body_count == 4u, "a sensor stays a body of its own (bodies=%u)",
+              eng->physics_stats().body_count);
+
+        eng->destroy_entity(body);
+        run(1);
+        CHECK(eng->physics_stats().body_count == 0u, "destroying the body removes everything");
+        meta_engine_destroy(handle);
+    }
+    {
+        // Legs authored in a scene file, on a scaled parent, carry the weight.
+        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_phase2_compound";
+        std::filesystem::create_directories(dir);
+        const std::string root = dir.string();
+        std::ofstream(dir / "meta_scene.txt")
+            << "asset 1 m\n"
+            << "entity Floor pos 0 -0.5 0 asset 1 body static collider box 20 0.5 20\n"
+            << "entity Table pos 0 5 0 scale 2 asset 1 body dynamic mass 8 collider box 2 0.2 1\n"
+            << "entity LegL parent Table pos -0.8 -1 0 asset 1 collider box 0.2 1 1\n"
+            << "entity LegR parent Table pos 0.8 -1 0 asset 1 collider box 0.2 1 1\n";
+        const MetaEngineConfig cfg = make_config(root.c_str());
+        void* handle = meta_engine_create(&cfg);
+        auto* eng = static_cast<MetaEngine*>(handle);
+        for (int i = 0; i < 240; ++i) {
+            meta_engine_step(handle, 1.0f / 60.0f);
+        }
+        float table_y = -99.0f;
+        for (auto [e, rb, w] : eng->registry().view<RigidBody, meta::WorldTransform>().each()) {
+            if (rb.motion_type == BodyMotionType::Dynamic) {
+                table_y = w.trs.position.y;
+            }
+        }
+        // Legs: offset -1 * scale 2 = -2, half height 1 -> the top rests at y = 3.
+        CHECK(eng->physics_stats().body_count == 2u && near(table_y, 3.0f, 0.05f),
+              "table stands on its two legs (y=%.3f, bodies=%u)", static_cast<double>(table_y),
+              eng->physics_stats().body_count);
+        meta_engine_destroy(handle);
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
     }
