@@ -305,31 +305,31 @@
 </head>
 <body>
   <!-- Always-visible HUD -->
-  <div id="xp_bar_bg" meta-pointer="pass">
-    <div id="xp_bar_fill" meta-pointer="pass"></div>
+  <div id="xp_bar_bg" skolla-pointer="pass">
+    <div id="xp_bar_fill" skolla-pointer="pass"></div>
   </div>
 
-  <div id="hud_top_left" meta-pointer="pass">
-    <div id="hp_label" meta-pointer="pass">HP 100 / 100</div>
-    <div id="hp_bar_bg" meta-pointer="pass">
-      <div id="hp_bar_fill" meta-pointer="pass"></div>
+  <div id="hud_top_left" skolla-pointer="pass">
+    <div id="hp_label" skolla-pointer="pass">HP 100 / 100</div>
+    <div id="hp_bar_bg" skolla-pointer="pass">
+      <div id="hp_bar_fill" skolla-pointer="pass"></div>
     </div>
-    <div id="lv_label" meta-pointer="pass">LV 1   XP 0 / 10</div>
+    <div id="lv_label" skolla-pointer="pass">LV 1   XP 0 / 10</div>
   </div>
 
-  <div id="hud_top_center" meta-pointer="pass">
-    <div id="timer_text" meta-pointer="pass">00:00</div>
-    <div id="wave_text" meta-pointer="pass">WAVE 1</div>
+  <div id="hud_top_center" skolla-pointer="pass">
+    <div id="timer_text" skolla-pointer="pass">00:00</div>
+    <div id="wave_text" skolla-pointer="pass">WAVE 1</div>
   </div>
 
-  <div id="hud_top_right" meta-pointer="pass">
-    <div id="kills_text" meta-pointer="pass">KILLS 0</div>
-    <div id="enemies_text" meta-pointer="pass">FOES 0</div>
-    <div id="pause_hint" meta-pointer="pass">ESC: PAUSE</div>
+  <div id="hud_top_right" skolla-pointer="pass">
+    <div id="kills_text" skolla-pointer="pass">KILLS 0</div>
+    <div id="enemies_text" skolla-pointer="pass">FOES 0</div>
+    <div id="pause_hint" skolla-pointer="pass">ESC: PAUSE</div>
   </div>
 
-  <div id="hud_bottom" meta-pointer="pass">
-    <div id="weapons_text" meta-pointer="pass">WAND LV1  |  ORBS LV0  |  NOVA LV0  |  SPD LV1</div>
+  <div id="hud_bottom" skolla-pointer="pass">
+    <div id="weapons_text" skolla-pointer="pass">WAND LV1  |  ORBS LV0  |  NOVA LV0  |  SPD LV1</div>
   </div>
 
   <!-- Pause Menu Modal -->

@@ -8,13 +8,13 @@
  * transform interpolation hot paths, staying tiny and fully inline.
  */
 
-#ifndef META_ENGINE_CORE_MATH_H
-#define META_ENGINE_CORE_MATH_H
+#ifndef SKOLLA_ENGINE_CORE_MATH_H
+#define SKOLLA_ENGINE_CORE_MATH_H
 
 #include <cmath>
 #include <cstring>
 
-namespace meta::math {
+namespace skolla::math {
 
 /** @brief 3-component float vector (Right-Handed, Y-up, meters). */
 struct Vec3 {
@@ -39,7 +39,7 @@ constexpr Vec3 lerp(const Vec3& a, const Vec3& b, float t) {
 }
 
 /**
- * @brief Unit quaternion stored as (x, y, z, w) - matches MetaRenderTransform.
+ * @brief Unit quaternion stored as (x, y, z, w) - matches SkollaRenderTransform.
  */
 struct Quat {
     float x = 0.0f;
@@ -200,6 +200,6 @@ inline TRS trs_lerp(const TRS& a, const TRS& b, float alpha) {
     };
 }
 
-} // namespace meta::math
+} // namespace skolla::math
 
-#endif /* META_ENGINE_CORE_MATH_H */
+#endif /* SKOLLA_ENGINE_CORE_MATH_H */

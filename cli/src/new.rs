@@ -33,7 +33,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let name = match name {
         Some(n) => n,
         None => {
-            eprintln!("error: `meta new` requires a package name\n\nusage: meta new <name> [--lang rust|python|c]");
+            eprintln!("error: `skolla new` requires a package name\n\nusage: skolla new <name> [--lang rust|python|c]");
             return ExitCode::from(2);
         }
     };
@@ -84,8 +84,8 @@ pub fn run(args: &[String]) -> ExitCode {
     };
 
     let steps: Vec<(PathBuf, String)> = vec![
-        (dir.join("meta_package.json"), apply(templates::PACKAGE_JSON)),
-        (dir.join("meta_scene.txt"), apply(templates::SCENE_MANIFEST)),
+        (dir.join("skolla_package.json"), apply(templates::PACKAGE_JSON)),
+        (dir.join("skolla_scene.txt"), apply(templates::SCENE_MANIFEST)),
         (dir.join("ui/main.rml"), apply(templates::MAIN_RML)),
         (dir.join("README.md"), apply(templates::PACKAGE_README)),
         (dir.join(".gitignore"), "/build/\n".to_string()),
@@ -110,8 +110,8 @@ pub fn run(args: &[String]) -> ExitCode {
     println!("created package `{name}` ({lang} gameplay system)");
     println!("\nnext steps:");
     println!("  cd {name}");
-    println!("  meta build-dir");
-    println!("  meta validate");
-    println!("  meta serve build");
+    println!("  skolla build-dir");
+    println!("  skolla validate");
+    println!("  skolla serve build");
     ExitCode::SUCCESS
 }

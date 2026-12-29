@@ -1,8 +1,8 @@
-// MetaGodotRenderer.cs (Godot 4.x C# binding)
+// SkollaGodotRenderer.cs (Godot 4.x C# binding)
 //
-// GPU instanced 3D renderer consuming pre-grouped MetaRenderBatch slices
-// straight from MetaFrameSnapshot into reusable MultiMeshInstance3D slots.
-// Godot shares the Meta-Engine's canonical Right-Handed Y-up coordinate space,
+// GPU instanced 3D renderer consuming pre-grouped SkollaRenderBatch slices
+// straight from SkollaFrameSnapshot into reusable MultiMeshInstance3D slots.
+// Godot shares the Skolla's canonical Right-Handed Y-up coordinate space,
 // so transforms are uploaded with zero handedness conversion. Instances with a
 // tint_rgba draw with a tinted copy of the mesh (albedo and emission, as the
 // Unity renderer does).
@@ -12,9 +12,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using Godot;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public sealed class MetaGodotRenderer : IDisposable
+    public sealed class SkollaGodotRenderer : IDisposable
     {
         private readonly Node3D _parent;
         private readonly Dictionary<uint, Mesh[]> _visuals = new();
@@ -30,7 +30,7 @@ namespace MetaEngine
         public int DrawCalls { get; private set; }
         public float PackMs { get; private set; }
 
-        public MetaGodotRenderer(Node3D parent)
+        public SkollaGodotRenderer(Node3D parent)
         {
             _parent = parent;
         }
@@ -62,7 +62,7 @@ namespace MetaEngine
                 };
                 var mmi = new MultiMeshInstance3D
                 {
-                    Name = $"MetaBatch_{_pool.Count}",
+                    Name = $"SkollaBatch_{_pool.Count}",
                     Multimesh = mm,
                     Visible = false,
                 };
@@ -114,7 +114,7 @@ namespace MetaEngine
             return copy;
         }
 
-        public unsafe void Render(ref MetaFrameSnapshot snapshot)
+        public unsafe void Render(ref SkollaFrameSnapshot snapshot)
         {
             DrawnInstances = 0;
             DrawCalls = 0;
@@ -127,15 +127,15 @@ namespace MetaEngine
 
                 for (uint b = 0; b < snapshot.batch_count; ++b)
                 {
-                    MetaRenderBatch batch = snapshot.batches[b];
+                    SkollaRenderBatch batch = snapshot.batches[b];
                     if (batch.transform_count == 0 || !_visuals.TryGetValue(batch.asset_id, out Mesh[] meshes))
                     {
                         continue;
                     }
 
                     int count = (int)batch.transform_count;
-                    bool castShadows = (batch.flags & (uint)MetaRenderFlags.CastShadows) != 0;
-                    MetaRenderTransform* trsPtr = snapshot.transforms + batch.transform_offset;
+                    bool castShadows = (batch.flags & (uint)SkollaRenderFlags.CastShadows) != 0;
+                    SkollaRenderTransform* trsPtr = snapshot.transforms + batch.transform_offset;
 
                     // Partition by tint (typically 1-3 distinct values per batch).
                     _tintOrder.Clear();
@@ -161,7 +161,7 @@ namespace MetaEngine
                             MultiMesh mm = slot.Multimesh;
                             for (int i = 0; i < group.Count; ++i)
                             {
-                                MetaRenderTransform t = trsPtr[group[i]];
+                                SkollaRenderTransform t = trsPtr[group[i]];
                                 var q = new Quaternion(t.qx, t.qy, t.qz, t.qw);
                                 var basis = new Basis(q) * Basis.FromScale(new Vector3(t.sx, t.sy, t.sz));
                                 mm.SetInstanceTransform(i, new Transform3D(basis, new Vector3(t.px, t.py, t.pz)));

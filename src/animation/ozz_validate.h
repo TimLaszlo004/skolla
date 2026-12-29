@@ -3,14 +3,14 @@
  * @brief Structural validation of a deserialized ozz animation.
  */
 
-#ifndef META_ENGINE_ANIMATION_OZZ_VALIDATE_H
-#define META_ENGINE_ANIMATION_OZZ_VALIDATE_H
+#ifndef SKOLLA_ENGINE_ANIMATION_OZZ_VALIDATE_H
+#define SKOLLA_ENGINE_ANIMATION_OZZ_VALIDATE_H
 
 namespace ozz::animation {
 class Animation;
 }
 
-namespace meta::animation {
+namespace skolla::animation {
 
 /**
  * @brief Checks every invariant ozz's SamplingJob relies on without testing.
@@ -21,6 +21,6 @@ namespace meta::animation {
  */
 bool validate_animation_data(const ozz::animation::Animation& animation);
 
-} // namespace meta::animation
+} // namespace skolla::animation
 
-#endif /* META_ENGINE_ANIMATION_OZZ_VALIDATE_H */
+#endif /* SKOLLA_ENGINE_ANIMATION_OZZ_VALIDATE_H */

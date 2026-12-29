@@ -1,6 +1,6 @@
 // The engine's UI overlay: premultiplied alpha, sRGB vertex colours and
 // textures. _ToLinear is set when the render target re-encodes to sRGB.
-Shader "Hidden/MetaEngine/UI"
+Shader "Hidden/SkollaEngine/UI"
 {
     Properties
     {

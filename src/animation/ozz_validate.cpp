@@ -20,7 +20,7 @@
 #define OZZ_INCLUDE_PRIVATE_HEADER
 #include "animation/runtime/animation_keyframe.h"
 
-namespace meta::animation {
+namespace skolla::animation {
 namespace {
 
 using ozz::animation::Animation;
@@ -241,4 +241,4 @@ bool validate_animation_data(const Animation& animation) {
            valid_channel(animation, animation.scales_ctrl(), scales.size(), finite(scales));
 }
 
-} // namespace meta::animation
+} // namespace skolla::animation

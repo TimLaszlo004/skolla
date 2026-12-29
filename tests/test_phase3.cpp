@@ -30,16 +30,16 @@
 #include "core/engine.h"
 #include "core/scene_loader.h"
 #include "ecs/components.h"
-#include "meta_engine/meta_engine_c_api.h"
-#include "meta_engine/meta_input_event.h"
-#include "meta_engine/meta_pose_event.h"
+#include "skolla_engine/skolla_engine_c_api.h"
+#include "skolla_engine/skolla_input_event.h"
+#include "skolla_engine/skolla_pose_event.h"
 #include "wasm/dependency_graph.h"
 #include "wasm/wasm_abi.h"
 #include "wasm/wasm_runtime.h"
 
 // Track steady-state C++ heap allocations on non-sanitizer builds.
 #if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
-#define META_TEST_TRACK_ALLOCS 1
+#define SKOLLA_TEST_TRACK_ALLOCS 1
 namespace {
 std::atomic<bool>     g_track_allocs{false};
 std::atomic<uint64_t> g_alloc_count{0};
@@ -60,33 +60,33 @@ void* operator new(std::size_t size) {
 }
 
 #if defined(__GNUC__)
-#define META_TEST_NOINLINE __attribute__((noinline))
+#define SKOLLA_TEST_NOINLINE __attribute__((noinline))
 #else
-#define META_TEST_NOINLINE
+#define SKOLLA_TEST_NOINLINE
 #endif
-META_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
-META_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+SKOLLA_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
+SKOLLA_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 #else
-#define META_TEST_TRACK_ALLOCS 0
+#define SKOLLA_TEST_TRACK_ALLOCS 0
 #endif
 
-// Pin key MetaWasmFrameContext offsets used by generated WASM test modules.
-static_assert(offsetof(MetaWasmFrameContext, entity_count) == 0);
-static_assert(offsetof(MetaWasmFrameContext, entity_ids_ptr) == 4);
-static_assert(offsetof(MetaWasmFrameContext, local_transforms_ptr) == 8);
-static_assert(offsetof(MetaWasmFrameContext, world_transforms_ptr) == 12);
-static_assert(offsetof(MetaWasmFrameContext, renderables_ptr) == 16);
-static_assert(offsetof(MetaWasmFrameContext, physics_bodies_ptr) == 20);
-static_assert(offsetof(MetaWasmFrameContext, script_data_ptr) == 24);
-static_assert(offsetof(MetaWasmFrameContext, input_events_ptr) == 28);
-static_assert(offsetof(MetaWasmFrameContext, input_event_count) == 32);
-static_assert(offsetof(MetaWasmFrameContext, pose_events_ptr) == 36);
-static_assert(offsetof(MetaWasmFrameContext, pose_event_count) == 40);
-static_assert(offsetof(MetaWasmFrameContext, commands_ptr) == 44);
-static_assert(offsetof(MetaWasmFrameContext, command_capacity) == 48);
-static_assert(offsetof(MetaWasmFrameContext, command_count) == 52);
-static_assert(offsetof(MetaWasmFrameContext, string_arena_ptr) == 56);
-static_assert(offsetof(MetaWasmFrameContext, string_arena_capacity) == 60);
+// Pin key SkollaWasmFrameContext offsets used by generated WASM test modules.
+static_assert(offsetof(SkollaWasmFrameContext, entity_count) == 0);
+static_assert(offsetof(SkollaWasmFrameContext, entity_ids_ptr) == 4);
+static_assert(offsetof(SkollaWasmFrameContext, local_transforms_ptr) == 8);
+static_assert(offsetof(SkollaWasmFrameContext, world_transforms_ptr) == 12);
+static_assert(offsetof(SkollaWasmFrameContext, renderables_ptr) == 16);
+static_assert(offsetof(SkollaWasmFrameContext, physics_bodies_ptr) == 20);
+static_assert(offsetof(SkollaWasmFrameContext, script_data_ptr) == 24);
+static_assert(offsetof(SkollaWasmFrameContext, input_events_ptr) == 28);
+static_assert(offsetof(SkollaWasmFrameContext, input_event_count) == 32);
+static_assert(offsetof(SkollaWasmFrameContext, pose_events_ptr) == 36);
+static_assert(offsetof(SkollaWasmFrameContext, pose_event_count) == 40);
+static_assert(offsetof(SkollaWasmFrameContext, commands_ptr) == 44);
+static_assert(offsetof(SkollaWasmFrameContext, command_capacity) == 48);
+static_assert(offsetof(SkollaWasmFrameContext, command_count) == 52);
+static_assert(offsetof(SkollaWasmFrameContext, string_arena_ptr) == 56);
+static_assert(offsetof(SkollaWasmFrameContext, string_arena_capacity) == 60);
 
 namespace {
 
@@ -113,24 +113,24 @@ struct LogCapture {
         if (std::strstr(msg, "loaded AOT system") != nullptr) {
             self->aot_loads.fetch_add(1u, std::memory_order_relaxed);
         }
-        if (level == META_LOG_LEVEL_INFO) {
+        if (level == SKOLLA_LOG_LEVEL_INFO) {
             self->infos.fetch_add(1u, std::memory_order_relaxed);
-        } else if (level == META_LOG_LEVEL_WARN) {
+        } else if (level == SKOLLA_LOG_LEVEL_WARN) {
             self->warns.fetch_add(1u, std::memory_order_relaxed);
         } else {
             self->errors.fetch_add(1u, std::memory_order_relaxed);
-            if (std::getenv("META_TEST_VERBOSE") != nullptr) {
+            if (std::getenv("SKOLLA_TEST_VERBOSE") != nullptr) {
                 std::fprintf(stderr, "  [ERR] %s\n", msg);
             }
         }
     }
 };
 
-MetaEngineConfig make_config(LogCapture* logs = nullptr, const char* root = nullptr,
-                             uint32_t flags = META_CONFIG_NONE) {
-    MetaEngineConfig cfg{};
-    cfg.abi_version = META_ENGINE_ABI_VERSION;
-    cfg.struct_size = static_cast<uint32_t>(sizeof(MetaEngineConfig));
+SkollaEngineConfig make_config(LogCapture* logs = nullptr, const char* root = nullptr,
+                             uint32_t flags = SKOLLA_CONFIG_NONE) {
+    SkollaEngineConfig cfg{};
+    cfg.abi_version = SKOLLA_ENGINE_ABI_VERSION;
+    cfg.struct_size = static_cast<uint32_t>(sizeof(SkollaEngineConfig));
     cfg.project_root_path = root;
     cfg.flags = flags;
     if (logs != nullptr) {
@@ -234,7 +234,7 @@ struct FuncDef {
 };
 
 struct ModuleSpec {
-    MetaWasmSystemDesc   desc{};
+    SkollaWasmSystemDesc   desc{};
     uint32_t             desc_offset{64u};
     uint32_t             initial_pages{2u};
     bool                 export_memory{true};
@@ -249,12 +249,12 @@ struct ModuleSpec {
     int32_t              table_func{-1}; // >= 0: 1-slot funcref table holding this function
 };
 
-MetaWasmSystemDesc make_desc(const char* name, uint32_t read_mask, uint32_t write_mask,
-                             uint32_t flags = META_WASM_FLAG_NONE, uint32_t script_kind = 0u,
+SkollaWasmSystemDesc make_desc(const char* name, uint32_t read_mask, uint32_t write_mask,
+                             uint32_t flags = SKOLLA_WASM_FLAG_NONE, uint32_t script_kind = 0u,
                              int32_t priority = 0) {
-    MetaWasmSystemDesc d{};
-    d.abi_version = META_WASM_ABI_VERSION;
-    d.struct_size = static_cast<uint32_t>(sizeof(MetaWasmSystemDesc));
+    SkollaWasmSystemDesc d{};
+    d.abi_version = SKOLLA_WASM_ABI_VERSION;
+    d.struct_size = static_cast<uint32_t>(sizeof(SkollaWasmSystemDesc));
     d.read_mask = read_mask;
     d.write_mask = write_mask;
     d.flags = flags;
@@ -415,7 +415,7 @@ std::vector<uint8_t> build_module(const ModuleSpec& spec) {
         push_section(mod, 10u, sec);
     }
 
-    // Data section: embed MetaWasmSystemDesc at spec.desc_offset.
+    // Data section: embed SkollaWasmSystemDesc at spec.desc_offset.
     {
         std::vector<uint8_t> sec;
         push_uleb(sec, 1u);
@@ -423,9 +423,9 @@ std::vector<uint8_t> build_module(const ModuleSpec& spec) {
         sec.push_back(0x41u);
         push_sleb(sec, static_cast<int32_t>(spec.desc_offset));
         sec.push_back(0x0Bu);
-        push_uleb(sec, static_cast<uint32_t>(sizeof(MetaWasmSystemDesc)));
+        push_uleb(sec, static_cast<uint32_t>(sizeof(SkollaWasmSystemDesc)));
         const auto* raw = reinterpret_cast<const uint8_t*>(&spec.desc);
-        sec.insert(sec.end(), raw, raw + sizeof(MetaWasmSystemDesc));
+        sec.insert(sec.end(), raw, raw + sizeof(SkollaWasmSystemDesc));
         push_section(mod, 11u, sec);
     }
 
@@ -440,8 +440,8 @@ std::vector<uint8_t> build_velocity_integrator_wasm(const char* name, uint32_t f
                                                     int32_t priority = 0) {
     ModuleSpec spec{};
     spec.desc = make_desc(name,
-                          META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_SCRIPT_DATA,
-                          META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_SCRIPT_DATA,
+                          SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_SCRIPT_DATA,
+                          SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_SCRIPT_DATA,
                           flags, script_kind, priority);
     // params: 0=dt(f32), 1=count(i32)
     // locals: 2=i(i32), 3=lt_ptr(i32), 4=sd_ptr(i32), 5=lt_addr(i32), 6=sd_addr(i32)
@@ -502,7 +502,7 @@ void emit_script_loop(Code& c, uint32_t store_offset, const LoadValue& load_valu
 // and writes the count to script_data[i].u0.
 std::vector<uint8_t> build_counter_wasm(const char* name) {
     ModuleSpec spec{};
-    spec.desc = make_desc(name, META_WASM_COMP_SCRIPT_DATA, META_WASM_COMP_SCRIPT_DATA);
+    spec.desc = make_desc(name, SKOLLA_WASM_COMP_SCRIPT_DATA, SKOLLA_WASM_COMP_SCRIPT_DATA);
     spec.update_locals = {kI32, kI32};
     Code& c = spec.update_body;
     c.global_get(1u); c.i32_const(1); c.i32_add(); c.global_set(1u);
@@ -513,7 +513,7 @@ std::vector<uint8_t> build_counter_wasm(const char* name) {
 // script_data[i].u1 = script_data[i].u0.
 std::vector<uint8_t> build_copier_wasm(const char* name) {
     ModuleSpec spec{};
-    spec.desc = make_desc(name, META_WASM_COMP_SCRIPT_DATA, META_WASM_COMP_SCRIPT_DATA);
+    spec.desc = make_desc(name, SKOLLA_WASM_COMP_SCRIPT_DATA, SKOLLA_WASM_COMP_SCRIPT_DATA);
     spec.update_locals = {kI32, kI32};
     Code& c = spec.update_body;
     emit_script_loop(c, 12u, [&c] { c.local_get(3u); c.i32_load(8u); });
@@ -525,7 +525,7 @@ std::vector<uint8_t> build_copier_wasm(const char* name) {
 using namespace wbin;
 
 // ---------------------------------------------------------------------------
-// AOT mode (`--aot`): every module is compiled with tools/meta_aotc.py first.
+// AOT mode (`--aot`): every module is compiled with tools/skolla_aotc.py first.
 // ---------------------------------------------------------------------------
 bool g_aot = false;
 
@@ -540,7 +540,7 @@ std::filesystem::path test_dir(const char* name) {
               static_cast<std::streamsize>(bytes.size()));
 }
 
-#if defined(META_TEST_WAMRC)
+#if defined(SKOLLA_TEST_WAMRC)
 std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 
 bool run_command(std::string command) {
@@ -550,15 +550,15 @@ bool run_command(std::string command) {
     return std::system(command.c_str()) == 0;
 }
 
-/** @brief `safe` compiles through meta_aotc.py, otherwise with plain wamrc. */
+/** @brief `safe` compiles through skolla_aotc.py, otherwise with plain wamrc. */
 std::vector<uint8_t> compile_aot(const std::vector<uint8_t>& wasm, bool safe = true) {
-    const std::filesystem::path dir = test_dir("meta_phase3_aotc");
+    const std::filesystem::path dir = test_dir("skolla_phase3_aotc");
     std::filesystem::create_directories(dir);
     write_file(dir / "in.wasm", wasm);
     std::filesystem::remove(dir / "out.aot");
-    const std::string tool = safe ? quoted(META_TEST_PYTHON) + " " + quoted(META_TEST_AOTC) +
-                                        " --wamrc " + quoted(META_TEST_WAMRC)
-                                  : quoted(META_TEST_WAMRC);
+    const std::string tool = safe ? quoted(SKOLLA_TEST_PYTHON) + " " + quoted(SKOLLA_TEST_AOTC) +
+                                        " --wamrc " + quoted(SKOLLA_TEST_WAMRC)
+                                  : quoted(SKOLLA_TEST_WAMRC);
     const std::string io = " -o " + quoted((dir / "out.aot").string()) + " " +
                            quoted((dir / "in.wasm").string());
 #if defined(_WIN32)
@@ -574,9 +574,9 @@ std::vector<uint8_t> compile_aot(const std::vector<uint8_t>& wasm, bool safe = t
 }
 #endif
 
-bool load_system(meta::MetaEngine& engine, const std::vector<uint8_t>& wasm,
-                 const meta::wasm::WasmSystemConfig& config = {}) {
-#if defined(META_TEST_WAMRC)
+bool load_system(skolla::SkollaEngine& engine, const std::vector<uint8_t>& wasm,
+                 const skolla::wasm::WasmSystemConfig& config = {}) {
+#if defined(SKOLLA_TEST_WAMRC)
     if (g_aot) {
         const std::vector<uint8_t> aot = compile_aot(wasm);
         CHECK(!aot.empty());
@@ -592,7 +592,7 @@ bool load_system(meta::MetaEngine& engine, const std::vector<uint8_t>& wasm,
 void test_wasm_abi_and_validation_guards() {
     std::printf("[1/31] WASM ABI & validation guards...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // Corrupt / empty bytes rejected cleanly.
     const uint8_t garbage[] = {0xDEu, 0xADu, 0xBEu, 0xEFu};
@@ -602,7 +602,7 @@ void test_wasm_abi_and_validation_guards() {
     // Missing wasm_system_update rejected.
     {
         ModuleSpec s{};
-        s.desc = make_desc("NoUpdate", META_WASM_COMP_LOCAL_TRANSFORM, 0u);
+        s.desc = make_desc("NoUpdate", SKOLLA_WASM_COMP_LOCAL_TRANSFORM, 0u);
         s.export_update = false;
         const auto bin = build_module(s);
         CHECK(!load_system(engine, bin));
@@ -611,7 +611,7 @@ void test_wasm_abi_and_validation_guards() {
     // Wrong wasm_system_update signature (i32 instead of f32, i32) rejected.
     {
         ModuleSpec s{};
-        s.desc = make_desc("BadSig", META_WASM_COMP_LOCAL_TRANSFORM, 0u);
+        s.desc = make_desc("BadSig", SKOLLA_WASM_COMP_LOCAL_TRANSFORM, 0u);
         s.update_params = {kI32};
         const auto bin = build_module(s);
         CHECK(!load_system(engine, bin));
@@ -620,14 +620,14 @@ void test_wasm_abi_and_validation_guards() {
     // Wrong abi_version and struct_size rejected.
     {
         ModuleSpec s{};
-        s.desc = make_desc("BadAbi", META_WASM_COMP_LOCAL_TRANSFORM, 0u);
+        s.desc = make_desc("BadAbi", SKOLLA_WASM_COMP_LOCAL_TRANSFORM, 0u);
         s.desc.abi_version = 99u;
         const auto bin = build_module(s);
         CHECK(!load_system(engine, bin));
     }
     {
         ModuleSpec s{};
-        s.desc = make_desc("BadSize", META_WASM_COMP_LOCAL_TRANSFORM, 0u);
+        s.desc = make_desc("BadSize", SKOLLA_WASM_COMP_LOCAL_TRANSFORM, 0u);
         s.desc.struct_size = 48u;
         const auto bin = build_module(s);
         CHECK(!load_system(engine, bin));
@@ -636,7 +636,7 @@ void test_wasm_abi_and_validation_guards() {
     // WORLD_TRANSFORM is strictly read-only; writing it must be rejected.
     {
         ModuleSpec s{};
-        s.desc = make_desc("WriteWorld", 0u, META_WASM_COMP_WORLD_TRANSFORM);
+        s.desc = make_desc("WriteWorld", 0u, SKOLLA_WASM_COMP_WORLD_TRANSFORM);
         const auto bin = build_module(s);
         CHECK(!load_system(engine, bin));
     }
@@ -644,7 +644,7 @@ void test_wasm_abi_and_validation_guards() {
     // script_kind != 0 without SCRIPT_DATA bit rejected.
     {
         ModuleSpec s{};
-        s.desc = make_desc("BadKind", META_WASM_COMP_LOCAL_TRANSFORM, 0u, 0u, 7u);
+        s.desc = make_desc("BadKind", SKOLLA_WASM_COMP_LOCAL_TRANSFORM, 0u, 0u, 7u);
         const auto bin = build_module(s);
         CHECK(!load_system(engine, bin));
     }
@@ -652,7 +652,7 @@ void test_wasm_abi_and_validation_guards() {
     // Missing wasm_system_bind when context_offset == 0 rejected.
     {
         ModuleSpec s{};
-        s.desc = make_desc("NoBind", META_WASM_COMP_LOCAL_TRANSFORM, 0u);
+        s.desc = make_desc("NoBind", SKOLLA_WASM_COMP_LOCAL_TRANSFORM, 0u);
         s.export_bind = false;
         const auto bin = build_module(s);
         CHECK(!load_system(engine, bin));
@@ -672,7 +672,7 @@ void test_wasm_abi_and_validation_guards() {
 void test_bulk_gather_scatter_and_single_call_invariant() {
     std::printf("[2/31] Bulk gather/scatter & single-call invariant (1000 entities)...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     const auto bin = build_velocity_integrator_wasm("Integrator1000");
     CHECK(load_system(engine, bin));
@@ -681,22 +681,22 @@ void test_bulk_gather_scatter_and_single_call_invariant() {
     std::vector<entt::entity> ents;
     ents.reserve(kCount);
     for (uint32_t i = 0u; i < kCount; ++i) {
-        meta::math::TRS trs{};
+        skolla::math::TRS trs{};
         trs.position = {static_cast<float>(i), 1.0f, 0.0f};
         const entt::entity e = engine.create_entity(trs, 1u);
-        meta::ScriptData sd{};
+        skolla::ScriptData sd{};
         sd.kind = 1u;
         sd.f[0] = 0.5f * static_cast<float>(i + 1u); // vy
-        engine.registry().emplace<meta::ScriptData>(e, sd);
+        engine.registry().emplace<skolla::ScriptData>(e, sd);
         ents.push_back(e);
     }
 
     constexpr float kDt = 0.02f;
     constexpr uint32_t kSteps = 5u;
-    MetaFrameSnapshot snap{};
+    SkollaFrameSnapshot snap{};
     for (uint32_t s = 0u; s < kSteps; ++s) {
-        CHECK(engine.step(kDt) == META_OK);
-        CHECK(engine.swap_and_poll(&snap) == META_OK);
+        CHECK(engine.step(kDt) == SKOLLA_OK);
+        CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     }
 
     const auto ws = engine.wasm_stats();
@@ -707,8 +707,8 @@ void test_bulk_gather_scatter_and_single_call_invariant() {
     CHECK(snap.transform_count == kCount);
 
     for (uint32_t i = 0u; i < kCount; ++i) {
-        const auto& lt = engine.registry().get<meta::LocalTransform>(ents[i]);
-        const auto& sd = engine.registry().get<meta::ScriptData>(ents[i]);
+        const auto& lt = engine.registry().get<skolla::LocalTransform>(ents[i]);
+        const auto& sd = engine.registry().get<skolla::ScriptData>(ents[i]);
         const float expected_y = 1.0f + 0.5f * static_cast<float>(i + 1u) * kDt * kSteps;
         CHECK_NEAR(lt.trs.position.y, expected_y, 1e-3f);
         CHECK(sd.u0 == kSteps);
@@ -722,15 +722,15 @@ void test_bulk_gather_scatter_and_single_call_invariant() {
 void test_readonly_vs_readwrite_mask_enforcement() {
     std::printf("[3/31] Read-only vs read-write mask enforcement...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // Declares LOCAL_TRANSFORM and RENDERABLE as READ-ONLY, SCRIPT_DATA as WRITE.
     // Guest deliberately scribbles over local_transforms[i].px and
     // renderables[i].asset_id AND copies original px + 10 into script_data[i].f[0].
     ModuleSpec spec{};
     spec.desc = make_desc("RogueReader",
-                          META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_RENDERABLE,
-                          META_WASM_COMP_SCRIPT_DATA);
+                          SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_RENDERABLE,
+                          SKOLLA_WASM_COMP_SCRIPT_DATA);
     // locals: 2=i, 3=lt_ptr, 4=r_ptr, 5=sd_ptr, 6=lt_a, 7=r_a, 8=sd_a
     spec.update_locals = {kI32, kI32, kI32, kI32, kI32, kI32, kI32};
     Code& c = spec.update_body;
@@ -766,20 +766,20 @@ void test_readonly_vs_readwrite_mask_enforcement() {
     constexpr uint32_t kN = 10u;
     std::vector<entt::entity> ents;
     for (uint32_t i = 0u; i < kN; ++i) {
-        meta::math::TRS trs{};
+        skolla::math::TRS trs{};
         trs.position = {static_cast<float>(i) + 1.0f, 0.0f, 0.0f};
         const entt::entity e = engine.create_entity(trs, 5u);
-        engine.registry().emplace<meta::ScriptData>(e);
+        engine.registry().emplace<skolla::ScriptData>(e);
         ents.push_back(e);
     }
 
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
 
     // Read-only components MUST remain untouched; writable ScriptData updated.
     for (uint32_t i = 0u; i < kN; ++i) {
-        const auto& lt = engine.registry().get<meta::LocalTransform>(ents[i]);
-        const auto& r = engine.registry().get<meta::Renderable>(ents[i]);
-        const auto& sd = engine.registry().get<meta::ScriptData>(ents[i]);
+        const auto& lt = engine.registry().get<skolla::LocalTransform>(ents[i]);
+        const auto& r = engine.registry().get<skolla::Renderable>(ents[i]);
+        const auto& sd = engine.registry().get<skolla::ScriptData>(ents[i]);
         CHECK_NEAR(lt.trs.position.x, static_cast<float>(i) + 1.0f, 1e-6f);
         CHECK(r.asset_id == 5u);
         CHECK_NEAR(sd.f[0], static_cast<float>(i) + 11.0f, 1e-5f);
@@ -787,10 +787,10 @@ void test_readonly_vs_readwrite_mask_enforcement() {
 
     // Verify zero scatter bytes for read-only LocalTransform & Renderable!
     const auto ws = engine.wasm_stats();
-    CHECK(ws.bytes_scattered == static_cast<uint64_t>(kN) * sizeof(MetaWasmScriptData));
+    CHECK(ws.bytes_scattered == static_cast<uint64_t>(kN) * sizeof(SkollaWasmScriptData));
     const uint64_t expected_gathered =
-        static_cast<uint64_t>(kN) * (sizeof(uint32_t) + sizeof(MetaWasmTransform) +
-                                     sizeof(MetaWasmRenderable) + sizeof(MetaWasmScriptData));
+        static_cast<uint64_t>(kN) * (sizeof(uint32_t) + sizeof(SkollaWasmTransform) +
+                                     sizeof(SkollaWasmRenderable) + sizeof(SkollaWasmScriptData));
     CHECK(ws.bytes_gathered == expected_gathered);
 }
 
@@ -800,14 +800,14 @@ void test_readonly_vs_readwrite_mask_enforcement() {
 void test_script_kind_filtering_and_world_transform_readonly() {
     std::printf("[4/31] script_kind filtering & read-only WorldTransform...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // Only matches ScriptData::kind == 1; reads WorldTransform.px -> writes ScriptData.f[0].
     ModuleSpec spec{};
     spec.desc = make_desc("WorldObserver",
-                          META_WASM_COMP_WORLD_TRANSFORM,
-                          META_WASM_COMP_SCRIPT_DATA,
-                          META_WASM_FLAG_NONE, 1u);
+                          SKOLLA_WASM_COMP_WORLD_TRANSFORM,
+                          SKOLLA_WASM_COMP_SCRIPT_DATA,
+                          SKOLLA_WASM_FLAG_NONE, 1u);
     spec.update_locals = {kI32, kI32, kI32, kI32, kI32};
     Code& c = spec.update_body;
     c.global_get(0u); c.i32_load(12u); c.local_set(3u); // world_transforms_ptr
@@ -827,20 +827,20 @@ void test_script_kind_filtering_and_world_transform_readonly() {
     const auto bin = build_module(spec);
     CHECK(load_system(engine, bin));
 
-    const entt::entity root = engine.create_entity(meta::math::TRS{{10.0f, 0.0f, 0.0f}}, 1u);
-    const entt::entity child1 = engine.create_entity(meta::math::TRS{{2.5f, 0.0f, 0.0f}}, 1u);
-    const entt::entity child2 = engine.create_entity(meta::math::TRS{{7.5f, 0.0f, 0.0f}}, 1u);
+    const entt::entity root = engine.create_entity(skolla::math::TRS{{10.0f, 0.0f, 0.0f}}, 1u);
+    const entt::entity child1 = engine.create_entity(skolla::math::TRS{{2.5f, 0.0f, 0.0f}}, 1u);
+    const entt::entity child2 = engine.create_entity(skolla::math::TRS{{7.5f, 0.0f, 0.0f}}, 1u);
     CHECK(engine.attach(root, child1));
     CHECK(engine.attach(root, child2));
-    engine.registry().emplace<meta::ScriptData>(child1, meta::ScriptData{1u, 0u, 0u, 0u, {}});
-    engine.registry().emplace<meta::ScriptData>(child2, meta::ScriptData{2u, 0u, 0u, 0u, {}});
+    engine.registry().emplace<skolla::ScriptData>(child1, skolla::ScriptData{1u, 0u, 0u, 0u, {}});
+    engine.registry().emplace<skolla::ScriptData>(child2, skolla::ScriptData{2u, 0u, 0u, 0u, {}});
 
     // Step 1 computes hierarchy WorldTransform; step 2 observes it cleanly.
-    CHECK(engine.step(0.016f) == META_OK);
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
 
-    CHECK_NEAR(engine.registry().get<meta::ScriptData>(child1).f[0], 12.5f, 1e-5f);
-    CHECK_NEAR(engine.registry().get<meta::ScriptData>(child2).f[0], 0.0f, 1e-6f);
+    CHECK_NEAR(engine.registry().get<skolla::ScriptData>(child1).f[0], 12.5f, 1e-5f);
+    CHECK_NEAR(engine.registry().get<skolla::ScriptData>(child2).f[0], 0.0f, 1e-6f);
     CHECK(engine.wasm_stats().entities_processed == 2u); // 1 entity * 2 steps
 }
 
@@ -850,15 +850,15 @@ void test_script_kind_filtering_and_world_transform_readonly() {
 void test_input_and_pose_bulk_delivery() {
     std::printf("[5/31] Input & 6DOF pose bulk delivery...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // Reads input_events[0].code & analog_x, and pose_events[0].px/py/pz,
     // writes pose position into entity 0's LocalTransform and input fields into ScriptData.
     ModuleSpec spec{};
     spec.desc = make_desc("InputPoseSys",
-                          META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_SCRIPT_DATA,
-                          META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_SCRIPT_DATA,
-                          META_WASM_FLAG_READ_INPUT | META_WASM_FLAG_READ_POSES);
+                          SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_SCRIPT_DATA,
+                          SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_SCRIPT_DATA,
+                          SKOLLA_WASM_FLAG_READ_INPUT | SKOLLA_WASM_FLAG_READ_POSES);
     // locals: 2=lt_ptr, 3=sd_ptr, 4=in_ptr, 5=pose_ptr
     spec.update_locals = {kI32, kI32, kI32, kI32};
     Code& c = spec.update_body;
@@ -886,35 +886,35 @@ void test_input_and_pose_bulk_delivery() {
     const auto bin = build_module(spec);
     CHECK(load_system(engine, bin));
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-    engine.registry().emplace<meta::ScriptData>(e);
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+    engine.registry().emplace<skolla::ScriptData>(e);
 
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_GAMEPAD;
-    ev.code = META_GP_AXIS_LEFT_STICK;
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_GAMEPAD;
+    ev.code = SKOLLA_GP_AXIS_LEFT_STICK;
     ev.analog_x = 0.75f;
-    ev.action = META_INPUT_ACTION_MOVE;
-    CHECK(engine.push_input(&ev, 1u) == META_OK);
+    ev.action = SKOLLA_INPUT_ACTION_MOVE;
+    CHECK(engine.push_input(&ev, 1u) == SKOLLA_OK);
 
-    MetaPoseEvent pose{};
+    SkollaPoseEvent pose{};
     pose.device_instance_id = 1u;
-    pose.pose_slot = META_POSE_RIGHT_HAND;
+    pose.pose_slot = SKOLLA_POSE_RIGHT_HAND;
     pose.px = 1.5f;
     pose.py = 2.5f;
     pose.pz = -3.5f;
     pose.qw = 1.0f;
-    pose.flags = META_POSE_TRACKED;
-    CHECK(engine.push_poses(&pose, 1u) == META_OK);
+    pose.flags = SKOLLA_POSE_TRACKED;
+    CHECK(engine.push_poses(&pose, 1u) == SKOLLA_OK);
 
-    CHECK(engine.step(0.016f) == META_OK);
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.transform_count == 1u);
     CHECK_NEAR(snap.transforms[0].px, 1.5f, 1e-5f);
     CHECK_NEAR(snap.transforms[0].py, 2.5f, 1e-5f);
     CHECK_NEAR(snap.transforms[0].pz, -3.5f, 1e-5f);
-    CHECK(engine.registry().get<meta::ScriptData>(e).u0 == META_GP_AXIS_LEFT_STICK);
-    CHECK_NEAR(engine.registry().get<meta::ScriptData>(e).f[0], 0.75f, 1e-5f);
+    CHECK(engine.registry().get<skolla::ScriptData>(e).u0 == SKOLLA_GP_AXIS_LEFT_STICK);
+    CHECK_NEAR(engine.registry().get<skolla::ScriptData>(e).f[0], 0.75f, 1e-5f);
 }
 
 // ---------------------------------------------------------------------------
@@ -923,7 +923,7 @@ void test_input_and_pose_bulk_delivery() {
 void test_bulk_command_readback() {
     std::printf("[6/31] Bulk command read-back (spawn/destroy/impulse/haptic/asset)...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // System emits 5 commands once (on first step via global 1 guard):
     //   cmd 0: REGISTER_ASSET(asset_id=42, "crate.glb")
@@ -934,8 +934,8 @@ void test_bulk_command_readback() {
     //     if script_data[i].flags == 2 -> DESTROY_ENTITY(entity_ids[i])
     ModuleSpec spec{};
     spec.desc = make_desc("Commander",
-                          META_WASM_COMP_SCRIPT_DATA, 0u,
-                          META_WASM_FLAG_EMIT_COMMANDS);
+                          SKOLLA_WASM_COMP_SCRIPT_DATA, 0u,
+                          SKOLLA_WASM_FLAG_EMIT_COMMANDS);
     // locals: 2=cmd_ptr, 3=str_ptr, 4=ids_ptr, 5=sd_ptr, 6=i, 7=cmd_idx, 8=dst, 9=flags
     spec.update_locals = {kI32, kI32, kI32, kI32, kI32, kI32, kI32, kI32};
     Code& c = spec.update_body;
@@ -955,15 +955,15 @@ void test_bulk_command_readback() {
     }
 
     // cmd[0] (offset 0): REGISTER_ASSET
-    c.local_get(2u); c.i32_const(META_WASM_CMD_REGISTER_ASSET); c.i32_store(0u);
+    c.local_get(2u); c.i32_const(SKOLLA_WASM_CMD_REGISTER_ASSET); c.i32_store(0u);
     c.local_get(2u); c.i32_const(42); c.i32_store(8u);  // u0 = asset_id
     c.local_get(2u); c.i32_const(0);  c.i32_store(12u); // u1 = string offset
     c.local_get(2u); c.i32_const(9);  c.i32_store(16u); // u2 = string len
 
     // cmd[1] (offset 64): SPAWN_ENTITY
-    c.local_get(2u); c.i32_const(META_WASM_CMD_SPAWN_ENTITY); c.i32_store(64u + 0u);
+    c.local_get(2u); c.i32_const(SKOLLA_WASM_CMD_SPAWN_ENTITY); c.i32_store(64u + 0u);
     c.local_get(2u); c.i32_const(42); c.i32_store(64u + 8u); // u0 = asset_id
-    c.local_get(2u); c.i32_const(static_cast<int32_t>(META_RENDER_VISIBLE)); c.i32_store(64u + 12u); // u1
+    c.local_get(2u); c.i32_const(static_cast<int32_t>(SKOLLA_RENDER_VISIBLE)); c.i32_store(64u + 12u); // u1
     c.local_get(2u); c.f32_const(3.0f); c.f32_store(64u + 24u); // px
     c.local_get(2u); c.f32_const(4.0f); c.f32_store(64u + 28u); // py
     c.local_get(2u); c.f32_const(5.0f); c.f32_store(64u + 32u); // pz
@@ -973,9 +973,9 @@ void test_bulk_command_readback() {
     c.local_get(2u); c.f32_const(1.0f); c.f32_store(64u + 60u); // sz
 
     // cmd[2] (offset 128): EMIT_HAPTIC
-    c.local_get(2u); c.i32_const(META_WASM_CMD_EMIT_HAPTIC); c.i32_store(128u + 0u);
+    c.local_get(2u); c.i32_const(SKOLLA_WASM_CMD_EMIT_HAPTIC); c.i32_store(128u + 0u);
     c.local_get(2u); c.i32_const(2); c.i32_store(128u + 8u);                   // u0 = device_id
-    c.local_get(2u); c.i32_const(META_HAPTIC_BOTH); c.i32_store(128u + 12u);   // u1 = slot
+    c.local_get(2u); c.i32_const(SKOLLA_HAPTIC_BOTH); c.i32_store(128u + 12u);   // u1 = slot
     c.local_get(2u); c.i32_const(150); c.i32_store(128u + 16u);                // u2 = duration_ms
     c.local_get(2u); c.f32_const(0.5f); c.f32_store(128u + 24u);               // f[0] = amp
 
@@ -995,7 +995,7 @@ void test_bulk_command_readback() {
         // if flags == 1: APPLY_IMPULSE
         c.local_get(9u); c.i32_const(1); c.i32_eq();
         c.if_void();
-          c.local_get(8u); c.i32_const(META_WASM_CMD_APPLY_IMPULSE); c.i32_store(0u);
+          c.local_get(8u); c.i32_const(SKOLLA_WASM_CMD_APPLY_IMPULSE); c.i32_store(0u);
           c.local_get(8u);
           c.local_get(4u); c.local_get(6u); c.i32_const(4); c.i32_mul(); c.i32_add(); c.i32_load(0u);
           c.i32_store(4u);
@@ -1006,7 +1006,7 @@ void test_bulk_command_readback() {
         // if flags == 2: DESTROY_ENTITY
         c.local_get(9u); c.i32_const(2); c.i32_eq();
         c.if_void();
-          c.local_get(8u); c.i32_const(META_WASM_CMD_DESTROY_ENTITY); c.i32_store(0u);
+          c.local_get(8u); c.i32_const(SKOLLA_WASM_CMD_DESTROY_ENTITY); c.i32_store(0u);
           c.local_get(8u);
           c.local_get(4u); c.local_get(6u); c.i32_const(4); c.i32_mul(); c.i32_add(); c.i32_load(0u);
           c.i32_store(4u);
@@ -1025,22 +1025,22 @@ void test_bulk_command_readback() {
     CHECK(load_system(engine, bin));
 
     // Dynamic rigid body tagged flags=1 (receives upward impulse).
-    const entt::entity dyn_e = engine.create_entity(meta::math::TRS{{0.0f, 1.0f, 0.0f}}, 1u);
-    engine.registry().emplace<meta::ScriptData>(dyn_e, meta::ScriptData{0u, 1u, 0u, 0u, {}});
-    meta::RigidBody rb{};
-    rb.motion_type = meta::BodyMotionType::Dynamic;
+    const entt::entity dyn_e = engine.create_entity(skolla::math::TRS{{0.0f, 1.0f, 0.0f}}, 1u);
+    engine.registry().emplace<skolla::ScriptData>(dyn_e, skolla::ScriptData{0u, 1u, 0u, 0u, {}});
+    skolla::RigidBody rb{};
+    rb.motion_type = skolla::BodyMotionType::Dynamic;
     rb.mass = 1.0f;
     rb.gravity_factor = 0.0f; // zero gravity so upward impulse is purely measurable
-    meta::Collider col{};
+    skolla::Collider col{};
     CHECK(engine.add_rigid_body(dyn_e, rb, col));
 
     // Doomed entity tagged flags=2 (destroyed by WASM command).
-    const entt::entity doomed = engine.create_entity(meta::math::TRS{{9.0f, 0.0f, 0.0f}}, 2u);
-    engine.registry().emplace<meta::ScriptData>(doomed, meta::ScriptData{0u, 2u, 0u, 0u, {}});
+    const entt::entity doomed = engine.create_entity(skolla::math::TRS{{9.0f, 0.0f, 0.0f}}, 2u);
+    engine.registry().emplace<skolla::ScriptData>(doomed, skolla::ScriptData{0u, 2u, 0u, 0u, {}});
 
-    CHECK(engine.step(1.0f / 60.0f) == META_OK);
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
 
     CHECK(engine.wasm_stats().commands_executed == 5u);
     CHECK(!engine.registry().valid(doomed));
@@ -1049,16 +1049,16 @@ void test_bulk_command_readback() {
     bool saw_haptic = false;
     bool saw_spawn_inst = false;
     for (uint32_t i = 0u; i < snap.command_count; ++i) {
-        const MetaCommand& cmd = snap.commands[i];
-        if (cmd.type == META_CMD_REGISTER_ASSET && cmd.handle_id == 42u) {
+        const SkollaCommand& cmd = snap.commands[i];
+        if (cmd.type == SKOLLA_CMD_REGISTER_ASSET && cmd.handle_id == 42u) {
             CHECK(cmd.payload < snap.string_arena_size);
             saw_asset = (std::strcmp(snap.string_arena + cmd.payload, "crate.glb") == 0);
-        } else if (cmd.type == META_CMD_HAPTIC && cmd.handle_id == 2u) {
+        } else if (cmd.type == SKOLLA_CMD_HAPTIC && cmd.handle_id == 2u) {
             const uint32_t slot = cmd.secondary_id >> 16u;
             const uint32_t amp = cmd.secondary_id & 0xFFFFu;
-            saw_haptic = (slot == META_HAPTIC_BOTH && amp >= 32767u && amp <= 32768u &&
+            saw_haptic = (slot == SKOLLA_HAPTIC_BOTH && amp >= 32767u && amp <= 32768u &&
                           cmd.payload == 150u);
-        } else if (cmd.type == META_CMD_INSTANTIATE && cmd.secondary_id == 42u) {
+        } else if (cmd.type == SKOLLA_CMD_INSTANTIATE && cmd.secondary_id == 42u) {
             saw_spawn_inst = true;
         }
     }
@@ -1079,9 +1079,9 @@ void test_bulk_command_readback() {
 
     // Step a couple more physics ticks and verify dynamic body rose upward from impulse.
     for (int s = 0; s < 5; ++s) {
-        CHECK(engine.step(1.0f / 60.0f) == META_OK);
+        CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
     }
-    CHECK(engine.registry().get<meta::WorldTransform>(dyn_e).trs.position.y > 2.0f);
+    CHECK(engine.registry().get<skolla::WorldTransform>(dyn_e).trs.position.y > 2.0f);
     CHECK(logs.errors.load() == 0u);
 }
 
@@ -1091,45 +1091,45 @@ void test_bulk_command_readback() {
 void test_fixed_timestep_wasm_and_jolt_interpolation() {
     std::printf("[7/31] Fixed-timestep WASM system + 120 Hz Jolt interpolation...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
     engine.set_fixed_timestep(1.0 / 60.0);
 
     // Fixed-step WASM system moves LocalTransform.py += ScriptData.f[0] * fixed_dt.
-    const auto bin = build_velocity_integrator_wasm("FixedMover", META_WASM_FLAG_FIXED_STEP);
+    const auto bin = build_velocity_integrator_wasm("FixedMover", SKOLLA_WASM_FLAG_FIXED_STEP);
     CHECK(load_system(engine, bin));
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{{0.0f, 0.0f, 0.0f}}, 1u);
-    meta::ScriptData sd{};
+    const entt::entity e = engine.create_entity(skolla::math::TRS{{0.0f, 0.0f, 0.0f}}, 1u);
+    skolla::ScriptData sd{};
     sd.f[0] = 6.0f; // 6 m/s => 0.1 m per 60 Hz fixed tick
-    engine.registry().emplace<meta::ScriptData>(e, sd);
-    meta::RigidBody rb{};
-    rb.motion_type = meta::BodyMotionType::Kinematic;
-    meta::Collider col{};
+    engine.registry().emplace<skolla::ScriptData>(e, sd);
+    skolla::RigidBody rb{};
+    rb.motion_type = skolla::BodyMotionType::Kinematic;
+    skolla::Collider col{};
     CHECK(engine.add_rigid_body(e, rb, col));
 
     const float dt120 = 1.0f / 120.0f;
-    MetaFrameSnapshot snap{};
+    SkollaFrameSnapshot snap{};
 
     // Frame 1 (t=1/120): accumulator = 0.5 fixed tick -> 0 fixed ticks yet.
-    CHECK(engine.step(dt120) == META_OK);
+    CHECK(engine.step(dt120) == SKOLLA_OK);
     CHECK(engine.wasm_stats().update_calls == 0u);
 
     // Frame 2 (t=2/120): 1 fixed tick -> WorldTransform.y = 0.1, alpha = 0.0 -> rendered y = 0.0.
-    CHECK(engine.step(dt120) == META_OK);
+    CHECK(engine.step(dt120) == SKOLLA_OK);
     CHECK(engine.wasm_stats().update_calls == 1u);
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK_NEAR(snap.transforms[0].py, 0.0f, 1e-3f);
 
     // Frame 3 (t=3/120): still 1 fixed tick, alpha = 0.5 -> rendered y = 0.05 (midpoint!).
-    CHECK(engine.step(dt120) == META_OK);
+    CHECK(engine.step(dt120) == SKOLLA_OK);
     CHECK(engine.wasm_stats().update_calls == 1u);
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK_NEAR(snap.transforms[0].py, 0.05f, 1e-3f);
 
     // Frame 4 (t=4/120): 2nd fixed tick -> WorldTransform.y = 0.2, Prev = 0.1, alpha = 0 -> rendered y = 0.1.
-    CHECK(engine.step(dt120) == META_OK);
+    CHECK(engine.step(dt120) == SKOLLA_OK);
     CHECK(engine.wasm_stats().update_calls == 2u);
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK_NEAR(snap.transforms[0].py, 0.1f, 1e-3f);
     CHECK(logs.errors.load() == 0u);
 }
@@ -1145,7 +1145,7 @@ void test_dependency_graph_runtime_and_baked_fallback() {
     // Producer: writes ScriptData.f[0] = 42.0f
     auto make_producer = []() {
         ModuleSpec s{};
-        s.desc = make_desc("Producer", 0u, META_WASM_COMP_SCRIPT_DATA, 0u, 1u, 10);
+        s.desc = make_desc("Producer", 0u, SKOLLA_WASM_COMP_SCRIPT_DATA, 0u, 1u, 10);
         s.update_locals = {kI32};
         Code& c = s.update_body;
         c.local_get(1u); c.i32_eqz(); c.if_void(); c.op(0x0Fu); c.end();
@@ -1156,7 +1156,7 @@ void test_dependency_graph_runtime_and_baked_fallback() {
     // Consumer: reads ScriptData.f[0], writes LocalTransform.px = f[0] + 1.0f
     auto make_consumer = []() {
         ModuleSpec s{};
-        s.desc = make_desc("Consumer", META_WASM_COMP_SCRIPT_DATA, META_WASM_COMP_LOCAL_TRANSFORM,
+        s.desc = make_desc("Consumer", SKOLLA_WASM_COMP_SCRIPT_DATA, SKOLLA_WASM_COMP_LOCAL_TRANSFORM,
                            0u, 1u, 0); // lower priority than Producer, but runs AFTER Producer!
         s.update_locals = {kI32, kI32};
         Code& c = s.update_body;
@@ -1172,8 +1172,8 @@ void test_dependency_graph_runtime_and_baked_fallback() {
     // DisjointKind: operates on script_kind=2 -> conflict-free with Producer & Consumer!
     auto make_disjoint = []() {
         ModuleSpec s{};
-        s.desc = make_desc("DisjointKind", META_WASM_COMP_SCRIPT_DATA,
-                           META_WASM_COMP_LOCAL_TRANSFORM, 0u, 2u, 5);
+        s.desc = make_desc("DisjointKind", SKOLLA_WASM_COMP_SCRIPT_DATA,
+                           SKOLLA_WASM_COMP_LOCAL_TRANSFORM, 0u, 2u, 5);
         s.update_locals = {kI32};
         Code& c = s.update_body;
         c.local_get(1u); c.i32_eqz(); c.if_void(); c.op(0x0Fu); c.end();
@@ -1184,8 +1184,8 @@ void test_dependency_graph_runtime_and_baked_fallback() {
     // LateWriter: doubles LocalTransform.px on all entities (runs after Consumer & DisjointKind).
     auto make_late = []() {
         ModuleSpec s{};
-        s.desc = make_desc("LateWriter", META_WASM_COMP_LOCAL_TRANSFORM,
-                           META_WASM_COMP_LOCAL_TRANSFORM, 0u, 0u, 20);
+        s.desc = make_desc("LateWriter", SKOLLA_WASM_COMP_LOCAL_TRANSFORM,
+                           SKOLLA_WASM_COMP_LOCAL_TRANSFORM, 0u, 0u, 20);
         s.update_locals = {kI32, kI32, kI32};
         Code& c = s.update_body;
         c.global_get(0u); c.i32_load(8u); c.local_set(3u);
@@ -1210,14 +1210,14 @@ void test_dependency_graph_runtime_and_baked_fallback() {
     const auto disj_bin = make_disjoint();
     const auto late_bin = make_late();
 
-    meta::wasm::WasmSystemConfig cons_cfg{};
+    skolla::wasm::WasmSystemConfig cons_cfg{};
     cons_cfg.run_after = {"Producer"};
-    meta::wasm::WasmSystemConfig late_cfg{};
+    skolla::wasm::WasmSystemConfig late_cfg{};
     late_cfg.run_after = {"Consumer", "DisjointKind"};
 
     // A) Runtime fallback schedule: register Consumer BEFORE Producer to verify
     //    explicit run_after beats both registration order AND priority!
-    meta::MetaEngine engine_rt(make_config(&logs));
+    skolla::SkollaEngine engine_rt(make_config(&logs));
     CHECK(load_system(engine_rt, cons_bin, cons_cfg));
     CHECK(load_system(engine_rt, prod_bin));
     CHECK(load_system(engine_rt, disj_bin));
@@ -1225,34 +1225,34 @@ void test_dependency_graph_runtime_and_baked_fallback() {
     CHECK(engine_rt.load_wasm_schedule());
 
     const auto sched_rt = engine_rt.wasm_schedule(false);
-    CHECK(sched_rt.source == meta::wasm::ScheduleSource::RuntimeFallback);
+    CHECK(sched_rt.source == skolla::wasm::ScheduleSource::RuntimeFallback);
     // Wave 0: Producer & DisjointKind (conflict-free!), Wave 1: Consumer, Wave 2: LateWriter.
     CHECK(sched_rt.waves.size() == 3u);
     CHECK(sched_rt.waves[0].system_indices.size() == 2u);
     CHECK(sched_rt.waves[1].system_indices.size() == 1u);
     CHECK(sched_rt.waves[2].system_indices.size() == 1u);
 
-    const entt::entity e1 = engine_rt.create_entity(meta::math::TRS{}, 1u);
-    engine_rt.registry().emplace<meta::ScriptData>(e1, meta::ScriptData{1u, 0u, 0u, 0u, {}});
-    const entt::entity e2 = engine_rt.create_entity(meta::math::TRS{}, 1u);
-    engine_rt.registry().emplace<meta::ScriptData>(e2, meta::ScriptData{2u, 0u, 0u, 0u, {}});
+    const entt::entity e1 = engine_rt.create_entity(skolla::math::TRS{}, 1u);
+    engine_rt.registry().emplace<skolla::ScriptData>(e1, skolla::ScriptData{1u, 0u, 0u, 0u, {}});
+    const entt::entity e2 = engine_rt.create_entity(skolla::math::TRS{}, 1u);
+    engine_rt.registry().emplace<skolla::ScriptData>(e2, skolla::ScriptData{2u, 0u, 0u, 0u, {}});
 
-    CHECK(engine_rt.step(0.016f) == META_OK);
+    CHECK(engine_rt.step(0.016f) == SKOLLA_OK);
     // Producer(42) -> Consumer(43) -> LateWriter(86); DisjointKind(7) -> LateWriter(14).
-    CHECK_NEAR(engine_rt.registry().get<meta::LocalTransform>(e1).trs.position.x, 86.0f, 1e-4f);
-    CHECK_NEAR(engine_rt.registry().get<meta::LocalTransform>(e2).trs.position.x, 14.0f, 1e-4f);
+    CHECK_NEAR(engine_rt.registry().get<skolla::LocalTransform>(e1).trs.position.x, 86.0f, 1e-4f);
+    CHECK_NEAR(engine_rt.registry().get<skolla::LocalTransform>(e2).trs.position.x, 14.0f, 1e-4f);
 
     // B) Bake schedule to disk and load into a fresh engine -> must use Baked!
     const std::filesystem::path tmp_dir =
-        test_dir("meta_phase3_graph_test");
+        test_dir("skolla_phase3_graph_test");
     std::filesystem::create_directories(tmp_dir);
-    const std::filesystem::path baked_file = tmp_dir / "meta_systems.graph";
+    const std::filesystem::path baked_file = tmp_dir / "skolla_systems.graph";
     {
         std::ofstream ofs(baked_file);
-        ofs << meta::wasm::serialize_schedule(sched_rt, engine_rt.wasm_stage_metadata(false));
+        ofs << skolla::wasm::serialize_schedule(sched_rt, engine_rt.wasm_stage_metadata(false));
     }
 
-    meta::MetaEngine engine_baked(make_config(&logs));
+    skolla::SkollaEngine engine_baked(make_config(&logs));
     CHECK(load_system(engine_baked, cons_bin, cons_cfg));
     CHECK(load_system(engine_baked, prod_bin));
     CHECK(load_system(engine_baked, disj_bin));
@@ -1260,10 +1260,10 @@ void test_dependency_graph_runtime_and_baked_fallback() {
     CHECK(engine_baked.load_wasm_schedule(baked_file.string()));
     CHECK(engine_baked.wasm_stats().variable_schedule_baked);
 
-    const entt::entity b1 = engine_baked.create_entity(meta::math::TRS{}, 1u);
-    engine_baked.registry().emplace<meta::ScriptData>(b1, meta::ScriptData{1u, 0u, 0u, 0u, {}});
-    CHECK(engine_baked.step(0.016f) == META_OK);
-    CHECK_NEAR(engine_baked.registry().get<meta::LocalTransform>(b1).trs.position.x, 86.0f, 1e-4f);
+    const entt::entity b1 = engine_baked.create_entity(skolla::math::TRS{}, 1u);
+    engine_baked.registry().emplace<skolla::ScriptData>(b1, skolla::ScriptData{1u, 0u, 0u, 0u, {}});
+    CHECK(engine_baked.step(0.016f) == SKOLLA_OK);
+    CHECK_NEAR(engine_baked.registry().get<skolla::LocalTransform>(b1).trs.position.x, 86.0f, 1e-4f);
 
     // C) Tamper with baked graph (conflicting Producer & Consumer in same wave)
     //    -> must reject stale baked graph and fall back cleanly to runtime!
@@ -1279,10 +1279,10 @@ void test_dependency_graph_runtime_and_baked_fallback() {
     CHECK(!engine_baked.wasm_stats().variable_schedule_baked); // fell back!
 
     // D) Cyclic explicit dependencies rejected cleanly (no hang / no partial run).
-    meta::MetaEngine engine_cyc(make_config(&logs));
-    meta::wasm::WasmSystemConfig cyc_a{};
+    skolla::SkollaEngine engine_cyc(make_config(&logs));
+    skolla::wasm::WasmSystemConfig cyc_a{};
     cyc_a.run_after = {"Producer"};
-    meta::wasm::WasmSystemConfig cyc_b{};
+    skolla::wasm::WasmSystemConfig cyc_b{};
     cyc_b.run_after = {"Consumer"};
     CHECK(load_system(engine_cyc, cons_bin, cyc_a));
     CHECK(load_system(engine_cyc, prod_bin, cyc_b));
@@ -1290,18 +1290,18 @@ void test_dependency_graph_runtime_and_baked_fallback() {
 
     // E) Variable and fixed stages are baked together in one file.
     const auto var_bin = build_velocity_integrator_wasm("VarMover");
-    const auto fix_bin = build_velocity_integrator_wasm("FixMover", META_WASM_FLAG_FIXED_STEP);
-    meta::MetaEngine both_src(make_config(&logs));
+    const auto fix_bin = build_velocity_integrator_wasm("FixMover", SKOLLA_WASM_FLAG_FIXED_STEP);
+    skolla::SkollaEngine both_src(make_config(&logs));
     CHECK(load_system(both_src, var_bin));
     CHECK(load_system(both_src, fix_bin));
     CHECK(both_src.load_wasm_schedule());
-    const std::string both = meta::wasm::serialize_schedules(
+    const std::string both = skolla::wasm::serialize_schedules(
         both_src.wasm_schedule(false), both_src.wasm_stage_metadata(false),
         both_src.wasm_schedule(true), both_src.wasm_stage_metadata(true));
 
     const auto load_both = [&](const std::string& graph, bool variable_baked, bool fixed_baked) {
         { std::ofstream(baked_file) << graph; }
-        meta::MetaEngine engine(make_config(&logs));
+        skolla::SkollaEngine engine(make_config(&logs));
         CHECK(load_system(engine, var_bin));
         CHECK(load_system(engine, fix_bin));
         CHECK(engine.load_wasm_schedule(baked_file.string()));
@@ -1317,7 +1317,7 @@ void test_dependency_graph_runtime_and_baked_fallback() {
 
     // F) A fixed-only project may still use plain `wave` lines.
     { std::ofstream(baked_file) << "graph_version 1\nwave 0 FixMover read 0x11 write 0x11\n"; }
-    meta::MetaEngine fixed_only(make_config(&logs));
+    skolla::SkollaEngine fixed_only(make_config(&logs));
     CHECK(load_system(fixed_only, fix_bin));
     CHECK(fixed_only.load_wasm_schedule(baked_file.string()));
     CHECK(fixed_only.wasm_stats().fixed_schedule_baked);
@@ -1331,13 +1331,13 @@ void test_dependency_graph_runtime_and_baked_fallback() {
 void test_trap_containment_and_nan_sanitization() {
     std::printf("[9/31] WASM trap containment & NaN sanitization...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // Module scribbles px = 1234.0f and then traps via `unreachable`.
     {
         ModuleSpec s{};
-        s.desc = make_desc("Trapper", META_WASM_COMP_LOCAL_TRANSFORM,
-                           META_WASM_COMP_LOCAL_TRANSFORM);
+        s.desc = make_desc("Trapper", SKOLLA_WASM_COMP_LOCAL_TRANSFORM,
+                           SKOLLA_WASM_COMP_LOCAL_TRANSFORM);
         s.update_locals = {kI32};
         Code& c = s.update_body;
         c.global_get(0u); c.i32_load(8u); c.local_set(2u);
@@ -1347,18 +1347,18 @@ void test_trap_containment_and_nan_sanitization() {
         CHECK(load_system(engine, bin));
     }
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{{5.0f, 0.0f, 0.0f}}, 1u);
-    CHECK(engine.step(0.016f) == META_OK);
+    const entt::entity e = engine.create_entity(skolla::math::TRS{{5.0f, 0.0f, 0.0f}}, 1u);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(engine.wasm_stats().traps_caught == 1u);
     // Scribbled write MUST NOT have been scattered back after a trap!
-    CHECK_NEAR(engine.registry().get<meta::LocalTransform>(e).trs.position.x, 5.0f, 1e-6f);
+    CHECK_NEAR(engine.registry().get<skolla::LocalTransform>(e).trs.position.x, 5.0f, 1e-6f);
 
     // Unload trapper, load NaN writer -> host must reject non-finite transform!
     CHECK(engine.unload_wasm_system("Trapper"));
     {
         ModuleSpec s{};
-        s.desc = make_desc("NaNWriter", META_WASM_COMP_LOCAL_TRANSFORM,
-                           META_WASM_COMP_LOCAL_TRANSFORM);
+        s.desc = make_desc("NaNWriter", SKOLLA_WASM_COMP_LOCAL_TRANSFORM,
+                           SKOLLA_WASM_COMP_LOCAL_TRANSFORM);
         s.update_locals = {kI32};
         Code& c = s.update_body;
         c.global_get(0u); c.i32_load(8u); c.local_set(2u);
@@ -1366,9 +1366,9 @@ void test_trap_containment_and_nan_sanitization() {
         const auto bin = build_module(s);
         CHECK(load_system(engine, bin));
     }
-    CHECK(engine.step(0.016f) == META_OK);
-    CHECK(std::isfinite(engine.registry().get<meta::LocalTransform>(e).trs.position.x));
-    CHECK_NEAR(engine.registry().get<meta::LocalTransform>(e).trs.position.x, 5.0f, 1e-6f);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    CHECK(std::isfinite(engine.registry().get<skolla::LocalTransform>(e).trs.position.x));
+    CHECK_NEAR(engine.registry().get<skolla::LocalTransform>(e).trs.position.x, 5.0f, 1e-6f);
 }
 
 // ---------------------------------------------------------------------------
@@ -1377,12 +1377,12 @@ void test_trap_containment_and_nan_sanitization() {
 void test_guest_internal_memory_grow_safety() {
     std::printf("[10/31] Guest internal memory.grow safety...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // Inside wasm_system_update, guest calls `memory.grow(16)` BEFORE writing
     // updated position.x = 77.5f; host MUST re-fetch linear memory base pointer!
     ModuleSpec s{};
-    s.desc = make_desc("Grower", META_WASM_COMP_LOCAL_TRANSFORM, META_WASM_COMP_LOCAL_TRANSFORM);
+    s.desc = make_desc("Grower", SKOLLA_WASM_COMP_LOCAL_TRANSFORM, SKOLLA_WASM_COMP_LOCAL_TRANSFORM);
     s.update_locals = {kI32};
     Code& c = s.update_body;
     c.i32_const(16); c.memory_grow(); c.drop();
@@ -1392,9 +1392,9 @@ void test_guest_internal_memory_grow_safety() {
     const auto bin = build_module(s);
     CHECK(load_system(engine, bin));
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{{1.0f, 0.0f, 0.0f}}, 1u);
-    CHECK(engine.step(0.016f) == META_OK);
-    CHECK_NEAR(engine.registry().get<meta::LocalTransform>(e).trs.position.x, 77.5f, 1e-5f);
+    const entt::entity e = engine.create_entity(skolla::math::TRS{{1.0f, 0.0f, 0.0f}}, 1u);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    CHECK_NEAR(engine.registry().get<skolla::LocalTransform>(e).trs.position.x, 77.5f, 1e-5f);
     CHECK(logs.errors.load() == 0u);
 }
 
@@ -1404,11 +1404,11 @@ void test_guest_internal_memory_grow_safety() {
 void test_static_arena_zero_bind_path() {
     std::printf("[11/31] Static arena zero-bind path...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     ModuleSpec s{};
-    s.desc = make_desc("StaticArenaSys", META_WASM_COMP_LOCAL_TRANSFORM,
-                       META_WASM_COMP_LOCAL_TRANSFORM);
+    s.desc = make_desc("StaticArenaSys", SKOLLA_WASM_COMP_LOCAL_TRANSFORM,
+                       SKOLLA_WASM_COMP_LOCAL_TRANSFORM);
     s.desc.context_offset = 256u; // 8-byte aligned, after descriptor at 64..160
     s.desc.arena_offset = 512u;   // 16-byte aligned, non-overlapping
     s.desc.arena_size = 65536u;
@@ -1422,9 +1422,9 @@ void test_static_arena_zero_bind_path() {
     const auto bin = build_module(s);
     CHECK(load_system(engine, bin));
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-    CHECK(engine.step(0.016f) == META_OK);
-    CHECK_NEAR(engine.registry().get<meta::LocalTransform>(e).trs.position.x, -12.25f, 1e-5f);
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    CHECK_NEAR(engine.registry().get<skolla::LocalTransform>(e).trs.position.x, -12.25f, 1e-5f);
     CHECK(logs.errors.load() == 0u);
 }
 
@@ -1434,38 +1434,38 @@ void test_static_arena_zero_bind_path() {
 void test_zero_steady_state_allocations() {
     std::printf("[12/31] Zero steady-state heap allocations...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
-    const auto bin = build_velocity_integrator_wasm("ZeroAllocSys", META_WASM_FLAG_READ_INPUT);
+    const auto bin = build_velocity_integrator_wasm("ZeroAllocSys", SKOLLA_WASM_FLAG_READ_INPUT);
     CHECK(load_system(engine, bin));
 
     for (uint32_t i = 0u; i < 200u; ++i) {
-        const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-        meta::ScriptData sd{};
+        const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+        skolla::ScriptData sd{};
         sd.f[0] = 1.0f;
-        engine.registry().emplace<meta::ScriptData>(e, sd);
+        engine.registry().emplace<skolla::ScriptData>(e, sd);
     }
 
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_KEYBOARD;
-    ev.code = META_KEY_W;
-    ev.action = META_INPUT_ACTION_PRESS;
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_KEYBOARD;
+    ev.code = SKOLLA_KEY_W;
+    ev.action = SKOLLA_INPUT_ACTION_PRESS;
 
     // Warm up arenas, snapshot triple buffers, and scratch vectors.
-    MetaFrameSnapshot snap{};
+    SkollaFrameSnapshot snap{};
     for (int i = 0; i < 6; ++i) {
-        CHECK(engine.push_input(&ev, 1u) == META_OK);
-        CHECK(engine.step(0.016f) == META_OK);
-        CHECK(engine.swap_and_poll(&snap) == META_OK);
+        CHECK(engine.push_input(&ev, 1u) == SKOLLA_OK);
+        CHECK(engine.step(0.016f) == SKOLLA_OK);
+        CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     }
 
-#if META_TEST_TRACK_ALLOCS
+#if SKOLLA_TEST_TRACK_ALLOCS
     g_alloc_count.store(0u, std::memory_order_relaxed);
     g_track_allocs.store(true, std::memory_order_release);
     for (int i = 0; i < 60; ++i) {
-        CHECK(engine.push_input(&ev, 1u) == META_OK);
-        CHECK(engine.step(0.016f) == META_OK);
-        CHECK(engine.swap_and_poll(&snap) == META_OK);
+        CHECK(engine.push_input(&ev, 1u) == SKOLLA_OK);
+        CHECK(engine.step(0.016f) == SKOLLA_OK);
+        CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     }
     g_track_allocs.store(false, std::memory_order_release);
     const uint64_t allocs = g_alloc_count.load(std::memory_order_relaxed);
@@ -1476,8 +1476,8 @@ void test_zero_steady_state_allocations() {
     CHECK(allocs == 0u);
 #else
     for (int i = 0; i < 10; ++i) {
-        CHECK(engine.step(0.016f) == META_OK);
-        CHECK(engine.swap_and_poll(&snap) == META_OK);
+        CHECK(engine.step(0.016f) == SKOLLA_OK);
+        CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     }
 #endif
 }
@@ -1490,11 +1490,11 @@ void test_scene_loader_wasm_and_transactional_rollback() {
     LogCapture logs;
 
     const std::filesystem::path tmp_dir =
-        test_dir("meta_phase3_scene_test");
+        test_dir("skolla_phase3_scene_test");
     std::filesystem::remove_all(tmp_dir);
     std::filesystem::create_directories(tmp_dir / "systems");
 
-    // Write a real .wasm module + baked meta_systems.graph + meta_scene.txt.
+    // Write a real .wasm module + baked skolla_systems.graph + skolla_scene.txt.
     const auto bin = build_velocity_integrator_wasm("SceneMover", 0u, 3u);
     {
         std::ofstream ofs(tmp_dir / "systems" / "mover.wasm", std::ios::binary);
@@ -1502,12 +1502,12 @@ void test_scene_loader_wasm_and_transactional_rollback() {
                   static_cast<std::streamsize>(bin.size()));
     }
     {
-        std::ofstream ofs(tmp_dir / "meta_systems.graph");
+        std::ofstream ofs(tmp_dir / "skolla_systems.graph");
         ofs << "graph_version 1\n"
             << "wave 0 SceneMover read 0x11 write 0x11\n";
     }
     {
-        std::ofstream ofs(tmp_dir / "meta_scene.txt");
+        std::ofstream ofs(tmp_dir / "skolla_scene.txt");
         ofs << "asset 1 cube.glb\n"
             << "wasm_system systems/mover.wasm\n"
             << "entity BoxA pos 0 2 0 asset 1 script 3 script_f 0 4.0\n";
@@ -1515,19 +1515,19 @@ void test_scene_loader_wasm_and_transactional_rollback() {
 
     // Boot purely through the 6-symbol C-ABI!
     const std::string root_str = tmp_dir.string();
-    MetaEngineConfig cfg = make_config(&logs, root_str.c_str());
-    void* handle = meta_engine_create(&cfg);
+    SkollaEngineConfig cfg = make_config(&logs, root_str.c_str());
+    void* handle = skolla_engine_create(&cfg);
     CHECK(handle != nullptr);
     if (handle != nullptr) {
-        CHECK(meta_engine_step(handle, 0.25f) == META_OK);
-        MetaFrameSnapshot snap{};
-        CHECK(meta_engine_swap_and_poll(handle, &snap) == META_OK);
+        CHECK(skolla_engine_step(handle, 0.25f) == SKOLLA_OK);
+        SkollaFrameSnapshot snap{};
+        CHECK(skolla_engine_swap_and_poll(handle, &snap) == SKOLLA_OK);
         CHECK(snap.transform_count == 1u);
         // py = 2.0 + 4.0 * 0.25 = 3.0!
         CHECK_NEAR(snap.transforms[0].py, 3.0f, 1e-4f);
-        auto* cpp_eng = static_cast<meta::MetaEngine*>(handle);
+        auto* cpp_eng = static_cast<skolla::SkollaEngine*>(handle);
         CHECK(cpp_eng->wasm_stats().variable_schedule_baked);
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     // Transactional rollback test: scene referencing missing .wasm file must
@@ -1539,8 +1539,8 @@ void test_scene_loader_wasm_and_transactional_rollback() {
             << "wasm_system systems/does_not_exist.wasm\n"
             << "entity Ghost pos 0 0 0 asset 99\n";
     }
-    meta::MetaEngine clean_eng(make_config(&logs));
-    CHECK(meta::scene::load_scene_file(clean_eng, bad_scene.string()) == 0u);
+    skolla::SkollaEngine clean_eng(make_config(&logs));
+    CHECK(skolla::scene::load_scene_file(clean_eng, bad_scene.string()) == 0u);
     CHECK(clean_eng.stats().entities_created == 0u);
     CHECK(clean_eng.stats().commands_emitted == 0u);
     CHECK(clean_eng.wasm_stats().systems_loaded == 0u);
@@ -1554,16 +1554,16 @@ void test_scene_loader_wasm_and_transactional_rollback() {
 void test_async_sim_worker_with_wasm_concurrency() {
     std::printf("[14/31] Async SimulationWorker + WAMR + Jolt concurrency...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
-    const auto bin = build_velocity_integrator_wasm("WorkerSys", META_WASM_FLAG_READ_INPUT);
+    const auto bin = build_velocity_integrator_wasm("WorkerSys", SKOLLA_WASM_FLAG_READ_INPUT);
     CHECK(load_system(engine, bin));
 
     for (uint32_t i = 0u; i < 32u; ++i) {
-        const entt::entity e = engine.create_entity(meta::math::TRS{{0.0f, 1.0f, 0.0f}}, 1u);
-        meta::ScriptData sd{};
+        const entt::entity e = engine.create_entity(skolla::math::TRS{{0.0f, 1.0f, 0.0f}}, 1u);
+        skolla::ScriptData sd{};
         sd.f[0] = 1.0f;
-        engine.registry().emplace<meta::ScriptData>(e, sd);
+        engine.registry().emplace<skolla::ScriptData>(e, sd);
     }
 
     CHECK(engine.start_sim_worker(120.0));
@@ -1572,14 +1572,14 @@ void test_async_sim_worker_with_wasm_concurrency() {
     uint32_t polls = 0u;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
     while (std::chrono::steady_clock::now() < deadline && last_frame < 10u) {
-        MetaInputEvent ev{};
-        ev.device_type = META_INPUT_KEYBOARD;
-        ev.code = META_KEY_W;
-        ev.action = META_INPUT_ACTION_PRESS;
+        SkollaInputEvent ev{};
+        ev.device_type = SKOLLA_INPUT_KEYBOARD;
+        ev.code = SKOLLA_KEY_W;
+        ev.action = SKOLLA_INPUT_ACTION_PRESS;
         (void)engine.push_input(&ev, 1u);
 
-        MetaFrameSnapshot snap{};
-        CHECK(engine.swap_and_poll(&snap) == META_OK);
+        SkollaFrameSnapshot snap{};
+        CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
         CHECK(snap.frame_index >= last_frame);
         if (snap.transform_count > 0u) {
             CHECK(snap.transform_count == 32u);
@@ -1605,15 +1605,15 @@ void test_async_sim_worker_with_wasm_concurrency() {
 void test_lifecycle_hooks_guest_alloc_and_physics_velocity_sync() {
     std::printf("[15/31] Lifecycle hooks, guest alloc, PhysicsBody scatter & 0-entity spawner...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // A) System using guest `wasm_alloc`/`wasm_free`, `wasm_system_init`/`shutdown`,
     //    and writing PhysicsBody linear velocity directly (vy = 15.0f).
     {
         ModuleSpec s{};
         s.initial_pages = 8u; // room for bump allocator starting at 4096
-        s.desc = make_desc("PhysVelGuestAlloc", META_WASM_COMP_PHYSICS_BODY,
-                           META_WASM_COMP_PHYSICS_BODY);
+        s.desc = make_desc("PhysVelGuestAlloc", SKOLLA_WASM_COMP_PHYSICS_BODY,
+                           SKOLLA_WASM_COMP_PHYSICS_BODY);
         // update: pb[0].vy (offset 4) = 15.0f
         s.update_locals = {kI32};
         Code& c = s.update_body;
@@ -1663,16 +1663,16 @@ void test_lifecycle_hooks_guest_alloc_and_physics_velocity_sync() {
     {
         ModuleSpec s{};
         s.desc = make_desc("ZeroEntitySpawner", 0u, 0u,
-                           META_WASM_FLAG_READ_INPUT | META_WASM_FLAG_EMIT_COMMANDS);
+                           SKOLLA_WASM_FLAG_READ_INPUT | SKOLLA_WASM_FLAG_EMIT_COMMANDS);
         s.update_locals = {kI32};
         Code& c = s.update_body;
         // if input_event_count (off 32) > 0: emit SPAWN_ENTITY(asset=9, pos=(1,2,3))
         c.global_get(0u); c.i32_load(32u);
         c.if_void();
           c.global_get(0u); c.i32_load(44u); c.local_set(2u); // commands_ptr
-          c.local_get(2u); c.i32_const(META_WASM_CMD_SPAWN_ENTITY); c.i32_store(0u);
+          c.local_get(2u); c.i32_const(SKOLLA_WASM_CMD_SPAWN_ENTITY); c.i32_store(0u);
           c.local_get(2u); c.i32_const(9); c.i32_store(8u); // asset_id
-          c.local_get(2u); c.i32_const(static_cast<int32_t>(META_RENDER_VISIBLE)); c.i32_store(12u);
+          c.local_get(2u); c.i32_const(static_cast<int32_t>(SKOLLA_RENDER_VISIBLE)); c.i32_store(12u);
           c.local_get(2u); c.f32_const(1.0f); c.f32_store(24u);
           c.local_get(2u); c.f32_const(2.0f); c.f32_store(28u);
           c.local_get(2u); c.f32_const(3.0f); c.f32_store(32u);
@@ -1687,15 +1687,15 @@ void test_lifecycle_hooks_guest_alloc_and_physics_velocity_sync() {
     }
 
     // Step with 0 entities + 1 input event -> ZeroEntitySpawner spawns entity!
-    MetaInputEvent key{};
-    key.device_type = META_INPUT_KEYBOARD;
-    key.code = META_KEY_SPACE;
-    key.action = META_INPUT_ACTION_PRESS;
-    CHECK(engine.push_input(&key, 1u) == META_OK);
-    CHECK(engine.step(1.0f / 60.0f) == META_OK);
+    SkollaInputEvent key{};
+    key.device_type = SKOLLA_INPUT_KEYBOARD;
+    key.code = SKOLLA_KEY_SPACE;
+    key.action = SKOLLA_INPUT_ACTION_PRESS;
+    CHECK(engine.push_input(&key, 1u) == SKOLLA_OK);
+    CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
 
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.transform_count == 1u);
     CHECK(snap.transforms[0].asset_id == 9u);
     CHECK_NEAR(snap.transforms[0].px, 1.0f, 1e-5f);
@@ -1703,18 +1703,18 @@ void test_lifecycle_hooks_guest_alloc_and_physics_velocity_sync() {
     CHECK_NEAR(snap.transforms[0].pz, 3.0f, 1e-5f);
 
     // Add a dynamic body and verify PhysVelGuestAlloc sets its velocity via scatter!
-    const entt::entity dyn = engine.create_entity(meta::math::TRS{{0.0f, 0.0f, 0.0f}}, 2u);
-    meta::RigidBody rb{};
-    rb.motion_type = meta::BodyMotionType::Dynamic;
+    const entt::entity dyn = engine.create_entity(skolla::math::TRS{{0.0f, 0.0f, 0.0f}}, 2u);
+    skolla::RigidBody rb{};
+    rb.motion_type = skolla::BodyMotionType::Dynamic;
     rb.mass = 1.0f;
     rb.gravity_factor = 0.0f;
-    meta::Collider col{};
+    skolla::Collider col{};
     CHECK(engine.add_rigid_body(dyn, rb, col));
 
     for (int i = 0; i < 4; ++i) {
-        CHECK(engine.step(1.0f / 60.0f) == META_OK);
+        CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
     }
-    CHECK(engine.registry().get<meta::WorldTransform>(dyn).trs.position.y > 0.5f);
+    CHECK(engine.registry().get<skolla::WorldTransform>(dyn).trs.position.y > 0.5f);
     CHECK(engine.unload_wasm_system("PhysVelGuestAlloc"));
     CHECK(logs.errors.load() == 0u);
 }
@@ -1725,13 +1725,13 @@ void test_lifecycle_hooks_guest_alloc_and_physics_velocity_sync() {
 void test_fixed_step_input_delivered_exactly_once() {
     std::printf("[16/31] Fixed-step input & pose exactly-once delivery...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // sd[0].u0 += input_event_count; sd[0].u1 += pose_event_count.
     ModuleSpec s{};
-    s.desc = make_desc("FixedInputCounter", META_WASM_COMP_SCRIPT_DATA, META_WASM_COMP_SCRIPT_DATA,
-                       META_WASM_FLAG_READ_INPUT | META_WASM_FLAG_READ_POSES |
-                           META_WASM_FLAG_FIXED_STEP);
+    s.desc = make_desc("FixedInputCounter", SKOLLA_WASM_COMP_SCRIPT_DATA, SKOLLA_WASM_COMP_SCRIPT_DATA,
+                       SKOLLA_WASM_FLAG_READ_INPUT | SKOLLA_WASM_FLAG_READ_POSES |
+                           SKOLLA_WASM_FLAG_FIXED_STEP);
     s.update_locals = {kI32};
     Code& c = s.update_body;
     c.global_get(0u); c.i32_load(24u); c.local_set(2u);
@@ -1742,32 +1742,32 @@ void test_fixed_step_input_delivered_exactly_once() {
     const auto bin = build_module(s);
     CHECK(load_system(engine, bin));
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-    engine.registry().emplace<meta::ScriptData>(e);
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+    engine.registry().emplace<skolla::ScriptData>(e);
 
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_KEYBOARD;
-    ev.code = META_KEY_SPACE;
-    ev.action = META_INPUT_ACTION_PRESS;
-    MetaPoseEvent pose{};
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_KEYBOARD;
+    ev.code = SKOLLA_KEY_SPACE;
+    ev.action = SKOLLA_INPUT_ACTION_PRESS;
+    SkollaPoseEvent pose{};
     pose.qw = 1.0f;
 
     // 120 Hz host: the event arrives on a frame that runs no fixed tick.
-    CHECK(engine.push_input(&ev, 1u) == META_OK);
-    CHECK(engine.push_poses(&pose, 1u) == META_OK);
-    CHECK(engine.step(1.0f / 120.0f) == META_OK);
-    CHECK(engine.step(1.0f / 120.0f) == META_OK);
+    CHECK(engine.push_input(&ev, 1u) == SKOLLA_OK);
+    CHECK(engine.push_poses(&pose, 1u) == SKOLLA_OK);
+    CHECK(engine.step(1.0f / 120.0f) == SKOLLA_OK);
+    CHECK(engine.step(1.0f / 120.0f) == SKOLLA_OK);
     CHECK(engine.wasm_stats().update_calls == 1u);
-    CHECK(engine.registry().get<meta::ScriptData>(e).u0 == 1u);
-    CHECK(engine.registry().get<meta::ScriptData>(e).u1 == 1u);
+    CHECK(engine.registry().get<skolla::ScriptData>(e).u0 == 1u);
+    CHECK(engine.registry().get<skolla::ScriptData>(e).u1 == 1u);
 
     // 30 Hz host: two fixed ticks in one step must not see the event twice.
-    CHECK(engine.push_input(&ev, 1u) == META_OK);
-    CHECK(engine.push_poses(&pose, 1u) == META_OK);
-    CHECK(engine.step(1.0f / 30.0f) == META_OK);
+    CHECK(engine.push_input(&ev, 1u) == SKOLLA_OK);
+    CHECK(engine.push_poses(&pose, 1u) == SKOLLA_OK);
+    CHECK(engine.step(1.0f / 30.0f) == SKOLLA_OK);
     CHECK(engine.wasm_stats().update_calls == 3u);
-    CHECK(engine.registry().get<meta::ScriptData>(e).u0 == 2u);
-    CHECK(engine.registry().get<meta::ScriptData>(e).u1 == 2u);
+    CHECK(engine.registry().get<skolla::ScriptData>(e).u0 == 2u);
+    CHECK(engine.registry().get<skolla::ScriptData>(e).u1 == 2u);
     CHECK(logs.errors.load() == 0u);
 }
 
@@ -1777,39 +1777,39 @@ void test_fixed_step_input_delivered_exactly_once() {
 void test_untouched_write_slices_do_not_perturb_physics() {
     std::printf("[17/31] Untouched read-write slices leave physics bit-identical...\n");
     LogCapture logs;
-    meta::MetaEngine control(make_config(&logs));
-    meta::MetaEngine scripted(make_config(&logs));
+    skolla::SkollaEngine control(make_config(&logs));
+    skolla::SkollaEngine scripted(make_config(&logs));
 
     ModuleSpec s{};
-    s.desc = make_desc("NoOp", META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_PHYSICS_BODY,
-                       META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_PHYSICS_BODY);
+    s.desc = make_desc("NoOp", SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_PHYSICS_BODY,
+                       SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_PHYSICS_BODY);
     const auto bin = build_module(s);
     CHECK(load_system(scripted, bin));
 
-    for (meta::MetaEngine* engine : {&control, &scripted}) {
+    for (skolla::SkollaEngine* engine : {&control, &scripted}) {
         for (int i = 0; i < 8; ++i) {
-            meta::math::TRS trs{};
+            skolla::math::TRS trs{};
             trs.position = {static_cast<float>(i) * 3.0f, 5.0f, 0.0f};
-            trs.rotation = meta::math::quat_normalize({0.1f * static_cast<float>(i), 0.3f, 0.2f, 0.9f});
+            trs.rotation = skolla::math::quat_normalize({0.1f * static_cast<float>(i), 0.3f, 0.2f, 0.9f});
             const entt::entity e = engine->create_entity(trs, 1u);
-            meta::RigidBody rb{};
+            skolla::RigidBody rb{};
             rb.angular_velocity = {1.0f, 2.0f, 3.0f};
-            CHECK(engine->add_rigid_body(e, rb, meta::Collider{}));
+            CHECK(engine->add_rigid_body(e, rb, skolla::Collider{}));
         }
     }
 
     uint32_t mismatches = 0u;
     for (int frame = 0; frame < 120; ++frame) {
-        CHECK(control.step(1.0f / 120.0f) == META_OK);
-        CHECK(scripted.step(1.0f / 120.0f) == META_OK);
-        MetaFrameSnapshot a{};
-        MetaFrameSnapshot b{};
-        CHECK(control.swap_and_poll(&a) == META_OK);
-        CHECK(scripted.swap_and_poll(&b) == META_OK);
+        CHECK(control.step(1.0f / 120.0f) == SKOLLA_OK);
+        CHECK(scripted.step(1.0f / 120.0f) == SKOLLA_OK);
+        SkollaFrameSnapshot a{};
+        SkollaFrameSnapshot b{};
+        CHECK(control.swap_and_poll(&a) == SKOLLA_OK);
+        CHECK(scripted.swap_and_poll(&b) == SKOLLA_OK);
         CHECK(a.transform_count == b.transform_count);
         if (a.transform_count == b.transform_count &&
             std::memcmp(a.transforms, b.transforms,
-                        a.transform_count * sizeof(MetaRenderTransform)) != 0) {
+                        a.transform_count * sizeof(SkollaRenderTransform)) != 0) {
             ++mismatches;
         }
     }
@@ -1822,28 +1822,28 @@ void test_untouched_write_slices_do_not_perturb_physics() {
 void test_angular_velocity_write_reaches_physics() {
     std::printf("[18/31] PhysicsBody angular velocity write-back...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // pb[0].wy (offset 16) = 5.0f
     ModuleSpec s{};
-    s.desc = make_desc("Spinner", META_WASM_COMP_PHYSICS_BODY, META_WASM_COMP_PHYSICS_BODY);
+    s.desc = make_desc("Spinner", SKOLLA_WASM_COMP_PHYSICS_BODY, SKOLLA_WASM_COMP_PHYSICS_BODY);
     Code& c = s.update_body;
     c.global_get(0u); c.i32_load(20u); c.f32_const(5.0f); c.f32_store(16u);
     const auto bin = build_module(s);
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-    meta::RigidBody rb{};
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+    skolla::RigidBody rb{};
     rb.gravity_factor = 0.0f;
     rb.angular_damping = 0.0f;
-    CHECK(engine.add_rigid_body(e, rb, meta::Collider{}));
-    CHECK(engine.step(1.0f / 60.0f) == META_OK); // body exists before the first write
+    CHECK(engine.add_rigid_body(e, rb, skolla::Collider{}));
+    CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK); // body exists before the first write
     CHECK(load_system(engine, bin));
 
     for (int i = 0; i < 30; ++i) {
-        CHECK(engine.step(1.0f / 60.0f) == META_OK);
+        CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
     }
-    CHECK_NEAR(engine.registry().get<meta::RigidBody>(e).angular_velocity.y, 5.0f, 1e-3f);
-    CHECK(std::fabs(engine.registry().get<meta::WorldTransform>(e).trs.rotation.y) > 0.5f);
+    CHECK_NEAR(engine.registry().get<skolla::RigidBody>(e).angular_velocity.y, 5.0f, 1e-3f);
+    CHECK(std::fabs(engine.registry().get<skolla::WorldTransform>(e).trs.rotation.y) > 0.5f);
     CHECK(logs.errors.load() == 0u);
 }
 
@@ -1853,13 +1853,13 @@ void test_angular_velocity_write_reaches_physics() {
 void test_failed_arena_growth_keeps_a_live_arena() {
     std::printf("[19/31] Failed arena growth never reuses freed guest memory...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     ModuleSpec s{};
     s.initial_pages = 4u;
     s.desc = make_desc("OneShotAlloc",
-                       META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_SCRIPT_DATA,
-                       META_WASM_COMP_SCRIPT_DATA);
+                       SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_SCRIPT_DATA,
+                       SKOLLA_WASM_COMP_SCRIPT_DATA);
     // if (mem[16] == ctx) -> the bound arena was freed: sd[0].u1 = 1. Always sd[0].u0 += 1.
     s.update_locals = {kI32};
     Code& c = s.update_body;
@@ -1893,26 +1893,26 @@ void test_failed_arena_growth_keeps_a_live_arena() {
     const auto bin = build_module(s);
     CHECK(load_system(engine, bin));
 
-    const entt::entity first = engine.create_entity(meta::math::TRS{}, 1u);
-    engine.registry().emplace<meta::ScriptData>(first);
-    CHECK(engine.step(0.016f) == META_OK);
-    CHECK(engine.registry().get<meta::ScriptData>(first).u0 == 1u);
+    const entt::entity first = engine.create_entity(skolla::math::TRS{}, 1u);
+    engine.registry().emplace<skolla::ScriptData>(first);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    CHECK(engine.registry().get<skolla::ScriptData>(first).u0 == 1u);
 
     std::vector<entt::entity> crowd;
     for (int i = 0; i < 2000; ++i) {
-        crowd.push_back(engine.create_entity(meta::math::TRS{}, 1u));
-        engine.registry().emplace<meta::ScriptData>(crowd.back());
+        crowd.push_back(engine.create_entity(skolla::math::TRS{}, 1u));
+        engine.registry().emplace<skolla::ScriptData>(crowd.back());
     }
-    CHECK(engine.step(0.016f) == META_OK); // growth fails; the system is skipped
+    CHECK(engine.step(0.016f) == SKOLLA_OK); // growth fails; the system is skipped
     CHECK(engine.wasm_stats().update_calls == 1u);
     for (const entt::entity e : crowd) {
         engine.destroy_entity(e);
     }
 
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(engine.wasm_stats().update_calls == 2u);
-    CHECK(engine.registry().get<meta::ScriptData>(first).u0 == 2u);
-    CHECK(engine.registry().get<meta::ScriptData>(first).u1 == 0u);
+    CHECK(engine.registry().get<skolla::ScriptData>(first).u0 == 2u);
+    CHECK(engine.registry().get<skolla::ScriptData>(first).u1 == 0u);
 }
 
 // ---------------------------------------------------------------------------
@@ -1921,10 +1921,10 @@ void test_failed_arena_growth_keeps_a_live_arena() {
 void test_modern_toolchain_call_indirect_encoding() {
     std::printf("[20/31] LLVM 19+ call_indirect encoding...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     ModuleSpec s{};
-    s.desc = make_desc("FnPointers", META_WASM_COMP_LOCAL_TRANSFORM, META_WASM_COMP_LOCAL_TRANSFORM);
+    s.desc = make_desc("FnPointers", SKOLLA_WASM_COMP_LOCAL_TRANSFORM, SKOLLA_WASM_COMP_LOCAL_TRANSFORM);
     FuncDef callee; // function 3 (after descriptor, bind, update); type index 3
     callee.body.global_get(0u); callee.body.i32_load(8u);
     callee.body.f32_const(42.0f); callee.body.f32_store(0u);
@@ -1939,9 +1939,9 @@ void test_modern_toolchain_call_indirect_encoding() {
     const auto bin = build_module(s);
     CHECK(load_system(engine, bin));
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-    CHECK(engine.step(0.016f) == META_OK);
-    CHECK_NEAR(engine.registry().get<meta::LocalTransform>(e).trs.position.x, 42.0f, 1e-5f);
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    CHECK_NEAR(engine.registry().get<skolla::LocalTransform>(e).trs.position.x, 42.0f, 1e-5f);
 }
 
 // ---------------------------------------------------------------------------
@@ -1951,7 +1951,7 @@ void test_compiled_mode_unusable_aot_falls_back_to_bytecode() {
     std::printf("[21/31] Compiled Mode .aot -> .wasm fallback...\n");
     LogCapture logs;
     const std::filesystem::path tmp_dir =
-        test_dir("meta_phase3_aot_test");
+        test_dir("skolla_phase3_aot_test");
     std::filesystem::create_directories(tmp_dir);
     const auto bin = build_velocity_integrator_wasm("AotFallback");
     {
@@ -1961,9 +1961,9 @@ void test_compiled_mode_unusable_aot_falls_back_to_bytecode() {
         std::ofstream bad(tmp_dir / "sys.aot", std::ios::binary);
         bad << std::string("\0aot\xff\xff\xff\xff stale", 14);
     }
-    MetaEngineConfig cfg = make_config(&logs);
+    SkollaEngineConfig cfg = make_config(&logs);
     cfg.is_compiled_mode = 1u;
-    meta::MetaEngine engine(cfg);
+    skolla::SkollaEngine engine(cfg);
     CHECK(engine.load_wasm_system_file((tmp_dir / "sys.wasm").string()));
     CHECK(engine.wasm_stats().systems_loaded == 1u);
     CHECK(logs.errors.load() == 0u); // a load that succeeds reports no error
@@ -1976,7 +1976,7 @@ void test_compiled_mode_unusable_aot_falls_back_to_bytecode() {
 void test_fault_log_rate_limit_and_name_validation() {
     std::printf("[22/31] Fault log rate limiting & system name validation...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     ModuleSpec bad{};
     bad.desc = make_desc("Has Space", 0u, 0u);
@@ -1991,7 +1991,7 @@ void test_fault_log_rate_limit_and_name_validation() {
 
     const uint32_t errors_before = logs.errors.load();
     for (int i = 0; i < 100; ++i) {
-        CHECK(engine.step(0.016f) == META_OK);
+        CHECK(engine.step(0.016f) == SKOLLA_OK);
     }
     CHECK(engine.wasm_stats().traps_caught == 100u);
     CHECK(logs.errors.load() - errors_before == 1u);
@@ -2003,9 +2003,9 @@ void test_fault_log_rate_limit_and_name_validation() {
 void test_runaway_guest_is_terminated_and_disabled() {
     std::printf("[23/31] Runaway guest is terminated, disabled, and the sim continues...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
-    meta::wasm::WasmSystemConfig limited{};
+    skolla::wasm::WasmSystemConfig limited{};
     limited.instruction_budget = 1'000'000u;
     limited.priority = -10;
     limited.override_priority = true;
@@ -2013,8 +2013,8 @@ void test_runaway_guest_is_terminated_and_disabled() {
     // Writes px = 999 and then spins, once through `br` and once through `br_if`.
     for (const bool conditional : {false, true}) {
         ModuleSpec s{};
-        s.desc = make_desc(conditional ? "SpinBrIf" : "SpinBr", META_WASM_COMP_LOCAL_TRANSFORM,
-                           META_WASM_COMP_LOCAL_TRANSFORM);
+        s.desc = make_desc(conditional ? "SpinBrIf" : "SpinBr", SKOLLA_WASM_COMP_LOCAL_TRANSFORM,
+                           SKOLLA_WASM_COMP_LOCAL_TRANSFORM);
         Code& c = s.update_body;
         c.global_get(0u); c.i32_load(8u); c.f32_const(999.0f); c.f32_store(0u);
         c.loop();
@@ -2030,18 +2030,18 @@ void test_runaway_guest_is_terminated_and_disabled() {
     const auto healthy = build_velocity_integrator_wasm("Healthy");
     CHECK(load_system(engine, healthy));
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-    meta::ScriptData sd{};
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+    skolla::ScriptData sd{};
     sd.f[0] = 1.0f;
-    engine.registry().emplace<meta::ScriptData>(e, sd);
+    engine.registry().emplace<skolla::ScriptData>(e, sd);
 
     for (int i = 0; i < 5; ++i) {
-        CHECK(engine.step(0.016f) == META_OK);
+        CHECK(engine.step(0.016f) == SKOLLA_OK);
     }
     CHECK(engine.wasm_stats().budget_exhausted == 2u);
     CHECK(engine.wasm_stats().update_calls == 7u); // 5 healthy + 1 per runaway
-    CHECK_NEAR(engine.registry().get<meta::LocalTransform>(e).trs.position.x, 0.0f, 1e-6f);
-    CHECK_NEAR(engine.registry().get<meta::LocalTransform>(e).trs.position.y, 0.08f, 1e-5f);
+    CHECK_NEAR(engine.registry().get<skolla::LocalTransform>(e).trs.position.x, 0.0f, 1e-6f);
+    CHECK_NEAR(engine.registry().get<skolla::LocalTransform>(e).trs.position.y, 0.08f, 1e-5f);
     CHECK(logs.errors.load() == 2u);
 
     // A hanging wasm_system_init() fails the load instead of the process.
@@ -2063,11 +2063,11 @@ void test_runaway_guest_is_terminated_and_disabled() {
 void test_trap_is_not_sticky() {
     std::printf("[24/31] A trapped system runs again next step...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     // First call traps; later calls do sd[0].u0 += 1 in a loop of 3.
     ModuleSpec s{};
-    s.desc = make_desc("TrapOnce", META_WASM_COMP_SCRIPT_DATA, META_WASM_COMP_SCRIPT_DATA);
+    s.desc = make_desc("TrapOnce", SKOLLA_WASM_COMP_SCRIPT_DATA, SKOLLA_WASM_COMP_SCRIPT_DATA);
     s.update_locals = {kI32, kI32};
     Code& c = s.update_body;
     c.global_get(1u); c.i32_eqz(); c.if_void();
@@ -2083,14 +2083,14 @@ void test_trap_is_not_sticky() {
     const auto bin = build_module(s);
     CHECK(load_system(engine, bin));
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-    engine.registry().emplace<meta::ScriptData>(e);
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+    engine.registry().emplace<skolla::ScriptData>(e);
     for (int i = 0; i < 3; ++i) {
-        CHECK(engine.step(0.016f) == META_OK);
+        CHECK(engine.step(0.016f) == SKOLLA_OK);
     }
     CHECK(engine.wasm_stats().traps_caught == 1u);
     CHECK(engine.wasm_stats().budget_exhausted == 0u);
-    CHECK(engine.registry().get<meta::ScriptData>(e).u0 == 6u);
+    CHECK(engine.registry().get<skolla::ScriptData>(e).u0 == 6u);
 }
 
 // ---------------------------------------------------------------------------
@@ -2099,7 +2099,7 @@ void test_trap_is_not_sticky() {
 void test_memory_and_stack_bounds() {
     std::printf("[25/31] Out-of-bounds access & stack overflow are contained...\n");
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
+    skolla::SkollaEngine engine(make_config(&logs));
 
     for (const bool is_store : {false, true}) {
         ModuleSpec s{};
@@ -2136,17 +2136,17 @@ void test_memory_and_stack_bounds() {
         ++expected_traps;
     }
 
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(engine.wasm_stats().traps_caught == expected_traps);
     CHECK(engine.wasm_stats().budget_exhausted == 0u);
 }
 
 // ---------------------------------------------------------------------------
-// Test 26: Only .aot files built by meta_aotc.py are loaded
+// Test 26: Only .aot files built by skolla_aotc.py are loaded
 // ---------------------------------------------------------------------------
 void test_aot_requires_safety_marker() {
-    std::printf("[26/31] AOT modules require meta_aotc.py...\n");
-#if defined(META_TEST_WAMRC)
+    std::printf("[26/31] AOT modules require skolla_aotc.py...\n");
+#if defined(SKOLLA_TEST_WAMRC)
     if (!g_aot) {
         return;
     }
@@ -2157,23 +2157,23 @@ void test_aot_requires_safety_marker() {
     CHECK(!unmarked.empty());
     CHECK(!marked.empty());
 
-    meta::MetaEngine direct(make_config(&logs));
+    skolla::SkollaEngine direct(make_config(&logs));
     CHECK(!direct.load_wasm_system_bytes(unmarked.data(), unmarked.size()));
 
     // Compiled Mode: the marked sibling is used, an unmarked one is skipped.
-    const std::filesystem::path dir = test_dir("meta_phase3_marker");
+    const std::filesystem::path dir = test_dir("skolla_phase3_marker");
     std::filesystem::create_directories(dir);
     write_file(dir / "sys.wasm", wasm);
-    MetaEngineConfig cfg = make_config(&logs);
+    SkollaEngineConfig cfg = make_config(&logs);
     cfg.is_compiled_mode = 1u;
 
     write_file(dir / "sys.aot", unmarked);
-    meta::MetaEngine fallback(cfg);
+    skolla::SkollaEngine fallback(cfg);
     CHECK(fallback.load_wasm_system_file((dir / "sys.wasm").string()));
     CHECK(logs.aot_loads.load() == 0u);
 
     write_file(dir / "sys.aot", marked);
-    meta::MetaEngine compiled(cfg);
+    skolla::SkollaEngine compiled(cfg);
     CHECK(compiled.load_wasm_system_file((dir / "sys.wasm").string()));
     CHECK(logs.aot_loads.load() == 1u);
     std::filesystem::remove_all(dir);
@@ -2185,39 +2185,39 @@ void test_aot_requires_safety_marker() {
 // ---------------------------------------------------------------------------
 void test_clang_built_c_guest() {
     std::printf("[27/31] clang-built C guest...\n");
-#if defined(META_TEST_C_GUEST)
-    std::ifstream file(META_TEST_C_GUEST, std::ios::binary);
+#if defined(SKOLLA_TEST_C_GUEST)
+    std::ifstream file(SKOLLA_TEST_C_GUEST, std::ios::binary);
     const std::vector<uint8_t> wasm{std::istreambuf_iterator<char>(file),
                                     std::istreambuf_iterator<char>()};
     CHECK(!wasm.empty());
 
     LogCapture logs;
-    meta::MetaEngine engine(make_config(&logs));
-    meta::wasm::WasmSystemConfig cfg{};
+    skolla::SkollaEngine engine(make_config(&logs));
+    skolla::wasm::WasmSystemConfig cfg{};
     cfg.instruction_budget = 1'000'000u;
     CHECK(load_system(engine, wasm, cfg));
 
-    const entt::entity up = engine.create_entity(meta::math::TRS{}, 1u);
-    const entt::entity down = engine.create_entity(meta::math::TRS{}, 1u);
-    meta::ScriptData sd{};
+    const entt::entity up = engine.create_entity(skolla::math::TRS{}, 1u);
+    const entt::entity down = engine.create_entity(skolla::math::TRS{}, 1u);
+    skolla::ScriptData sd{};
     sd.f[0] = 10.0f;
-    engine.registry().emplace<meta::ScriptData>(up, sd);
+    engine.registry().emplace<skolla::ScriptData>(up, sd);
     sd.u1 = 1u;
-    engine.registry().emplace<meta::ScriptData>(down, sd);
+    engine.registry().emplace<skolla::ScriptData>(down, sd);
 
     for (int i = 0; i < 3; ++i) {
-        CHECK(engine.step(0.1f) == META_OK);
+        CHECK(engine.step(0.1f) == SKOLLA_OK);
     }
-    CHECK_NEAR(engine.registry().get<meta::LocalTransform>(up).trs.position.y, 3.0f, 1e-5f);
-    CHECK_NEAR(engine.registry().get<meta::LocalTransform>(down).trs.position.y, -3.0f, 1e-5f);
-    CHECK(engine.registry().get<meta::ScriptData>(up).u0 == 3u);
+    CHECK_NEAR(engine.registry().get<skolla::LocalTransform>(up).trs.position.y, 3.0f, 1e-5f);
+    CHECK_NEAR(engine.registry().get<skolla::LocalTransform>(down).trs.position.y, -3.0f, 1e-5f);
+    CHECK(engine.registry().get<skolla::ScriptData>(up).u0 == 3u);
     CHECK(logs.errors.load() == 0u);
 
-    engine.registry().get<meta::ScriptData>(up).flags = 0xDEADu; // loop forever
-    CHECK(engine.step(0.1f) == META_OK);
+    engine.registry().get<skolla::ScriptData>(up).flags = 0xDEADu; // loop forever
+    CHECK(engine.step(0.1f) == SKOLLA_OK);
     CHECK(engine.wasm_stats().budget_exhausted == 1u);
 #else
-    std::printf("      skipped: no wasm-capable clang (META_WASM_CLANG)\n");
+    std::printf("      skipped: no wasm-capable clang (SKOLLA_WASM_CLANG)\n");
 #endif
 }
 
@@ -2234,7 +2234,7 @@ struct HostLog {
 
     static void callback(uint32_t level, const char* msg, void* ud) {
         auto* self = static_cast<HostLog*>(ud);
-        if (level == META_LOG_LEVEL_ERROR) {
+        if (level == SKOLLA_LOG_LEVEL_ERROR) {
             self->errors.fetch_add(1u);
         }
         {
@@ -2252,19 +2252,19 @@ struct HostLog {
     }
 };
 
-/** @brief Writes `<tmp>/<dir>/meta_scene.txt` plus its WASM system. */
+/** @brief Writes `<tmp>/<dir>/skolla_scene.txt` plus its WASM system. */
 std::string write_project(const char* dir, const std::vector<uint8_t>& wasm, float speed,
                           const std::string& asset, const std::string& system_options = {}) {
     const std::filesystem::path root = test_dir(dir);
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root / "systems");
     write_file(root / "systems" / "main.wasm", wasm);
-#if defined(META_TEST_WAMRC)
+#if defined(SKOLLA_TEST_WAMRC)
     if (g_aot) {
         write_file(root / "systems" / "main.aot", compile_aot(wasm));
     }
 #endif
-    std::ofstream(root / "meta_scene.txt")
+    std::ofstream(root / "skolla_scene.txt")
         << "asset 1 " << asset << "\n"
         << "wasm_system systems/main.wasm " << system_options << "\n"
         << "entity Mover pos 0 0 0 asset 1 script 1 script_f 0 " << speed << "\n"
@@ -2273,10 +2273,10 @@ std::string write_project(const char* dir, const std::vector<uint8_t>& wasm, flo
     return root.string();
 }
 
-MetaEngineConfig host_config(const std::string& root, HostLog& log,
-                             uint32_t flags = META_CONFIG_NONE) {
-    MetaEngineConfig cfg{};
-    cfg.abi_version = META_ENGINE_ABI_VERSION;
+SkollaEngineConfig host_config(const std::string& root, HostLog& log,
+                             uint32_t flags = SKOLLA_CONFIG_NONE) {
+    SkollaEngineConfig cfg{};
+    cfg.abi_version = SKOLLA_ENGINE_ABI_VERSION;
     cfg.struct_size = static_cast<uint32_t>(sizeof(cfg));
     cfg.project_root_path = root.c_str();
     cfg.is_compiled_mode = g_aot ? 1u : 0u; // AOT mode: load the .aot siblings
@@ -2288,15 +2288,15 @@ MetaEngineConfig host_config(const std::string& root, HostLog& log,
 
 constexpr float kFrame = 1.0f / 60.0f;
 
-MetaFrameSnapshot step_and_poll(void* engine) {
-    MetaFrameSnapshot snap{};
-    CHECK(meta_engine_step(engine, kFrame) == META_OK);
-    CHECK(meta_engine_swap_and_poll(engine, &snap) == META_OK);
+SkollaFrameSnapshot step_and_poll(void* engine) {
+    SkollaFrameSnapshot snap{};
+    CHECK(skolla_engine_step(engine, kFrame) == SKOLLA_OK);
+    CHECK(skolla_engine_swap_and_poll(engine, &snap) == SKOLLA_OK);
     return snap;
 }
 
 /** @brief Height of the Mover (the only entity at x = 0). */
-float mover_height(const MetaFrameSnapshot& snap) {
+float mover_height(const SkollaFrameSnapshot& snap) {
     for (uint32_t i = 0u; i < snap.transform_count; ++i) {
         if (snap.transforms[i].px == 0.0f) {
             return snap.transforms[i].py;
@@ -2305,7 +2305,7 @@ float mover_height(const MetaFrameSnapshot& snap) {
     return std::numeric_limits<float>::quiet_NaN();
 }
 
-uint32_t count_commands(const MetaFrameSnapshot& snap, uint32_t type) {
+uint32_t count_commands(const SkollaFrameSnapshot& snap, uint32_t type) {
     uint32_t n = 0u;
     for (uint32_t i = 0u; i < snap.command_count; ++i) {
         n += snap.commands[i].type == type ? 1u : 0u;
@@ -2318,11 +2318,11 @@ uint32_t count_commands(const MetaFrameSnapshot& snap, uint32_t type) {
  *        this one. Returns the new engine.
  */
 template <typename Frame>
-void* load_while_running(const MetaEngineConfig& cfg, Frame&& frame) {
+void* load_while_running(const SkollaEngineConfig& cfg, Frame&& frame) {
     std::atomic<bool> loaded{false};
     void* engine = nullptr;
     std::thread loader([&] {
-        engine = meta_engine_create(&cfg);
+        engine = skolla_engine_create(&cfg);
         loaded.store(true, std::memory_order_release);
     });
     while (!loaded.load(std::memory_order_acquire)) {
@@ -2355,26 +2355,26 @@ void test_runtime_load_while_another_engine_runs() {
     HostLog log_b;
     HostLog log_control;
     const std::string dir_a =
-        write_project("meta_rt_a", build_velocity_integrator_wasm("MoverA"), 1.0f, "a.glb");
+        write_project("skolla_rt_a", build_velocity_integrator_wasm("MoverA"), 1.0f, "a.glb");
     const std::string dir_b =
-        write_project("meta_rt_b", build_velocity_integrator_wasm("MoverB"), 2.0f, "b.glb");
+        write_project("skolla_rt_b", build_velocity_integrator_wasm("MoverB"), 2.0f, "b.glb");
 
-    const MetaEngineConfig cfg_a = host_config(dir_a, log_a);
-    const MetaEngineConfig cfg_b = host_config(dir_b, log_b);
-    const MetaEngineConfig cfg_control = host_config(dir_a, log_control);
-    void* a = meta_engine_create(&cfg_a);
-    void* control = meta_engine_create(&cfg_control); // never shares a moment with B
+    const SkollaEngineConfig cfg_a = host_config(dir_a, log_a);
+    const SkollaEngineConfig cfg_b = host_config(dir_b, log_b);
+    const SkollaEngineConfig cfg_control = host_config(dir_a, log_control);
+    void* a = skolla_engine_create(&cfg_a);
+    void* control = skolla_engine_create(&cfg_control); // never shares a moment with B
 
     std::atomic<uint64_t> frames{0};
     uint32_t mismatches = 0u;
     float a_expected = 0.0f; // the guest adds speed * dt once per step
     float a_height = 0.0f;
     const auto frame = [&] {
-        const MetaFrameSnapshot sa = step_and_poll(a);
-        const MetaFrameSnapshot sc = step_and_poll(control);
+        const SkollaFrameSnapshot sa = step_and_poll(a);
+        const SkollaFrameSnapshot sc = step_and_poll(control);
         a_height = mover_height(sa);
         if (sa.transform_count != 3u || sc.transform_count != 3u ||
-            std::memcmp(sa.transforms, sc.transforms, 3u * sizeof(MetaRenderTransform)) != 0) {
+            std::memcmp(sa.transforms, sc.transforms, 3u * sizeof(SkollaRenderTransform)) != 0) {
             ++mismatches;
         }
         a_expected += kFrame;
@@ -2390,13 +2390,13 @@ void test_runtime_load_while_another_engine_runs() {
     CHECK(progressed.load()); // A kept stepping while B was mid-load
 
     // B announces itself on its first step, with its own handles and assets.
-    MetaFrameSnapshot sb = step_and_poll(b);
-    CHECK(count_commands(sb, META_CMD_REGISTER_ASSET) == 1u);
-    CHECK(count_commands(sb, META_CMD_INSTANTIATE) == 3u);
+    SkollaFrameSnapshot sb = step_and_poll(b);
+    CHECK(count_commands(sb, SKOLLA_CMD_REGISTER_ASSET) == 1u);
+    CHECK(count_commands(sb, SKOLLA_CMD_INSTANTIATE) == 3u);
     for (uint32_t i = 0u; i < sb.command_count; ++i) {
-        if (sb.commands[i].type == META_CMD_REGISTER_ASSET) {
+        if (sb.commands[i].type == SKOLLA_CMD_REGISTER_ASSET) {
             CHECK(std::strcmp(sb.string_arena + sb.commands[i].payload, "b.glb") == 0);
-        } else if (sb.commands[i].type == META_CMD_INSTANTIATE) {
+        } else if (sb.commands[i].type == SKOLLA_CMD_INSTANTIATE) {
             CHECK(sb.commands[i].handle_id >= 1u && sb.commands[i].handle_id <= 3u);
         }
     }
@@ -2413,31 +2413,31 @@ void test_runtime_load_while_another_engine_runs() {
     // Each callback hears its own engine only.
     CHECK(log_a.mentions("MoverA") && !log_a.mentions("MoverB"));
     CHECK(log_b.mentions("MoverB") && !log_b.mentions("MoverA"));
-    const MetaInputEvent ev{};
-    CHECK(meta_engine_push_input(a, &ev, 1u, 16u) == META_ERR_ABI_MISMATCH);
+    const SkollaInputEvent ev{};
+    CHECK(skolla_engine_push_input(a, &ev, 1u, 16u) == SKOLLA_ERR_ABI_MISMATCH);
     CHECK(log_a.errors.load() == 1u);
     CHECK(log_b.errors.load() == 0u);
 
     // Unload and reload the second project, on a loader thread, repeatedly.
     for (int round = 0; round < 3; ++round) {
-        std::thread unloader([b] { meta_engine_destroy(b); });
+        std::thread unloader([b] { skolla_engine_destroy(b); });
         frame();
         unloader.join();
         b = load_while_running(cfg_b, frame);
         CHECK(b != nullptr);
         sb = step_and_poll(b);
         CHECK(sb.transform_count == 3u);
-        CHECK(count_commands(sb, META_CMD_INSTANTIATE) == 3u);
+        CHECK(count_commands(sb, SKOLLA_CMD_INSTANTIATE) == 3u);
     }
     CHECK(mismatches == 0u);
 
     // The first engine may also go first; the second one keeps working.
-    meta_engine_destroy(a);
-    meta_engine_destroy(control);
+    skolla_engine_destroy(a);
+    skolla_engine_destroy(control);
     const float before = mover_height(step_and_poll(b));
     CHECK_NEAR(mover_height(step_and_poll(b)) - before, 2.0f * kFrame, 1e-5f);
     CHECK(log_b.errors.load() == 0u);
-    meta_engine_destroy(b);
+    skolla_engine_destroy(b);
 }
 
 void test_runtime_load_beside_a_sim_worker() {
@@ -2445,19 +2445,19 @@ void test_runtime_load_beside_a_sim_worker() {
     HostLog log_a;
     HostLog log_b;
     const std::string dir_a =
-        write_project("meta_rt_wa", build_velocity_integrator_wasm("WorkerA"), 1.0f, "a.glb");
+        write_project("skolla_rt_wa", build_velocity_integrator_wasm("WorkerA"), 1.0f, "a.glb");
     const std::string dir_b =
-        write_project("meta_rt_wb", build_velocity_integrator_wasm("WorkerB"), 2.0f, "b.glb");
+        write_project("skolla_rt_wb", build_velocity_integrator_wasm("WorkerB"), 2.0f, "b.glb");
 
-    const MetaEngineConfig cfg_a = host_config(dir_a, log_a, META_CONFIG_ASYNC_SIM_THREAD);
-    const MetaEngineConfig cfg_b = host_config(dir_b, log_b, META_CONFIG_ASYNC_SIM_THREAD);
-    void* a = meta_engine_create(&cfg_a);
+    const SkollaEngineConfig cfg_a = host_config(dir_a, log_a, SKOLLA_CONFIG_ASYNC_SIM_THREAD);
+    const SkollaEngineConfig cfg_b = host_config(dir_b, log_b, SKOLLA_CONFIG_ASYNC_SIM_THREAD);
+    void* a = skolla_engine_create(&cfg_a);
 
     std::atomic<uint64_t> frames{0};
     std::atomic<bool> progressed{false};
     const auto poll_a = [&] {
-        MetaFrameSnapshot snap{};
-        CHECK(meta_engine_swap_and_poll(a, &snap) == META_OK);
+        SkollaFrameSnapshot snap{};
+        CHECK(skolla_engine_swap_and_poll(a, &snap) == SKOLLA_OK);
         frames.store(snap.frame_index);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     };
@@ -2467,26 +2467,26 @@ void test_runtime_load_beside_a_sim_worker() {
     CHECK(b != nullptr);
     CHECK(progressed.load());
 
-    MetaFrameSnapshot sb{};
+    SkollaFrameSnapshot sb{};
     uint32_t instantiated = 0u;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (sb.frame_index < 5u && std::chrono::steady_clock::now() < deadline) {
         poll_a();
-        CHECK(meta_engine_swap_and_poll(b, &sb) == META_OK);
-        instantiated += count_commands(sb, META_CMD_INSTANTIATE);
+        CHECK(skolla_engine_swap_and_poll(b, &sb) == SKOLLA_OK);
+        instantiated += count_commands(sb, SKOLLA_CMD_INSTANTIATE);
     }
     CHECK(sb.frame_index >= 5u);
     CHECK(instantiated == 3u);
     CHECK(!log_a.mentions("WorkerB") && !log_b.mentions("WorkerA"));
     CHECK(log_a.errors.load() == 0u && log_b.errors.load() == 0u);
-    meta_engine_destroy(b);
-    meta_engine_destroy(a);
+    skolla_engine_destroy(b);
+    skolla_engine_destroy(a);
 }
 
 /** @brief sd[0].u0 = value left by start function then static constructor. */
 std::vector<uint8_t> build_hooked_wasm(bool hang_in_start, bool hang_in_ctors) {
     ModuleSpec s{};
-    s.desc = make_desc("Hooked", META_WASM_COMP_SCRIPT_DATA, META_WASM_COMP_SCRIPT_DATA);
+    s.desc = make_desc("Hooked", SKOLLA_WASM_COMP_SCRIPT_DATA, SKOLLA_WASM_COMP_SCRIPT_DATA);
     s.update_locals = {kI32};
     Code& c = s.update_body;
     c.global_get(0u); c.i32_load(24u); c.local_set(2u);
@@ -2517,12 +2517,12 @@ void test_runtime_load_of_broken_or_hanging_projects() {
     // Well-behaved load-time code still runs, start function first.
     {
         LogCapture logs;
-        meta::MetaEngine engine(make_config(&logs));
+        skolla::SkollaEngine engine(make_config(&logs));
         CHECK(load_system(engine, build_hooked_wasm(false, false)));
-        const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-        engine.registry().emplace<meta::ScriptData>(e);
-        CHECK(engine.step(kFrame) == META_OK);
-        CHECK(engine.registry().get<meta::ScriptData>(e).u0 == 8u);
+        const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+        engine.registry().emplace<skolla::ScriptData>(e);
+        CHECK(engine.step(kFrame) == SKOLLA_OK);
+        CHECK(engine.registry().get<skolla::ScriptData>(e).u0 == 8u);
         CHECK(logs.errors.load() == 0u);
     }
 
@@ -2535,17 +2535,17 @@ void test_runtime_load_of_broken_or_hanging_projects() {
 
     const std::string budget = "instruction_budget 1000000";
     const std::string projects[] = {
-        write_project("meta_rt_bad_module", {0x00u, 0x61u, 0x73u, 0x6Du}, 1.0f, "x.glb"),
-        write_project("meta_rt_spin_init", build_module(spin_init), 1.0f, "x.glb", budget),
-        write_project("meta_rt_spin_start", build_hooked_wasm(true, false), 1.0f, "x.glb", budget),
-        write_project("meta_rt_spin_ctors", build_hooked_wasm(false, true), 1.0f, "x.glb", budget),
+        write_project("skolla_rt_bad_module", {0x00u, 0x61u, 0x73u, 0x6Du}, 1.0f, "x.glb"),
+        write_project("skolla_rt_spin_init", build_module(spin_init), 1.0f, "x.glb", budget),
+        write_project("skolla_rt_spin_start", build_hooked_wasm(true, false), 1.0f, "x.glb", budget),
+        write_project("skolla_rt_spin_ctors", build_hooked_wasm(false, true), 1.0f, "x.glb", budget),
     };
 
     HostLog log_a;
     const std::string dir_a =
-        write_project("meta_rt_good", build_velocity_integrator_wasm("Good"), 1.0f, "a.glb");
-    const MetaEngineConfig cfg_a = host_config(dir_a, log_a);
-    void* a = meta_engine_create(&cfg_a);
+        write_project("skolla_rt_good", build_velocity_integrator_wasm("Good"), 1.0f, "a.glb");
+    const SkollaEngineConfig cfg_a = host_config(dir_a, log_a);
+    void* a = skolla_engine_create(&cfg_a);
     float a_expected = 0.0f; // the guest adds speed * dt once per step
     float a_height = 0.0f;
     const auto frame = [&] {
@@ -2555,20 +2555,20 @@ void test_runtime_load_of_broken_or_hanging_projects() {
 
     for (const std::string& dir : projects) {
         HostLog log_bad;
-        const MetaEngineConfig cfg = host_config(dir, log_bad);
+        const SkollaEngineConfig cfg = host_config(dir, log_bad);
         void* bad = load_while_running(cfg, frame);
         // The handle is valid but empty; the errors tell the host the load failed.
         CHECK(bad != nullptr);
         CHECK(log_bad.errors.load() > 0u);
-        const MetaFrameSnapshot snap = step_and_poll(bad);
+        const SkollaFrameSnapshot snap = step_and_poll(bad);
         CHECK(snap.transform_count == 0u);
         CHECK(snap.command_count == 0u);
-        meta_engine_destroy(bad);
+        skolla_engine_destroy(bad);
     }
     frame();
     CHECK(log_a.errors.load() == 0u);
     CHECK(a_height == a_expected);
-    meta_engine_destroy(a);
+    skolla_engine_destroy(a);
 }
 
 } // namespace
@@ -2579,12 +2579,12 @@ void test_runtime_load_of_broken_or_hanging_projects() {
 void test_additive_scene_keeps_running_systems() {
     std::printf("[31/31] Additive scenes keep running WASM systems...\n");
     LogCapture logs;
-    const std::filesystem::path dir = test_dir("meta_phase3_additive");
+    const std::filesystem::path dir = test_dir("skolla_phase3_additive");
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir / "systems");
 
     const auto write_system = [&dir](const char* file, const std::vector<uint8_t>& wasm) {
-#if defined(META_TEST_WAMRC)
+#if defined(SKOLLA_TEST_WAMRC)
         if (g_aot) {
             write_file(dir / "systems" / file, compile_aot(wasm));
             return;
@@ -2601,7 +2601,7 @@ void test_additive_scene_keeps_running_systems() {
                                   << "entity e asset 1 script 0\n";
         return (dir / file).string();
     };
-    scene("meta_scene.txt", "wasm_system systems/counter.wasm\n");
+    scene("skolla_scene.txt", "wasm_system systems/counter.wasm\n");
     const std::string more = scene("more.txt",
                                    "wasm_system systems/counter.wasm\n"
                                    "wasm_system systems/copier.wasm after counter\n");
@@ -2610,31 +2610,31 @@ void test_additive_scene_keeps_running_systems() {
         scene("bad.txt", "wasm_system systems/copier.wasm name other after nobody\n");
 
     const std::string root = dir.string();
-    meta::MetaEngine engine(make_config(&logs, root.c_str()));
+    skolla::SkollaEngine engine(make_config(&logs, root.c_str()));
     for (int i = 0; i < 3; ++i) {
-        CHECK(engine.step(0.016f) == META_OK);
+        CHECK(engine.step(0.016f) == SKOLLA_OK);
     }
 
     const auto check_counts = [&engine](size_t entities, uint32_t count) {
         size_t seen = 0;
         bool ok = true;
-        for (const auto [e, data] : engine.registry().view<const meta::ScriptData>().each()) {
+        for (const auto [e, data] : engine.registry().view<const skolla::ScriptData>().each()) {
             ++seen;
             ok = ok && data.u0 == count && data.u1 == count;
         }
         return ok && seen == entities;
     };
 
-    CHECK(meta::scene::load_scene_file(engine, more) == 1u);
+    CHECK(skolla::scene::load_scene_file(engine, more) == 1u);
     CHECK(engine.wasm_stats().systems_loaded == 2u);
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     // The counter kept its guest state, and the copier ran after it.
     CHECK(check_counts(2u, 4u));
 
-    CHECK(meta::scene::load_scene_file(engine, clash) == 0u);
-    CHECK(meta::scene::load_scene_file(engine, unschedulable) == 0u);
+    CHECK(skolla::scene::load_scene_file(engine, clash) == 0u);
+    CHECK(skolla::scene::load_scene_file(engine, unschedulable) == 0u);
     CHECK(engine.wasm_stats().systems_loaded == 2u);
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(check_counts(2u, 5u));
 
     std::filesystem::remove_all(dir);
@@ -2642,13 +2642,13 @@ void test_additive_scene_keeps_running_systems() {
 
 int main(int argc, char** argv) {
     g_aot = argc > 1 && std::strcmp(argv[1], "--aot") == 0;
-#if !defined(META_TEST_WAMRC)
+#if !defined(SKOLLA_TEST_WAMRC)
     if (g_aot) {
         std::fprintf(stderr, "built without wamrc: AOT mode unavailable\n");
         return 1;
     }
 #endif
-    std::printf("=== Meta-Game Engine Phase 3 (WAMR WASM Runtime) Test Suite ===\n");
+    std::printf("=== Skolla-Game Engine Phase 3 (WAMR WASM Runtime) Test Suite ===\n");
 
     test_wasm_abi_and_validation_guards();
     test_bulk_gather_scatter_and_single_call_invariant();

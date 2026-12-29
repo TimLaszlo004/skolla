@@ -18,7 +18,7 @@
 #include "core/log.h"
 #include "wasm/wasm_abi.h"
 
-namespace meta::wasm {
+namespace skolla::wasm {
 
 namespace {
 
@@ -97,12 +97,12 @@ void populate_schedule_derived_tables(const std::vector<SystemNodeMetadata>& sys
     for (uint32_t w = 0u; w < static_cast<uint32_t>(schedule.waves.size()); ++w) {
         for (const uint32_t idx : schedule.waves[w].system_indices) {
             schedule.execution_order.push_back(idx);
-            const SystemNodeMetadata& meta = systems[idx];
+            const SystemNodeMetadata& skolla = systems[idx];
             schedule.access_table.push_back(ScheduledSystemAccess{
                 idx,
                 w,
-                meta.read_mask | meta.write_mask,
-                meta.write_mask,
+                skolla.read_mask | skolla.write_mask,
+                skolla.write_mask,
             });
         }
     }
@@ -171,8 +171,8 @@ bool systems_conflict(const SystemNodeMetadata& a, const SystemNodeMetadata& b) 
     // Command-emitting systems can spawn/destroy entities or mutate arbitrary
     // physics/hierarchy state; serialize them against other systems to keep
     // execution deterministic.
-    if ((a.flags & META_WASM_FLAG_EMIT_COMMANDS) != 0u ||
-        (b.flags & META_WASM_FLAG_EMIT_COMMANDS) != 0u) {
+    if ((a.flags & SKOLLA_WASM_FLAG_EMIT_COMMANDS) != 0u ||
+        (b.flags & SKOLLA_WASM_FLAG_EMIT_COMMANDS) != 0u) {
         return true;
     }
 
@@ -537,7 +537,7 @@ bool load_or_build_schedule(const std::string& baked_path,
     if (!baked_path.empty()) {
         std::string baked_err;
         if (load_baked_schedule(baked_path, systems, out_schedule, &baked_err, fixed_waves)) {
-            META_LOG_INFO("wasm schedule: loaded baked dependency graph from %s (%zu waves)",
+            SKOLLA_LOG_INFO("wasm schedule: loaded baked dependency graph from %s (%zu waves)",
                           baked_path.c_str(), out_schedule.waves.size());
             return true;
         }
@@ -545,10 +545,10 @@ bool load_or_build_schedule(const std::string& baked_path,
                                     baked_path.size());
         std::error_code ec;
         if (std::filesystem::exists(std::filesystem::path{u8_path}, ec)) {
-            META_LOG_WARN("wasm schedule: baked graph rejected (%s); falling back to runtime graph",
+            SKOLLA_LOG_WARN("wasm schedule: baked graph rejected (%s); falling back to runtime graph",
                           baked_err.c_str());
         } else {
-            META_LOG_INFO("wasm schedule: baked graph absent (%s); using runtime dependency graph",
+            SKOLLA_LOG_INFO("wasm schedule: baked graph absent (%s); using runtime dependency graph",
                           baked_path.c_str());
         }
     }
@@ -565,11 +565,11 @@ std::string serialize_schedules(const ExecutionSchedule& variable,
                                 const ExecutionSchedule& fixed,
                                 const std::vector<SystemNodeMetadata>& fixed_systems) {
     std::ostringstream oss;
-    oss << "# Meta-Engine Precalculated Component-Dependency Schedule\n";
+    oss << "# Skolla Precalculated Component-Dependency Schedule\n";
     oss << "graph_version " << kGraphFormatVersion << "\n";
     append_waves(oss, kWaveDirective, variable, variable_systems);
     append_waves(oss, kFixedWaveDirective, fixed, fixed_systems);
     return oss.str();
 }
 
-} // namespace meta::wasm
+} // namespace skolla::wasm

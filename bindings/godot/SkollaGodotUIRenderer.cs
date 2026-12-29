@@ -1,4 +1,4 @@
-// MetaGodotUIRenderer.cs (Godot 4.x C# binding)
+// SkollaGodotUIRenderer.cs (Godot 4.x C# binding)
 //
 // Renders RmlUi's screen-space geometry (ui_vertices, ui_indices, ui_commands)
 // inside a top-level CanvasLayer using RenderingServer child CanvasItems so
@@ -10,11 +10,11 @@ using System.Collections.Generic;
 using System.IO;
 using Godot;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public sealed class MetaGodotUIRenderer : IDisposable
+    public sealed class SkollaGodotUIRenderer : IDisposable
     {
-        private readonly MetaHost _host;
+        private readonly SkollaHost _host;
         private readonly string _projectRoot;
         private readonly CanvasLayer _layer;
         private readonly Control _root;
@@ -25,17 +25,17 @@ namespace MetaEngine
 
         public int DrawCount { get; private set; }
 
-        public MetaGodotUIRenderer(MetaHost host, string projectRoot, Node parent)
+        public SkollaGodotUIRenderer(SkollaHost host, string projectRoot, Node parent)
         {
             _host = host;
             _projectRoot = projectRoot;
 
-            _layer = new CanvasLayer { Name = "MetaUILayer", Layer = 100 };
+            _layer = new CanvasLayer { Name = "SkollaUILayer", Layer = 100 };
             parent.AddChild(_layer);
 
             _root = new Control
             {
-                Name = "MetaUIRoot",
+                Name = "SkollaUIRoot",
                 MouseFilter = Control.MouseFilterEnum.Ignore,
             };
             _root.SetAnchorsPreset(Control.LayoutPreset.FullRect);
@@ -88,7 +88,7 @@ namespace MetaEngine
             return _drawItems[index];
         }
 
-        public unsafe void Render(ref MetaFrameSnapshot snapshot)
+        public unsafe void Render(ref SkollaFrameSnapshot snapshot)
         {
             int cmdCount = (snapshot.ui_vertices != null && snapshot.ui_indices != null &&
                             snapshot.ui_commands != null)
@@ -111,7 +111,7 @@ namespace MetaEngine
             var uvs = new Vector2[vCount];
             for (int i = 0; i < vCount; ++i)
             {
-                MetaUIVertex v = snapshot.ui_vertices[i];
+                SkollaUIVertex v = snapshot.ui_vertices[i];
                 points[i] = new Vector2(v.x, v.y);
                 colors[i] = new Color(
                     (v.rgba & 0xFFu) / 255f,
@@ -123,7 +123,7 @@ namespace MetaEngine
 
             for (int c = 0; c < cmdCount; ++c)
             {
-                MetaUIDrawCommand cmd = snapshot.ui_commands[c];
+                SkollaUIDrawCommand cmd = snapshot.ui_commands[c];
                 Rid item = AcquireDrawItem(c);
                 RenderingServer.CanvasItemClear(item);
                 RenderingServer.CanvasItemSetDrawIndex(item, c);
@@ -173,7 +173,7 @@ namespace MetaEngine
             }
         }
 
-        private void OnUITextureCreated(MetaUITexture src)
+        private void OnUITextureCreated(SkollaUITexture src)
         {
             var img = Image.CreateFromData(src.Width, src.Height, false, Image.Format.Rgba8, src.Rgba);
             var tex = ImageTexture.CreateFromImage(img);
@@ -181,7 +181,7 @@ namespace MetaEngine
             _pointFiltered.Add(src.Id); // crisp bitmap font atlas
         }
 
-        private void OnAssetRegistered(MetaAsset asset)
+        private void OnAssetRegistered(SkollaAsset asset)
         {
             string ext = Path.GetExtension(asset.Name).ToLowerInvariant();
             if (ext != ".png" && ext != ".jpg" && ext != ".bmp") return;

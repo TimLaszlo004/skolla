@@ -13,13 +13,13 @@
 
 #define GUEST_EXPORT(name) __attribute__((export_name(name)))
 
-static const MetaWasmFrameContext* g_ctx;
+static const SkollaWasmFrameContext* g_ctx;
 
-static const MetaWasmSystemDesc g_desc = {
-    .abi_version = META_WASM_ABI_VERSION,
-    .struct_size = sizeof(MetaWasmSystemDesc),
-    .read_mask = META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_SCRIPT_DATA,
-    .write_mask = META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_SCRIPT_DATA,
+static const SkollaWasmSystemDesc g_desc = {
+    .abi_version = SKOLLA_WASM_ABI_VERSION,
+    .struct_size = sizeof(SkollaWasmSystemDesc),
+    .read_mask = SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_SCRIPT_DATA,
+    .write_mask = SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_SCRIPT_DATA,
     .name = "CGuest",
 };
 
@@ -33,12 +33,12 @@ GUEST_EXPORT("wasm_system_descriptor") uint32_t descriptor(void) {
 }
 
 GUEST_EXPORT("wasm_system_bind") void bind(uint32_t ctx) {
-    g_ctx = (const MetaWasmFrameContext*)ctx;
+    g_ctx = (const SkollaWasmFrameContext*)ctx;
 }
 
 GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
-    MetaWasmTransform* transforms = (MetaWasmTransform*)g_ctx->local_transforms_ptr;
-    MetaWasmScriptData* scripts = (MetaWasmScriptData*)g_ctx->script_data_ptr;
+    SkollaWasmTransform* transforms = (SkollaWasmTransform*)g_ctx->local_transforms_ptr;
+    SkollaWasmScriptData* scripts = (SkollaWasmScriptData*)g_ctx->script_data_ptr;
     volatile float scratch[10000]; /* 40 KB of the default 64 KB stack */
 
     for (uint32_t i = 0; i < count; ++i) {

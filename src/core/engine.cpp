@@ -1,6 +1,6 @@
 /**
  * @file engine.cpp
- * @brief MetaEngine implementation: per-frame simulation pipeline.
+ * @brief SkollaEngine implementation: per-frame simulation pipeline.
  */
 
 #include "core/engine.h"
@@ -12,7 +12,7 @@
 #include "core/scene_loader.h"
 #include "ecs/hierarchy.h"
 
-namespace meta {
+namespace skolla {
 
 namespace {
 // Upper bound on a single step's delta_time (protects against OS sleep or
@@ -40,15 +40,15 @@ void mark_compound_dirty(entt::registry& registry, entt::entity e) {
 }
 } // namespace
 
-MetaEngine::MetaEngine(const MetaEngineConfig& config)
+SkollaEngine::SkollaEngine(const SkollaEngineConfig& config)
     : log_sink_(config.log_callback, config.log_user_data),
       project_root_(config.project_root_path != nullptr ? config.project_root_path : ""),
       compiled_mode_(config.is_compiled_mode != 0u) {
     const log::SinkContext log_context(log_sink_);
     registry_.on_destroy<PhysicsBodyHandle>()
-        .connect<&MetaEngine::on_destroy_physics_handle_>(this);
+        .connect<&SkollaEngine::on_destroy_physics_handle_>(this);
     registry_.on_destroy<SkinnedMesh>()
-        .connect<&MetaEngine::on_destroy_skinned_mesh_>(this);
+        .connect<&SkollaEngine::on_destroy_skinned_mesh_>(this);
     registry_.on_construct<RigidBody>().connect<&mark_spawn_pending>();
     registry_.on_update<RigidBody>().connect<&mark_spawn_pending>();
     registry_.on_construct<CompoundPart>().connect<&mark_compound_dirty>();
@@ -57,18 +57,18 @@ MetaEngine::MetaEngine(const MetaEngineConfig& config)
     (void)registry_.storage<CompoundRebuildTag>();
 
     if (project_root_.empty()) {
-        META_LOG_WARN("engine created without a project root; "
+        SKOLLA_LOG_WARN("engine created without a project root; "
                       "content-driven features (wasm/hierarchy/UI files) will be unavailable");
     } else {
         try_load_project_scene_();
     }
 
-    if ((config.flags & static_cast<uint32_t>(META_CONFIG_ASYNC_SIM_THREAD)) != 0u) {
+    if ((config.flags & static_cast<uint32_t>(SKOLLA_CONFIG_ASYNC_SIM_THREAD)) != 0u) {
         (void)start_sim_worker(1.0 / fixed_dt_);
     }
 }
 
-MetaEngine::~MetaEngine() {
+SkollaEngine::~SkollaEngine() {
     teardown_log_context_.emplace(log_sink_);
     // Stop the simulation worker FIRST so no concurrent step() touches the
     // ECS registry, PhysicsWorld, AnimationSystem, UiSystem, or SnapshotManager.
@@ -80,38 +80,38 @@ MetaEngine::~MetaEngine() {
     }
 }
 
-void MetaEngine::on_destroy_physics_handle_(entt::registry& reg, entt::entity e) noexcept {
+void SkollaEngine::on_destroy_physics_handle_(entt::registry& reg, entt::entity e) noexcept {
     if (physics_world_) {
         const auto& handle = reg.get<PhysicsBodyHandle>(e);
         physics_world_->destroy_body(handle.body_id);
     }
 }
 
-void MetaEngine::on_destroy_skinned_mesh_(entt::registry& /*reg*/, entt::entity e) noexcept {
+void SkollaEngine::on_destroy_skinned_mesh_(entt::registry& /*reg*/, entt::entity e) noexcept {
     if (animation_system_) {
         animation_system_->on_entity_destroyed(e);
     }
 }
 
-void MetaEngine::ensure_physics_world_() {
+void SkollaEngine::ensure_physics_world_() {
     if (!physics_world_) {
         physics_world_ = std::make_unique<physics::PhysicsWorld>(physics_config_);
     }
 }
 
-void MetaEngine::ensure_wasm_runtime_() {
+void SkollaEngine::ensure_wasm_runtime_() {
     if (!wasm_runtime_) {
         wasm_runtime_ = std::make_unique<wasm::WasmRuntime>(compiled_mode_);
     }
 }
 
-void MetaEngine::ensure_animation_system_() {
+void SkollaEngine::ensure_animation_system_() {
     if (!animation_system_) {
         animation_system_ = std::make_unique<animation::AnimationSystem>();
     }
 }
 
-void MetaEngine::wire_ui_host_callbacks_() {
+void SkollaEngine::wire_ui_host_callbacks_() {
     if (!ui_system_) {
         return;
     }
@@ -126,8 +126,8 @@ void MetaEngine::wire_ui_host_callbacks_() {
         stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
     };
     callbacks.release_texture = [this](uint32_t id) {
-        MetaCommand cmd{};
-        cmd.type = static_cast<uint32_t>(META_CMD_RELEASE_TEXTURE);
+        SkollaCommand cmd{};
+        cmd.type = static_cast<uint32_t>(SKOLLA_CMD_RELEASE_TEXTURE);
         cmd.handle_id = id;
         snapshots_.push_command(cmd);
         stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
@@ -135,7 +135,7 @@ void MetaEngine::wire_ui_host_callbacks_() {
     ui_system_->set_host_callbacks(std::move(callbacks));
 }
 
-std::unique_ptr<ui::UiSystem> MetaEngine::make_ui_system(int32_t width, int32_t height,
+std::unique_ptr<ui::UiSystem> SkollaEngine::make_ui_system(int32_t width, int32_t height,
                                                          float dp_ratio) const {
     apply_host_viewport_(width, height, dp_ratio);
     auto ui = std::make_unique<ui::UiSystem>(width, height, dp_ratio);
@@ -143,7 +143,7 @@ std::unique_ptr<ui::UiSystem> MetaEngine::make_ui_system(int32_t width, int32_t 
     return ui;
 }
 
-void MetaEngine::apply_host_viewport_(int32_t& width, int32_t& height,
+void SkollaEngine::apply_host_viewport_(int32_t& width, int32_t& height,
                                       float& dp_ratio) const noexcept {
     if (host_viewport_) {
         width = host_viewport_->width;
@@ -154,13 +154,13 @@ void MetaEngine::apply_host_viewport_(int32_t& width, int32_t& height,
     }
 }
 
-void MetaEngine::ensure_ui_system_() {
+void SkollaEngine::ensure_ui_system_() {
     if (!ui_system_) {
         install_ui_system(make_ui_system(1280, 720, 1.0f));
     }
 }
 
-void MetaEngine::announce_ui_changes_() {
+void SkollaEngine::announce_ui_changes_() {
     int32_t width = 0;
     int32_t height = 0;
     float dp_ratio = 1.0f;
@@ -169,8 +169,8 @@ void MetaEngine::announce_ui_changes_() {
     const auto h = static_cast<uint32_t>(height);
     const auto dp = static_cast<uint32_t>(std::lround(dp_ratio * 1000.0f));
     if (w != announced_ui_width_ || h != announced_ui_height_ || dp != announced_ui_dp_milli_) {
-        MetaCommand cmd{};
-        cmd.type = static_cast<uint32_t>(META_CMD_UI_VIEWPORT);
+        SkollaCommand cmd{};
+        cmd.type = static_cast<uint32_t>(SKOLLA_CMD_UI_VIEWPORT);
         cmd.handle_id = w;
         cmd.secondary_id = h;
         cmd.payload = dp;
@@ -182,8 +182,8 @@ void MetaEngine::announce_ui_changes_() {
     }
     const uint32_t state = ui_system_->input_state();
     if (state != announced_ui_state_) {
-        MetaCommand cmd{};
-        cmd.type = static_cast<uint32_t>(META_CMD_UI_STATE);
+        SkollaCommand cmd{};
+        cmd.type = static_cast<uint32_t>(SKOLLA_CMD_UI_STATE);
         cmd.handle_id = state;
         snapshots_.push_command(cmd);
         stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
@@ -191,10 +191,10 @@ void MetaEngine::announce_ui_changes_() {
     }
 }
 
-void MetaEngine::apply_viewport_events_() {
+void SkollaEngine::apply_viewport_events_() {
     // Remembered even without a UI, for one created or loaded later.
-    for (const MetaInputEvent& ev : drained_events_) {
-        if (ev.device_type != META_INPUT_VIEWPORT || !(ev.analog_x >= 1.0f) ||
+    for (const SkollaInputEvent& ev : drained_events_) {
+        if (ev.device_type != SKOLLA_INPUT_VIEWPORT || !(ev.analog_x >= 1.0f) ||
             !(ev.analog_x <= 65535.0f) || !(ev.analog_y >= 1.0f) || !(ev.analog_y <= 65535.0f)) {
             continue;
         }
@@ -207,21 +207,21 @@ void MetaEngine::apply_viewport_events_() {
     }
 }
 
-bool MetaEngine::load_wasm_system_bytes(const uint8_t* data, size_t size,
+bool SkollaEngine::load_wasm_system_bytes(const uint8_t* data, size_t size,
                                         const wasm::WasmSystemConfig& config) {
     const log::SinkContext log_context(log_sink_);
     ensure_wasm_runtime_();
     return wasm_runtime_->load_system_bytes(data, size, config);
 }
 
-bool MetaEngine::load_wasm_system_file(const std::string& path,
+bool SkollaEngine::load_wasm_system_file(const std::string& path,
                                        const wasm::WasmSystemConfig& config) {
     const log::SinkContext log_context(log_sink_);
     ensure_wasm_runtime_();
     return wasm_runtime_->load_system_file(path, config);
 }
 
-bool MetaEngine::unload_wasm_system(std::string_view name) {
+bool SkollaEngine::unload_wasm_system(std::string_view name) {
     const log::SinkContext log_context(log_sink_);
     if (!wasm_runtime_) {
         return false;
@@ -229,7 +229,7 @@ bool MetaEngine::unload_wasm_system(std::string_view name) {
     return wasm_runtime_->unload_system(name);
 }
 
-bool MetaEngine::load_wasm_schedule(const std::string& baked_graph_path) {
+bool SkollaEngine::load_wasm_schedule(const std::string& baked_graph_path) {
     const log::SinkContext log_context(log_sink_);
     if (!wasm_runtime_) {
         return true;
@@ -237,7 +237,7 @@ bool MetaEngine::load_wasm_schedule(const std::string& baked_graph_path) {
     return wasm_runtime_->rebuild_schedule(baked_graph_path);
 }
 
-bool MetaEngine::merge_wasm_runtime(std::unique_ptr<wasm::WasmRuntime> staged,
+bool SkollaEngine::merge_wasm_runtime(std::unique_ptr<wasm::WasmRuntime> staged,
                                     const std::string& baked_graph_path) {
     const log::SinkContext log_context(log_sink_);
     if (!has_wasm_systems()) {
@@ -247,21 +247,21 @@ bool MetaEngine::merge_wasm_runtime(std::unique_ptr<wasm::WasmRuntime> staged,
     return !staged || wasm_runtime_->adopt(*staged, baked_graph_path);
 }
 
-wasm::ExecutionSchedule MetaEngine::wasm_schedule(bool fixed_step) const {
+wasm::ExecutionSchedule SkollaEngine::wasm_schedule(bool fixed_step) const {
     if (!wasm_runtime_) {
         return {};
     }
     return wasm_runtime_->active_schedule(fixed_step);
 }
 
-std::vector<wasm::SystemNodeMetadata> MetaEngine::wasm_stage_metadata(bool fixed_step) const {
+std::vector<wasm::SystemNodeMetadata> SkollaEngine::wasm_stage_metadata(bool fixed_step) const {
     if (!wasm_runtime_) {
         return {};
     }
     return wasm_runtime_->stage_metadata(fixed_step);
 }
 
-wasm::WasmRuntimeStats MetaEngine::wasm_stats() const noexcept {
+wasm::WasmRuntimeStats SkollaEngine::wasm_stats() const noexcept {
     if (!wasm_runtime_) {
         return {};
     }
@@ -270,25 +270,25 @@ wasm::WasmRuntimeStats MetaEngine::wasm_stats() const noexcept {
 
 // ---- Phase 4: Skeletal Animation (ozz-animation) ----
 
-uint32_t MetaEngine::load_skeleton_file(const std::string& path) {
+uint32_t SkollaEngine::load_skeleton_file(const std::string& path) {
     const log::SinkContext log_context(log_sink_);
     ensure_animation_system_();
     return animation_system_->load_skeleton_file(path);
 }
 
-uint32_t MetaEngine::load_skeleton_memory(const uint8_t* data, size_t size) {
+uint32_t SkollaEngine::load_skeleton_memory(const uint8_t* data, size_t size) {
     const log::SinkContext log_context(log_sink_);
     ensure_animation_system_();
     return animation_system_->load_skeleton_memory(data, size);
 }
 
-uint32_t MetaEngine::create_skeleton(const animation::SkeletonDesc& desc) {
+uint32_t SkollaEngine::create_skeleton(const animation::SkeletonDesc& desc) {
     const log::SinkContext log_context(log_sink_);
     ensure_animation_system_();
     return animation_system_->create_skeleton(desc);
 }
 
-bool MetaEngine::save_skeleton_file(uint32_t skeleton_id, const std::string& path) const {
+bool SkollaEngine::save_skeleton_file(uint32_t skeleton_id, const std::string& path) const {
     const log::SinkContext log_context(log_sink_);
     if (!animation_system_) {
         return false;
@@ -296,7 +296,7 @@ bool MetaEngine::save_skeleton_file(uint32_t skeleton_id, const std::string& pat
     return animation_system_->save_skeleton_file(skeleton_id, path);
 }
 
-bool MetaEngine::set_skeleton_bone_order(uint32_t skeleton_id,
+bool SkollaEngine::set_skeleton_bone_order(uint32_t skeleton_id,
                                          const std::vector<std::string>& joint_names) {
     const log::SinkContext log_context(log_sink_);
     if (!animation_system_) {
@@ -305,8 +305,8 @@ bool MetaEngine::set_skeleton_bone_order(uint32_t skeleton_id,
     return animation_system_->set_bone_order(skeleton_id, joint_names);
 }
 
-bool MetaEngine::set_skeleton_inverse_bind_matrices(uint32_t skeleton_id,
-                                                    const MetaBoneMatrix* matrices,
+bool SkollaEngine::set_skeleton_inverse_bind_matrices(uint32_t skeleton_id,
+                                                    const SkollaBoneMatrix* matrices,
                                                     uint32_t count) {
     const log::SinkContext log_context(log_sink_);
     if (!animation_system_) {
@@ -315,7 +315,7 @@ bool MetaEngine::set_skeleton_inverse_bind_matrices(uint32_t skeleton_id,
     return animation_system_->set_inverse_bind_matrices(skeleton_id, matrices, count);
 }
 
-bool MetaEngine::unload_skeleton(uint32_t skeleton_id) {
+bool SkollaEngine::unload_skeleton(uint32_t skeleton_id) {
     const log::SinkContext log_context(log_sink_);
     if (!animation_system_) {
         return false;
@@ -323,25 +323,25 @@ bool MetaEngine::unload_skeleton(uint32_t skeleton_id) {
     return animation_system_->unload_skeleton(skeleton_id);
 }
 
-uint32_t MetaEngine::load_animation_file(const std::string& path) {
+uint32_t SkollaEngine::load_animation_file(const std::string& path) {
     const log::SinkContext log_context(log_sink_);
     ensure_animation_system_();
     return animation_system_->load_animation_file(path);
 }
 
-uint32_t MetaEngine::load_animation_memory(const uint8_t* data, size_t size) {
+uint32_t SkollaEngine::load_animation_memory(const uint8_t* data, size_t size) {
     const log::SinkContext log_context(log_sink_);
     ensure_animation_system_();
     return animation_system_->load_animation_memory(data, size);
 }
 
-uint32_t MetaEngine::create_animation(const animation::AnimationClipDesc& desc) {
+uint32_t SkollaEngine::create_animation(const animation::AnimationClipDesc& desc) {
     const log::SinkContext log_context(log_sink_);
     ensure_animation_system_();
     return animation_system_->create_animation(desc);
 }
 
-bool MetaEngine::save_animation_file(uint32_t clip_id, const std::string& path) const {
+bool SkollaEngine::save_animation_file(uint32_t clip_id, const std::string& path) const {
     const log::SinkContext log_context(log_sink_);
     if (!animation_system_) {
         return false;
@@ -349,7 +349,7 @@ bool MetaEngine::save_animation_file(uint32_t clip_id, const std::string& path) 
     return animation_system_->save_animation_file(clip_id, path);
 }
 
-bool MetaEngine::unload_animation(uint32_t clip_id) {
+bool SkollaEngine::unload_animation(uint32_t clip_id) {
     const log::SinkContext log_context(log_sink_);
     if (!animation_system_) {
         return false;
@@ -357,10 +357,10 @@ bool MetaEngine::unload_animation(uint32_t clip_id) {
     return animation_system_->unload_animation(clip_id);
 }
 
-bool MetaEngine::attach_skinned_mesh(entt::entity entity, const SkinnedMesh& skinned) {
+bool SkollaEngine::attach_skinned_mesh(entt::entity entity, const SkinnedMesh& skinned) {
     const log::SinkContext log_context(log_sink_);
     if (!registry_.valid(entity) || !registry_.all_of<Renderable>(entity)) {
-        META_LOG_WARN("attach_skinned_mesh: invalid or non-renderable entity %u",
+        SKOLLA_LOG_WARN("attach_skinned_mesh: invalid or non-renderable entity %u",
                       static_cast<uint32_t>(entt::to_integral(entity)));
         return false;
     }
@@ -369,7 +369,7 @@ bool MetaEngine::attach_skinned_mesh(entt::entity entity, const SkinnedMesh& ski
     return true;
 }
 
-void MetaEngine::merge_animation_system(std::unique_ptr<animation::AnimationSystem> staged) {
+void SkollaEngine::merge_animation_system(std::unique_ptr<animation::AnimationSystem> staged) {
     if (!animation_system_) {
         animation_system_ = std::move(staged);
     } else if (staged) {
@@ -377,28 +377,28 @@ void MetaEngine::merge_animation_system(std::unique_ptr<animation::AnimationSyst
     }
 }
 
-uint32_t MetaEngine::skeleton_joint_count(uint32_t skeleton_id) const noexcept {
+uint32_t SkollaEngine::skeleton_joint_count(uint32_t skeleton_id) const noexcept {
     if (!animation_system_) {
         return 0u;
     }
     return animation_system_->skeleton_joint_count(skeleton_id);
 }
 
-uint32_t MetaEngine::skeleton_bone_count(uint32_t skeleton_id) const noexcept {
+uint32_t SkollaEngine::skeleton_bone_count(uint32_t skeleton_id) const noexcept {
     if (!animation_system_) {
         return 0u;
     }
     return animation_system_->skeleton_bone_count(skeleton_id);
 }
 
-float MetaEngine::animation_duration(uint32_t clip_id) const noexcept {
+float SkollaEngine::animation_duration(uint32_t clip_id) const noexcept {
     if (!animation_system_) {
         return 0.0f;
     }
     return animation_system_->animation_duration(clip_id);
 }
 
-animation::AnimationStats MetaEngine::animation_stats() const noexcept {
+animation::AnimationStats SkollaEngine::animation_stats() const noexcept {
     if (!animation_system_) {
         return {};
     }
@@ -407,7 +407,7 @@ animation::AnimationStats MetaEngine::animation_stats() const noexcept {
 
 // ---- Phase 4: UI Layout & Rendering (RmlUi) ----
 
-void MetaEngine::enable_ui(int32_t width, int32_t height, float dp_ratio) {
+void SkollaEngine::enable_ui(int32_t width, int32_t height, float dp_ratio) {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
         install_ui_system(make_ui_system(width, height, dp_ratio));
@@ -416,47 +416,47 @@ void MetaEngine::enable_ui(int32_t width, int32_t height, float dp_ratio) {
     }
 }
 
-void MetaEngine::set_ui_viewport(int32_t width, int32_t height, float dp_ratio) {
+void SkollaEngine::set_ui_viewport(int32_t width, int32_t height, float dp_ratio) {
     const log::SinkContext log_context(log_sink_);
     ensure_ui_system_();
     apply_host_viewport_(width, height, dp_ratio);
     ui_system_->set_viewport(width, height, dp_ratio);
 }
 
-void MetaEngine::register_ui_texture_metadata(const std::string& uri, uint32_t asset_id,
+void SkollaEngine::register_ui_texture_metadata(const std::string& uri, uint32_t asset_id,
                                               int32_t width, int32_t height) {
     const log::SinkContext log_context(log_sink_);
     ensure_ui_system_();
     ui_system_->register_texture_metadata(uri, asset_id, width, height);
 }
 
-bool MetaEngine::load_ui_font_face(const std::string& path, bool fallback) {
+bool SkollaEngine::load_ui_font_face(const std::string& path, bool fallback) {
     const log::SinkContext log_context(log_sink_);
     ensure_ui_system_();
     return ui_system_->load_font_face(path, fallback);
 }
 
-bool MetaEngine::load_ui_document_file(const std::string& path, bool show) {
+bool SkollaEngine::load_ui_document_file(const std::string& path, bool show) {
     const log::SinkContext log_context(log_sink_);
     ensure_ui_system_();
     return ui_system_->load_document_file(path, show);
 }
 
-bool MetaEngine::load_ui_document_rml(const std::string& rml, const std::string& source_url,
+bool SkollaEngine::load_ui_document_rml(const std::string& rml, const std::string& source_url,
                                       bool show) {
     const log::SinkContext log_context(log_sink_);
     ensure_ui_system_();
     return ui_system_->load_document_rml(rml, source_url, show);
 }
 
-void MetaEngine::unload_all_ui_documents() {
+void SkollaEngine::unload_all_ui_documents() {
     const log::SinkContext log_context(log_sink_);
     if (ui_system_) {
         ui_system_->unload_all_documents();
     }
 }
 
-bool MetaEngine::set_ui_element_text(const std::string& element_id,
+bool SkollaEngine::set_ui_element_text(const std::string& element_id,
                                      const std::string& rml_or_text) {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
@@ -465,7 +465,7 @@ bool MetaEngine::set_ui_element_text(const std::string& element_id,
     return ui_system_->set_element_text(element_id, rml_or_text);
 }
 
-std::string MetaEngine::get_ui_element_text(const std::string& element_id) const {
+std::string SkollaEngine::get_ui_element_text(const std::string& element_id) const {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
         return {};
@@ -473,7 +473,7 @@ std::string MetaEngine::get_ui_element_text(const std::string& element_id) const
     return ui_system_->get_element_text(element_id);
 }
 
-std::string MetaEngine::get_ui_input_value(const std::string& element_id) const {
+std::string SkollaEngine::get_ui_input_value(const std::string& element_id) const {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
         return {};
@@ -481,7 +481,7 @@ std::string MetaEngine::get_ui_input_value(const std::string& element_id) const 
     return ui_system_->get_input_value(element_id);
 }
 
-bool MetaEngine::set_ui_input_value(const std::string& element_id, const std::string& value) {
+bool SkollaEngine::set_ui_input_value(const std::string& element_id, const std::string& value) {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
         return false;
@@ -489,7 +489,7 @@ bool MetaEngine::set_ui_input_value(const std::string& element_id, const std::st
     return ui_system_->set_input_value(element_id, value);
 }
 
-bool MetaEngine::set_ui_element_property(const std::string& element_id,
+bool SkollaEngine::set_ui_element_property(const std::string& element_id,
                                          const std::string& property,
                                          const std::string& value) {
     const log::SinkContext log_context(log_sink_);
@@ -499,7 +499,7 @@ bool MetaEngine::set_ui_element_property(const std::string& element_id,
     return ui_system_->set_element_property(element_id, property, value);
 }
 
-bool MetaEngine::set_ui_element_class(const std::string& element_id,
+bool SkollaEngine::set_ui_element_class(const std::string& element_id,
                                       const std::string& class_name, bool active) {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
@@ -508,7 +508,7 @@ bool MetaEngine::set_ui_element_class(const std::string& element_id,
     return ui_system_->set_element_class(element_id, class_name, active);
 }
 
-bool MetaEngine::focus_ui_element(const std::string& element_id) {
+bool SkollaEngine::focus_ui_element(const std::string& element_id) {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
         return false;
@@ -516,14 +516,14 @@ bool MetaEngine::focus_ui_element(const std::string& element_id) {
     return ui_system_->focus_element(element_id);
 }
 
-void MetaEngine::blur_ui_focus() {
+void SkollaEngine::blur_ui_focus() {
     const log::SinkContext log_context(log_sink_);
     if (ui_system_) {
         ui_system_->blur_focus();
     }
 }
 
-bool MetaEngine::get_ui_element_scroll(const std::string& element_id,
+bool SkollaEngine::get_ui_element_scroll(const std::string& element_id,
                                        float& out_scroll_left, float& out_scroll_top) const {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
@@ -532,13 +532,13 @@ bool MetaEngine::get_ui_element_scroll(const std::string& element_id,
     return ui_system_->get_element_scroll(element_id, out_scroll_left, out_scroll_top);
 }
 
-void MetaEngine::set_ui_event_callback(ui::UiEventCallback cb) {
+void SkollaEngine::set_ui_event_callback(ui::UiEventCallback cb) {
     const log::SinkContext log_context(log_sink_);
     ensure_ui_system_();
     ui_system_->set_event_callback(std::move(cb));
 }
 
-bool MetaEngine::bind_ui_event(const std::string& element_id, const std::string& event_type) {
+bool SkollaEngine::bind_ui_event(const std::string& element_id, const std::string& event_type) {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
         return false;
@@ -546,7 +546,7 @@ bool MetaEngine::bind_ui_event(const std::string& element_id, const std::string&
     return ui_system_->bind_event(element_id, event_type);
 }
 
-bool MetaEngine::get_ui_generated_texture(uint32_t texture_id, ui::UiTextureData& out) const {
+bool SkollaEngine::get_ui_generated_texture(uint32_t texture_id, ui::UiTextureData& out) const {
     const log::SinkContext log_context(log_sink_);
     if (!ui_system_) {
         return false;
@@ -554,19 +554,19 @@ bool MetaEngine::get_ui_generated_texture(uint32_t texture_id, ui::UiTextureData
     return ui_system_->get_generated_texture(texture_id, out);
 }
 
-void MetaEngine::install_ui_system(std::unique_ptr<ui::UiSystem> ui) {
+void SkollaEngine::install_ui_system(std::unique_ptr<ui::UiSystem> ui) {
     ui_system_ = std::move(ui);
     wire_ui_host_callbacks_();
 }
 
-ui::UiStats MetaEngine::ui_stats() const noexcept {
+ui::UiStats SkollaEngine::ui_stats() const noexcept {
     if (!ui_system_) {
         return {};
     }
     return ui_system_->stats();
 }
 
-void MetaEngine::enable_physics(const physics::PhysicsWorldConfig& config) {
+void SkollaEngine::enable_physics(const physics::PhysicsWorldConfig& config) {
     physics_config_ = config;
     if (!physics_world_) {
         physics_world_ = std::make_unique<physics::PhysicsWorld>(physics_config_);
@@ -575,10 +575,10 @@ void MetaEngine::enable_physics(const physics::PhysicsWorldConfig& config) {
     }
 }
 
-void MetaEngine::set_physics_limits(uint32_t max_bodies, uint32_t max_body_pairs,
+void SkollaEngine::set_physics_limits(uint32_t max_bodies, uint32_t max_body_pairs,
                                     uint32_t max_contact_constraints) {
     if (physics_world_) {
-        META_LOG_WARN("set_physics_limits: ignored, the PhysicsWorld already exists");
+        SKOLLA_LOG_WARN("set_physics_limits: ignored, the PhysicsWorld already exists");
         return;
     }
     physics_config_.max_bodies = max_bodies;
@@ -586,7 +586,7 @@ void MetaEngine::set_physics_limits(uint32_t max_bodies, uint32_t max_body_pairs
     physics_config_.max_contact_constraints = max_contact_constraints;
 }
 
-void MetaEngine::sync_bodies_() {
+void SkollaEngine::sync_bodies_() {
     if (composition_dirty_) {
         physics_world_->refresh_composition(registry_);
         composition_dirty_ = false;
@@ -595,7 +595,7 @@ void MetaEngine::sync_bodies_() {
     physics_world_->update_compounds(registry_, true);
 }
 
-void MetaEngine::mark_composition_dirty_(entt::entity entity) {
+void SkollaEngine::mark_composition_dirty_(entt::entity entity) {
     // A childless entity without a body cannot change who belongs to whom.
     if (registry_.valid(entity) &&
         (registry_.all_of<RigidBody>(entity) || hierarchy::has_children(registry_, entity))) {
@@ -603,16 +603,16 @@ void MetaEngine::mark_composition_dirty_(entt::entity entity) {
     }
 }
 
-bool MetaEngine::add_rigid_body(entt::entity entity, const RigidBody& body,
+bool SkollaEngine::add_rigid_body(entt::entity entity, const RigidBody& body,
                                 const Collider& collider) {
     if (!registry_.valid(entity) || !registry_.all_of<LocalTransform, WorldTransform>(entity)) {
-        META_LOG_WARN("add_rigid_body: invalid or transform-less entity %u",
+        SKOLLA_LOG_WARN("add_rigid_body: invalid or transform-less entity %u",
                       static_cast<uint32_t>(entt::to_integral(entity)));
         return false;
     }
     if (!std::isfinite(body.mass) || !math::is_finite(body.linear_velocity) ||
         !math::is_finite(body.angular_velocity) || !math::is_finite(collider.half_extents)) {
-        META_LOG_WARN("add_rigid_body: non-finite parameters for entity %u",
+        SKOLLA_LOG_WARN("add_rigid_body: non-finite parameters for entity %u",
                       static_cast<uint32_t>(entt::to_integral(entity)));
         return false;
     }
@@ -633,7 +633,7 @@ bool MetaEngine::add_rigid_body(entt::entity entity, const RigidBody& body,
     return true;
 }
 
-void MetaEngine::spawn_body_now_(entt::entity entity) {
+void SkollaEngine::spawn_body_now_(entt::entity entity) {
     if (registry_.all_of<PhysicsBodyHandle>(entity) ||
         !registry_.all_of<LocalTransform, WorldTransform>(entity)) {
         return;
@@ -645,12 +645,12 @@ void MetaEngine::spawn_body_now_(entt::entity entity) {
     physics_world_->sync_spawns(registry_, entity);
 }
 
-void MetaEngine::apply_impulse(entt::entity entity, const math::Vec3& impulse) {
+void SkollaEngine::apply_impulse(entt::entity entity, const math::Vec3& impulse) {
     if (!registry_.valid(entity) || !registry_.all_of<RigidBody, Collider>(entity)) {
         return;
     }
     if (!math::is_finite(impulse)) {
-        META_LOG_WARN("apply_impulse: rejected non-finite impulse");
+        SKOLLA_LOG_WARN("apply_impulse: rejected non-finite impulse");
         return;
     }
     ensure_physics_world_();
@@ -660,12 +660,12 @@ void MetaEngine::apply_impulse(entt::entity entity, const math::Vec3& impulse) {
     }
 }
 
-void MetaEngine::apply_force(entt::entity entity, const math::Vec3& force) {
+void SkollaEngine::apply_force(entt::entity entity, const math::Vec3& force) {
     if (!registry_.valid(entity) || !registry_.all_of<RigidBody, Collider>(entity)) {
         return;
     }
     if (!math::is_finite(force)) {
-        META_LOG_WARN("apply_force: rejected non-finite force");
+        SKOLLA_LOG_WARN("apply_force: rejected non-finite force");
         return;
     }
     ensure_physics_world_();
@@ -675,12 +675,12 @@ void MetaEngine::apply_force(entt::entity entity, const math::Vec3& force) {
     }
 }
 
-void MetaEngine::set_linear_velocity(entt::entity entity, const math::Vec3& velocity) {
+void SkollaEngine::set_linear_velocity(entt::entity entity, const math::Vec3& velocity) {
     if (!registry_.valid(entity) || !registry_.all_of<RigidBody>(entity)) {
         return;
     }
     if (!math::is_finite(velocity)) {
-        META_LOG_WARN("set_linear_velocity: rejected non-finite velocity");
+        SKOLLA_LOG_WARN("set_linear_velocity: rejected non-finite velocity");
         return;
     }
     registry_.get<RigidBody>(entity).linear_velocity = velocity;
@@ -691,12 +691,12 @@ void MetaEngine::set_linear_velocity(entt::entity entity, const math::Vec3& velo
     }
 }
 
-void MetaEngine::set_angular_velocity(entt::entity entity, const math::Vec3& velocity) {
+void SkollaEngine::set_angular_velocity(entt::entity entity, const math::Vec3& velocity) {
     if (!registry_.valid(entity) || !registry_.all_of<RigidBody>(entity)) {
         return;
     }
     if (!math::is_finite(velocity)) {
-        META_LOG_WARN("set_angular_velocity: rejected non-finite velocity");
+        SKOLLA_LOG_WARN("set_angular_velocity: rejected non-finite velocity");
         return;
     }
     registry_.get<RigidBody>(entity).angular_velocity = velocity;
@@ -707,12 +707,12 @@ void MetaEngine::set_angular_velocity(entt::entity entity, const math::Vec3& vel
     }
 }
 
-void MetaEngine::teleport_body(entt::entity entity, const math::TRS& world_trs) {
+void SkollaEngine::teleport_body(entt::entity entity, const math::TRS& world_trs) {
     if (!registry_.valid(entity) || !registry_.all_of<LocalTransform, WorldTransform>(entity)) {
         return;
     }
     if (!math::is_finite(world_trs)) {
-        META_LOG_WARN("teleport_body: rejected non-finite transform");
+        SKOLLA_LOG_WARN("teleport_body: rejected non-finite transform");
         return;
     }
     math::TRS sanitized = world_trs;
@@ -749,9 +749,9 @@ void MetaEngine::teleport_body(entt::entity entity, const math::TRS& world_trs) 
     }
 }
 
-void MetaEngine::set_gravity(const math::Vec3& gravity) {
+void SkollaEngine::set_gravity(const math::Vec3& gravity) {
     if (!math::is_finite(gravity)) {
-        META_LOG_WARN("set_gravity: rejected non-finite gravity");
+        SKOLLA_LOG_WARN("set_gravity: rejected non-finite gravity");
         return;
     }
     physics_config_.gravity = gravity;
@@ -760,55 +760,55 @@ void MetaEngine::set_gravity(const math::Vec3& gravity) {
     }
 }
 
-math::Vec3 MetaEngine::gravity() const noexcept {
+math::Vec3 SkollaEngine::gravity() const noexcept {
     if (physics_world_) {
         return physics_world_->gravity();
     }
     return physics_config_.gravity;
 }
 
-void MetaEngine::set_fixed_timestep(double fixed_dt_seconds, uint32_t max_substeps) {
+void SkollaEngine::set_fixed_timestep(double fixed_dt_seconds, uint32_t max_substeps) {
     if (!std::isfinite(fixed_dt_seconds) || fixed_dt_seconds <= 1e-5 || fixed_dt_seconds > 0.25) {
-        META_LOG_WARN("set_fixed_timestep: rejected invalid fixed_dt=%f", fixed_dt_seconds);
+        SKOLLA_LOG_WARN("set_fixed_timestep: rejected invalid fixed_dt=%f", fixed_dt_seconds);
         return;
     }
     fixed_dt_ = fixed_dt_seconds;
     max_physics_substeps_ = std::max(1u, max_substeps);
 }
 
-physics::PhysicsStats MetaEngine::physics_stats() const noexcept {
+physics::PhysicsStats SkollaEngine::physics_stats() const noexcept {
     if (!physics_world_) {
         return {};
     }
     return physics_world_->stats();
 }
 
-bool MetaEngine::start_sim_worker(double target_hz) {
+bool SkollaEngine::start_sim_worker(double target_hz) {
     return sim_worker_.start(
         [this](float dt) {
             const log::SinkContext log_context(log_sink_);
             try {
                 (void)step_internal_(dt);
             } catch (const std::exception& e) { // logged here, while routed to this engine
-                META_LOG_ERROR("SimulationWorker: exception in step: %s", e.what());
+                SKOLLA_LOG_ERROR("SimulationWorker: exception in step: %s", e.what());
             }
         },
         target_hz);
 }
 
-void MetaEngine::stop_sim_worker() noexcept {
+void SkollaEngine::stop_sim_worker() noexcept {
     sim_worker_.stop();
 }
 
-void MetaEngine::try_load_project_scene_() {
-    const std::string scene_path = project_root_ + "/meta_scene.txt";
+void SkollaEngine::try_load_project_scene_() {
+    const std::string scene_path = project_root_ + "/skolla_scene.txt";
     const uint32_t created = scene::load_scene_file(*this, scene_path);
     if (created > 0u) {
-        META_LOG_INFO("project: loaded %u entities from %s", created, scene_path.c_str());
+        SKOLLA_LOG_INFO("project: loaded %u entities from %s", created, scene_path.c_str());
     }
 }
 
-uint32_t MetaEngine::allocate_render_handle_() noexcept {
+uint32_t SkollaEngine::allocate_render_handle_() noexcept {
     uint32_t handle = next_render_handle_++;
     if (handle == 0u) {
         // Reserve 0 across 32-bit wrap-around.
@@ -817,28 +817,28 @@ uint32_t MetaEngine::allocate_render_handle_() noexcept {
     return handle;
 }
 
-void MetaEngine::register_asset(uint32_t asset_id, std::string_view uri) {
+void SkollaEngine::register_asset(uint32_t asset_id, std::string_view uri) {
     snapshots_.push_register_asset(asset_id, uri);
     stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
 }
 
-void MetaEngine::unregister_asset(uint32_t asset_id) {
-    MetaCommand cmd{};
-    cmd.type = static_cast<uint32_t>(META_CMD_UNREGISTER_ASSET);
+void SkollaEngine::unregister_asset(uint32_t asset_id) {
+    SkollaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(SKOLLA_CMD_UNREGISTER_ASSET);
     cmd.handle_id = asset_id;
     snapshots_.push_command(cmd);
     stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
 }
 
-void MetaEngine::emit_haptic(uint32_t device_instance_id, MetaHapticSlot slot,
+void SkollaEngine::emit_haptic(uint32_t device_instance_id, SkollaHapticSlot slot,
                              float amplitude, uint32_t duration_ms) {
     float clamped = (std::isfinite(amplitude) && amplitude > 0.0f) ? amplitude : 0.0f;
     if (clamped > 1.0f) {
         clamped = 1.0f;
     }
     const uint32_t amp_u16 = static_cast<uint32_t>(std::lround(clamped * 65535.0f));
-    MetaCommand cmd{};
-    cmd.type = static_cast<uint32_t>(META_CMD_HAPTIC);
+    SkollaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(SKOLLA_CMD_HAPTIC);
     cmd.handle_id = device_instance_id;
     cmd.secondary_id = (static_cast<uint32_t>(slot) << 16u) | (amp_u16 & 0xFFFFu);
     cmd.payload = duration_ms;
@@ -846,7 +846,7 @@ void MetaEngine::emit_haptic(uint32_t device_instance_id, MetaHapticSlot slot,
     stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
 }
 
-void MetaEngine::play_audio(uint32_t voice_id, uint32_t asset_id, MetaAudioBus bus,
+void SkollaEngine::play_audio(uint32_t voice_id, uint32_t asset_id, SkollaAudioBus bus,
                             uint32_t play_flags, float volume, float pitch) {
     float vol = (std::isfinite(volume) && volume > 0.0f) ? volume : 0.0f;
     if (vol > 1.0f) {
@@ -861,8 +861,8 @@ void MetaEngine::play_audio(uint32_t voice_id, uint32_t asset_id, MetaAudioBus b
     const uint32_t pitch_pct = static_cast<uint32_t>(std::lround(pit * 100.0f)) & 0xFFu;
     const uint32_t vol_u16 = static_cast<uint32_t>(std::lround(vol * 65535.0f)) & 0xFFFFu;
 
-    MetaCommand cmd{};
-    cmd.type = static_cast<uint32_t>(META_CMD_AUDIO_PLAY);
+    SkollaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(SKOLLA_CMD_AUDIO_PLAY);
     cmd.handle_id = voice_id;
     cmd.secondary_id = asset_id;
     cmd.payload = (bus_bits << 28u) | (flag_bits << 24u) | (pitch_pct << 16u) | vol_u16;
@@ -870,14 +870,14 @@ void MetaEngine::play_audio(uint32_t voice_id, uint32_t asset_id, MetaAudioBus b
     stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
 }
 
-void MetaEngine::control_audio(uint32_t voice_id_or_bus, MetaAudioControlAction action,
+void SkollaEngine::control_audio(uint32_t voice_id_or_bus, SkollaAudioControlAction action,
                                float value) {
     float v = (std::isfinite(value) && value > 0.0f) ? value : 0.0f;
     if (v > 10.0f) {
         v = 10.0f;
     }
-    MetaCommand cmd{};
-    cmd.type = static_cast<uint32_t>(META_CMD_AUDIO_CONTROL);
+    SkollaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(SKOLLA_CMD_AUDIO_CONTROL);
     cmd.handle_id = voice_id_or_bus;
     cmd.secondary_id = static_cast<uint32_t>(action);
     cmd.payload = static_cast<uint32_t>(std::lround(v * 1000.0f));
@@ -885,13 +885,13 @@ void MetaEngine::control_audio(uint32_t voice_id_or_bus, MetaAudioControlAction 
     stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
 }
 
-void MetaEngine::set_audio_bus_volume(MetaAudioBus bus, float volume, bool muted) {
+void SkollaEngine::set_audio_bus_volume(SkollaAudioBus bus, float volume, bool muted) {
     float vol = (std::isfinite(volume) && volume > 0.0f) ? volume : 0.0f;
     if (vol > 2.0f) {
         vol = 2.0f;
     }
-    MetaCommand cmd{};
-    cmd.type = static_cast<uint32_t>(META_CMD_AUDIO_BUS_VOLUME);
+    SkollaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(SKOLLA_CMD_AUDIO_BUS_VOLUME);
     cmd.handle_id = static_cast<uint32_t>(bus);
     cmd.secondary_id = muted ? 1u : 0u;
     cmd.payload = static_cast<uint32_t>(std::lround(vol * 1000.0f));
@@ -899,24 +899,24 @@ void MetaEngine::set_audio_bus_volume(MetaAudioBus bus, float volume, bool muted
     stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
 }
 
-void MetaEngine::emit_host_action(MetaHostAction action) {
-    MetaCommand cmd{};
-    cmd.type = static_cast<uint32_t>(META_CMD_HOST_ACTION);
+void SkollaEngine::emit_host_action(SkollaHostAction action) {
+    SkollaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(SKOLLA_CMD_HOST_ACTION);
     cmd.handle_id = static_cast<uint32_t>(action);
     snapshots_.push_command(cmd);
     stats_.commands_emitted.fetch_add(1u, std::memory_order_relaxed);
 }
 
-void MetaEngine::set_camera(const MetaCameraState& camera) {
+void SkollaEngine::set_camera(const SkollaCameraState& camera) {
     if (!std::isfinite(camera.px) || !std::isfinite(camera.py) || !std::isfinite(camera.pz) ||
         !std::isfinite(camera.qx) || !std::isfinite(camera.qy) || !std::isfinite(camera.qz) ||
         !std::isfinite(camera.qw) || !std::isfinite(camera.fov_y_deg) ||
         !std::isfinite(camera.near_plane) || !std::isfinite(camera.far_plane) ||
         !std::isfinite(camera.ortho_size)) {
-        META_LOG_WARN("set_camera: rejected non-finite camera parameters");
+        SKOLLA_LOG_WARN("set_camera: rejected non-finite camera parameters");
         return;
     }
-    MetaCameraState sanitized = camera;
+    SkollaCameraState sanitized = camera;
     const math::Quat q = math::quat_normalize({camera.qx, camera.qy, camera.qz, camera.qw});
     sanitized.qx = q.x;
     sanitized.qy = q.y;
@@ -929,15 +929,15 @@ void MetaEngine::set_camera(const MetaCameraState& camera) {
     camera_ = sanitized;
 }
 
-void MetaEngine::set_time_scale(float scale) {
+void SkollaEngine::set_time_scale(float scale) {
     if (!std::isfinite(scale) || scale < 0.0f) {
-        META_LOG_WARN("set_time_scale: rejected invalid time_scale=%f", static_cast<double>(scale));
+        SKOLLA_LOG_WARN("set_time_scale: rejected invalid time_scale=%f", static_cast<double>(scale));
         return;
     }
     time_scale_ = std::clamp(scale, 0.0f, 10.0f);
 }
 
-entt::entity MetaEngine::create_entity(const math::TRS& local_trs, uint32_t asset_id,
+entt::entity SkollaEngine::create_entity(const math::TRS& local_trs, uint32_t asset_id,
                                        uint32_t flags) {
     const entt::entity entity = registry_.create();
     registry_.emplace<RootTag>(entity);
@@ -948,7 +948,7 @@ entt::entity MetaEngine::create_entity(const math::TRS& local_trs, uint32_t asse
     return entity;
 }
 
-bool MetaEngine::attach(entt::entity parent, entt::entity child) {
+bool SkollaEngine::attach(entt::entity parent, entt::entity child) {
     if (!hierarchy::attach_child(registry_, parent, child)) {
         return false;
     }
@@ -956,7 +956,7 @@ bool MetaEngine::attach(entt::entity parent, entt::entity child) {
     return true;
 }
 
-void MetaEngine::detach(entt::entity child) {
+void SkollaEngine::detach(entt::entity child) {
     hierarchy::detach_child(registry_, child);
     mark_composition_dirty_(child);
     if (registry_.valid(child)) {
@@ -964,9 +964,9 @@ void MetaEngine::detach(entt::entity child) {
     }
 }
 
-void MetaEngine::destroy_entity(entt::entity entity) {
+void SkollaEngine::destroy_entity(entt::entity entity) {
     if (!registry_.valid(entity)) {
-        META_LOG_WARN("destroy_entity called on invalid entity %u",
+        SKOLLA_LOG_WARN("destroy_entity called on invalid entity %u",
                       static_cast<uint32_t>(entt::to_integral(entity)));
         return;
     }
@@ -976,15 +976,15 @@ void MetaEngine::destroy_entity(entt::entity entity) {
     hierarchy::unlink_from_parent(registry_, entity);
 
     // 2) Collect the subtree before destroying components so we emit one
-    //    META_CMD_DESTROY per host-instantiated renderable.
+    //    SKOLLA_CMD_DESTROY per host-instantiated renderable.
     destroy_scratch_.clear();
     hierarchy::collect_subtree(registry_, entity, destroy_scratch_);
 
     uint32_t destroyed_commands = 0u;
     for (const entt::entity e : destroy_scratch_) {
         if (const auto* rh = registry_.try_get<RenderHandle>(e); rh != nullptr && rh->value != 0u) {
-            MetaCommand cmd{};
-            cmd.type = static_cast<uint32_t>(META_CMD_DESTROY);
+            SkollaCommand cmd{};
+            cmd.type = static_cast<uint32_t>(SKOLLA_CMD_DESTROY);
             cmd.handle_id = rh->value;
             snapshots_.push_command(cmd);
             ++destroyed_commands;
@@ -1006,9 +1006,9 @@ void MetaEngine::destroy_entity(entt::entity entity) {
     stats_.entities_destroyed.fetch_add(destroyed, std::memory_order_relaxed);
 }
 
-void MetaEngine::set_local_transform(entt::entity entity, const math::TRS& trs) {
+void SkollaEngine::set_local_transform(entt::entity entity, const math::TRS& trs) {
     if (!registry_.valid(entity) || !registry_.all_of<LocalTransform>(entity)) {
-        META_LOG_WARN("set_local_transform on invalid/transform-less entity %u",
+        SKOLLA_LOG_WARN("set_local_transform on invalid/transform-less entity %u",
                       static_cast<uint32_t>(entt::to_integral(entity)));
         return;
     }
@@ -1022,51 +1022,51 @@ void MetaEngine::set_local_transform(entt::entity entity, const math::TRS& trs) 
     }
 }
 
-MetaResult MetaEngine::push_input(const MetaInputEvent* events, uint32_t count) noexcept {
+SkollaResult SkollaEngine::push_input(const SkollaInputEvent* events, uint32_t count) noexcept {
     if (count == 0u) {
-        return META_OK;
+        return SKOLLA_OK;
     }
     if (events == nullptr) {
-        META_LOG_WARN("push_input: null event array with count=%u ignored", count);
-        return META_ERR_INVALID_ARGUMENT;
+        SKOLLA_LOG_WARN("push_input: null event array with count=%u ignored", count);
+        return SKOLLA_ERR_INVALID_ARGUMENT;
     }
     const uint32_t staged = input_queue_.try_push_batch(events, count);
     stats_.inputs_received.fetch_add(staged, std::memory_order_relaxed);
     const uint32_t dropped = count - staged;
     if (dropped > 0u) {
         stats_.inputs_dropped.fetch_add(dropped, std::memory_order_relaxed);
-        return META_ERR_QUEUE_FULL;
+        return SKOLLA_ERR_QUEUE_FULL;
     }
-    return META_OK;
+    return SKOLLA_OK;
 }
 
-MetaResult MetaEngine::push_poses(const MetaPoseEvent* poses, uint32_t count) noexcept {
+SkollaResult SkollaEngine::push_poses(const SkollaPoseEvent* poses, uint32_t count) noexcept {
     if (count == 0u) {
-        return META_OK;
+        return SKOLLA_OK;
     }
     if (poses == nullptr) {
-        META_LOG_WARN("push_poses: null pose array with count=%u ignored", count);
-        return META_ERR_INVALID_ARGUMENT;
+        SKOLLA_LOG_WARN("push_poses: null pose array with count=%u ignored", count);
+        return SKOLLA_ERR_INVALID_ARGUMENT;
     }
     const uint32_t staged = pose_queue_.try_push_batch(poses, count);
     stats_.poses_received.fetch_add(staged, std::memory_order_relaxed);
     const uint32_t dropped = count - staged;
     if (dropped > 0u) {
         stats_.poses_dropped.fetch_add(dropped, std::memory_order_relaxed);
-        return META_ERR_QUEUE_FULL;
+        return SKOLLA_ERR_QUEUE_FULL;
     }
-    return META_OK;
+    return SKOLLA_OK;
 }
 
-MetaResult MetaEngine::step(float delta_time) {
+SkollaResult SkollaEngine::step(float delta_time) {
     if (sim_worker_.is_running()) {
-        META_LOG_WARN("step: ignored while dedicated simulation worker thread is active");
-        return META_ERR_INVALID_ARGUMENT;
+        SKOLLA_LOG_WARN("step: ignored while dedicated simulation worker thread is active");
+        return SKOLLA_ERR_INVALID_ARGUMENT;
     }
     return step_internal_(delta_time);
 }
 
-void MetaEngine::run_fixed_physics_step_(float fixed_dt) {
+void SkollaEngine::run_fixed_physics_step_(float fixed_dt) {
     // 1) Snapshot previous fixed-step transforms BEFORE advancing physics so
     //    high-refresh hosts (120/144/240 Hz) interpolate Prev -> World by alpha.
     hierarchy::snapshot_previous_transforms(registry_, traversal_scratch_);
@@ -1118,11 +1118,11 @@ void MetaEngine::run_fixed_physics_step_(float fixed_dt) {
     stats_.physics_steps.fetch_add(1u, std::memory_order_relaxed);
 }
 
-MetaResult MetaEngine::step_internal_(float delta_time) {
+SkollaResult SkollaEngine::step_internal_(float delta_time) {
     const log::SinkContext log_context(log_sink_);
     if (!std::isfinite(delta_time) || delta_time < 0.0f) {
-        META_LOG_WARN("step: rejected invalid delta_time=%f", static_cast<double>(delta_time));
-        return META_ERR_INVALID_ARGUMENT;
+        SKOLLA_LOG_WARN("step: rejected invalid delta_time=%f", static_cast<double>(delta_time));
+        return SKOLLA_ERR_INVALID_ARGUMENT;
     }
     if (delta_time > kMaxDeltaTimeSeconds) {
         delta_time = kMaxDeltaTimeSeconds;
@@ -1151,7 +1151,7 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     //    removes any, so gameplay systems decide what to ignore.
     const float unscaled_dt = delta_time;
     const float scaled_dt = delta_time * time_scale_;
-    for (MetaInputEvent& ev : drained_events_) {
+    for (SkollaInputEvent& ev : drained_events_) {
         ev.ui_flags = 0u;
     }
     apply_viewport_events_();
@@ -1174,7 +1174,7 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     if (input_drops != seen_input_drops_) {
         // A dropped RELEASE would leave its key held forever. Release all
         // keys AFTER the batch, so a queued PRESS cannot set them again.
-        META_LOG_WARN("input queue overflow: %u events dropped, releasing held keys",
+        SKOLLA_LOG_WARN("input queue overflow: %u events dropped, releasing held keys",
                       input_drops - seen_input_drops_);
         demo_state_.held_mask = 0u;
         if (ui_system_ != nullptr) {
@@ -1260,10 +1260,10 @@ MetaResult MetaEngine::step_internal_(float delta_time) {
     // 6) Commit write buffer into the triple-buffer mailbox and publish any
     //    staged durable lifecycle/asset/haptic commands.
     snapshots_.commit_write(frame_counter_);
-    return META_OK;
+    return SKOLLA_OK;
 }
 
-void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
+void SkollaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
     // Pass 0 (cold path): assign stable RenderHandles only to newly created
     // renderables that do not have one yet, avoiding a per-entity branch in
     // the hot transform flattening loop.
@@ -1272,8 +1272,8 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
     for (const entt::entity e : uninitialized) {
         const uint32_t handle = allocate_render_handle_();
         registry_.emplace<RenderHandle>(e, handle);
-        MetaCommand cmd{};
-        cmd.type = static_cast<uint32_t>(META_CMD_INSTANTIATE);
+        SkollaCommand cmd{};
+        cmd.type = static_cast<uint32_t>(SKOLLA_CMD_INSTANTIATE);
         cmd.handle_id = handle;
         cmd.secondary_id = uninitialized.get<const Renderable>(e).asset_id;
         try {
@@ -1291,7 +1291,7 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
     }
 
     // Pass 1 (hot path): read all visible renderables once, build flattened
-    // 64-byte MetaRenderTransform records, and tally per-(asset_id, shadows)
+    // 64-byte SkollaRenderTransform records, and tally per-(asset_id, shadows)
     // batch buckets. batch_lookup_ and batch_buckets_ stay warm across frames
     // so steady-state steps perform zero heap allocations.
     flatten_scratch_.clear();
@@ -1369,7 +1369,7 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
         }
         ++batch_buckets_[bucket_idx].count;
 
-        MetaRenderTransform& out = flatten_scratch_.emplace_back();
+        SkollaRenderTransform& out = flatten_scratch_.emplace_back();
         out.px = world.position.x;
         out.py = world.position.y;
         out.pz = world.position.z;
@@ -1402,7 +1402,7 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
     if (active_buckets_.size() == 1u) {
         const BatchBucket& only = batch_buckets_[active_buckets_[0]];
         buffer.transforms.swap(flatten_scratch_);
-        buffer.batches.push_back(MetaRenderBatch{
+        buffer.batches.push_back(SkollaRenderBatch{
             only.asset_id,
             0u,
             static_cast<uint32_t>(total),
@@ -1424,7 +1424,7 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
     for (const uint32_t b : active_buckets_) {
         BatchBucket& bucket = batch_buckets_[b];
         bucket.cursor = offset;
-        buffer.batches.push_back(MetaRenderBatch{
+        buffer.batches.push_back(SkollaRenderBatch{
             bucket.asset_id,
             offset,
             bucket.count,
@@ -1450,7 +1450,7 @@ void MetaEngine::flatten_renderables_(SnapshotManager::FrameBuffer& buffer) {
     }
 }
 
-void MetaEngine::evaluate_bones_(SnapshotManager::FrameBuffer& buffer,
+void SkollaEngine::evaluate_bones_(SnapshotManager::FrameBuffer& buffer,
                                  const std::vector<uint32_t>& rigs) {
     // Offsets follow the instance order, so each batch's bones are contiguous.
     uint32_t bones = 0u;
@@ -1458,7 +1458,7 @@ void MetaEngine::evaluate_bones_(SnapshotManager::FrameBuffer& buffer,
         if (rigs[i] == animation::AnimationSystem::kNoRig) {
             continue;
         }
-        MetaRenderTransform& transform = buffer.transforms[i];
+        SkollaRenderTransform& transform = buffer.transforms[i];
         transform.bone_offset = bones;
         animation_system_->set_rig_offset(rigs[i], bones);
         bones += transform.bone_count;
@@ -1467,17 +1467,17 @@ void MetaEngine::evaluate_bones_(SnapshotManager::FrameBuffer& buffer,
     animation_system_->evaluate_rigs(buffer.bone_matrices.data());
 }
 
-MetaResult MetaEngine::swap_and_poll(MetaFrameSnapshot* out) {
+SkollaResult SkollaEngine::swap_and_poll(SkollaFrameSnapshot* out) {
     if (out == nullptr) {
-        META_LOG_WARN("swap_and_poll: null out_snapshot pointer; no poll performed");
-        return META_ERR_INVALID_ARGUMENT;
+        SKOLLA_LOG_WARN("swap_and_poll: null out_snapshot pointer; no poll performed");
+        return SKOLLA_ERR_INVALID_ARGUMENT;
     }
     snapshots_.poll(out);
     stats_.frames_published.fetch_add(1u, std::memory_order_relaxed);
-    return META_OK;
+    return SKOLLA_OK;
 }
 
-EngineStatsSnapshot MetaEngine::stats() const noexcept {
+EngineStatsSnapshot SkollaEngine::stats() const noexcept {
     EngineStatsSnapshot s{};
     s.steps = stats_.steps.load(std::memory_order_relaxed);
     s.physics_steps = stats_.physics_steps.load(std::memory_order_relaxed);
@@ -1495,4 +1495,4 @@ EngineStatsSnapshot MetaEngine::stats() const noexcept {
     return s;
 }
 
-} // namespace meta
+} // namespace skolla

@@ -4,8 +4,8 @@ pub const PACKAGE_JSON: &str = r#"{
   "title": "{{TITLE}}",
   "version": "0.1.0",
   "engine_abi": 2,
-  "entry_scene": "meta_scene.txt",
-  "description": "{{TITLE}} — a Meta-Engine game package.",
+  "entry_scene": "skolla_scene.txt",
+  "description": "{{TITLE}} — a Skolla game package.",
   "authors": [],
   "tags": [],
   "permissions": {
@@ -14,11 +14,11 @@ pub const PACKAGE_JSON: &str = r#"{
 }
 "#;
 
-pub const SCENE_MANIFEST: &str = r#"# {{TITLE}} — Meta-Engine scene manifest.
+pub const SCENE_MANIFEST: &str = r#"# {{TITLE}} — Skolla scene manifest.
 # Grammar reference: engine src/core/scene_loader.h
 # '#' starts a comment. Everything below is a working starting point:
 # drop .glb files into assets/, uncomment the asset/entity lines, and the
-# wasm_system line points at the module produced by `meta build-dir`.
+# wasm_system line points at the module produced by `skolla build-dir`.
 
 gravity 0 -9.81 0
 
@@ -72,37 +72,37 @@ body {
 
 pub const PACKAGE_README: &str = r#"# {{TITLE}}
 
-A Meta-Engine game package.
+A Skolla game package.
 
 ## Quickstart
 
-1. `meta build-dir` — stage `build/` and compile `src/game.rs` (Rust) or
+1. `skolla build-dir` — stage `build/` and compile `src/game.rs` (Rust) or
    `src/game.c` (C) into `game.wasm`.
-2. `meta validate` — check the manifest and every referenced file.
-3. `meta serve build` — serve the staged package for the game browser.
+2. `skolla validate` — check the manifest and every referenced file.
+3. `skolla serve build` — serve the staged package for the game browser.
 4. Drop `.glb` meshes into `assets/`, declare them with `asset <id> <path>`
-   lines in `meta_scene.txt`, and spawn them with `entity ... asset <id>`.
+   lines in `skolla_scene.txt`, and spawn them with `entity ... asset <id>`.
 
 ## Layout
 
 | Path                | Purpose                                            |
 |---------------------|----------------------------------------------------|
-| `meta_package.json` | Package metadata used by the browser / build tools |
-| `meta_scene.txt`    | Scene manifest (entities, assets, UI, wasm)        |
+| `skolla_package.json` | Package metadata used by the browser / build tools |
+| `skolla_scene.txt`    | Scene manifest (entities, assets, UI, wasm)        |
 | `ui/main.rml`       | RmlUi HUD document                                 |
 | `assets/`           | glTF 2.0 `.glb` meshes                             |
-| `src/game.rs`       | Gameplay system (wasm32, MetaWasm ABI v2)          |
+| `src/game.rs`       | Gameplay system (wasm32, SkollaWasm ABI v2)          |
 
 Gameplay ABI: engine `src/wasm/wasm_abi.h`. Platform roadmap:
-`docs/meta-platform-todo.md` in the engine repository.
+`docs/skolla-platform-todo.md` in the engine repository.
 "#;
 
-pub const GAME_RS: &str = r#"//! {{TITLE}} — Meta-Engine gameplay system (MetaWasm ABI v2).
+pub const GAME_RS: &str = r#"//! {{TITLE}} — Skolla gameplay system (SkollaWasm ABI v2).
 //!
 //! Build (from the package root):
 //!   rustc --edition 2021 --target wasm32-unknown-unknown -O \
 //!         --crate-type cdylib src/game.rs -o game.wasm
-//! or simply: `meta build-dir`.
+//! or simply: `skolla build-dir`.
 //!
 //! ABI reference: engine src/wasm/wasm_abi.h. The host gathers matching ECS
 //! components into linear memory, calls `wasm_system_update(dt, count)` once
@@ -122,7 +122,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 #[repr(C)]
-pub struct MetaWasmTransform {
+pub struct SkollaWasmTransform {
     pub px: f32,
     pub py: f32,
     pub pz: f32,
@@ -136,7 +136,7 @@ pub struct MetaWasmTransform {
 }
 
 #[repr(C)]
-pub struct MetaWasmSystemDesc {
+pub struct SkollaWasmSystemDesc {
     pub abi_version: u32,
     pub struct_size: u32,
     pub read_mask: u32,
@@ -153,7 +153,7 @@ pub struct MetaWasmSystemDesc {
 }
 
 #[repr(C)]
-pub struct MetaWasmFrameContext {
+pub struct SkollaWasmFrameContext {
     pub entity_count: u32,
     pub entity_ids_ptr: u32,
     pub local_transforms_ptr: u32,
@@ -179,9 +179,9 @@ pub struct MetaWasmFrameContext {
     pub reserved0: u32,
 }
 
-const _: () = assert!(core::mem::size_of::<MetaWasmTransform>() == 40);
-const _: () = assert!(core::mem::size_of::<MetaWasmSystemDesc>() == 96);
-const _: () = assert!(core::mem::size_of::<MetaWasmFrameContext>() == 96);
+const _: () = assert!(core::mem::size_of::<SkollaWasmTransform>() == 40);
+const _: () = assert!(core::mem::size_of::<SkollaWasmSystemDesc>() == 96);
+const _: () = assert!(core::mem::size_of::<SkollaWasmFrameContext>() == 96);
 
 const fn name_bytes(s: &[u8]) -> [u8; 48] {
     let mut out = [0u8; 48];
@@ -193,9 +193,9 @@ const fn name_bytes(s: &[u8]) -> [u8; 48] {
     out
 }
 
-static SYSTEM_DESC: MetaWasmSystemDesc = MetaWasmSystemDesc {
+static SYSTEM_DESC: SkollaWasmSystemDesc = SkollaWasmSystemDesc {
     abi_version: ABI_VERSION,
-    struct_size: core::mem::size_of::<MetaWasmSystemDesc>() as u32,
+    struct_size: core::mem::size_of::<SkollaWasmSystemDesc>() as u32,
     read_mask: COMP_LOCAL_TRANSFORM,
     write_mask: COMP_LOCAL_TRANSFORM,
     flags: 0,
@@ -213,7 +213,7 @@ static CONTEXT_ADDR: AtomicU32 = AtomicU32::new(0);
 
 #[no_mangle]
 pub extern "C" fn wasm_system_descriptor() -> u32 {
-    &SYSTEM_DESC as *const MetaWasmSystemDesc as u32
+    &SYSTEM_DESC as *const SkollaWasmSystemDesc as u32
 }
 
 #[no_mangle]
@@ -223,7 +223,7 @@ pub extern "C" fn wasm_system_bind(ctx_ptr: u32) {
 
 #[no_mangle]
 pub extern "C" fn wasm_system_update(dt: f32, _entity_count: u32) {
-    let ctx = CONTEXT_ADDR.load(Ordering::Relaxed) as *const MetaWasmFrameContext;
+    let ctx = CONTEXT_ADDR.load(Ordering::Relaxed) as *const SkollaWasmFrameContext;
     if ctx.is_null() {
         return;
     }
@@ -233,7 +233,7 @@ pub extern "C" fn wasm_system_update(dt: f32, _entity_count: u32) {
     }
     let transforms = unsafe {
         core::slice::from_raw_parts_mut(
-            ctx.local_transforms_ptr as *mut MetaWasmTransform,
+            ctx.local_transforms_ptr as *mut SkollaWasmTransform,
             ctx.entity_count as usize,
         )
     };
@@ -244,13 +244,13 @@ pub extern "C" fn wasm_system_update(dt: f32, _entity_count: u32) {
 "#;
 
 pub const GAME_C: &str = r#"/*
- * {{TITLE}} — Meta-Engine gameplay system (MetaWasm ABI v2).
+ * {{TITLE}} — Skolla gameplay system (SkollaWasm ABI v2).
  *
  * Build (from the package root, ENGINE = engine repository root):
  *   clang --target=wasm32 -std=c11 -O2 -ffreestanding -fno-builtin \
  *         -Wall -Wextra -nostdlib -Wl,--no-entry \
  *         -I"$ENGINE/include" -I"$ENGINE/src" src/game.c -o game.wasm
- * or simply: `meta build-dir` (auto-locates the engine headers).
+ * or simply: `skolla build-dir` (auto-locates the engine headers).
  *
  * ABI reference: engine src/wasm/wasm_abi.h.
  */
@@ -259,13 +259,13 @@ pub const GAME_C: &str = r#"/*
 
 #define GUEST_EXPORT(name) __attribute__((export_name(name)))
 
-static const MetaWasmFrameContext* g_ctx;
+static const SkollaWasmFrameContext* g_ctx;
 
-static const MetaWasmSystemDesc g_desc = {
-    .abi_version = META_WASM_ABI_VERSION,
-    .struct_size = sizeof(MetaWasmSystemDesc),
-    .read_mask = META_WASM_COMP_LOCAL_TRANSFORM,
-    .write_mask = META_WASM_COMP_LOCAL_TRANSFORM,
+static const SkollaWasmSystemDesc g_desc = {
+    .abi_version = SKOLLA_WASM_ABI_VERSION,
+    .struct_size = sizeof(SkollaWasmSystemDesc),
+    .read_mask = SKOLLA_WASM_COMP_LOCAL_TRANSFORM,
+    .write_mask = SKOLLA_WASM_COMP_LOCAL_TRANSFORM,
     .name = "MainSystem",
 };
 
@@ -273,7 +273,7 @@ GUEST_EXPORT("wasm_system_descriptor")
 uint32_t wasm_system_descriptor(void) { return (uint32_t)(uintptr_t)&g_desc; }
 
 GUEST_EXPORT("wasm_system_bind")
-void wasm_system_bind(uint32_t ctx_ptr) { g_ctx = (const MetaWasmFrameContext*)(uintptr_t)ctx_ptr; }
+void wasm_system_bind(uint32_t ctx_ptr) { g_ctx = (const SkollaWasmFrameContext*)(uintptr_t)ctx_ptr; }
 
 GUEST_EXPORT("wasm_system_update")
 void wasm_system_update(float dt, uint32_t entity_count)
@@ -281,21 +281,21 @@ void wasm_system_update(float dt, uint32_t entity_count)
     (void)entity_count;
     if (g_ctx == NULL || g_ctx->entity_count == 0 || g_ctx->local_transforms_ptr == 0)
         return;
-    MetaWasmTransform* t = (MetaWasmTransform*)(uintptr_t)g_ctx->local_transforms_ptr;
+    SkollaWasmTransform* t = (SkollaWasmTransform*)(uintptr_t)g_ctx->local_transforms_ptr;
     for (uint32_t i = 0; i < g_ctx->entity_count; ++i)
         t[i].px += dt * 0.75f;
 }
 "#;
 
-pub const GAME_PY: &str = r#""""{{TITLE}} — Meta-Engine gameplay system (MetaWasm ABI v2), Python edition.
+pub const GAME_PY: &str = r#""""{{TITLE}} — Skolla gameplay system (SkollaWasm ABI v2), Python edition.
 
 The engine runs gameplay as wasm32 modules exporting:
 
-    wasm_system_descriptor() -> offset of a 96-byte MetaWasmSystemDesc
+    wasm_system_descriptor() -> offset of a 96-byte SkollaWasmSystemDesc
     wasm_system_update(dt: float, entity_count: int) -> None
 
 Python -> wasm32 compilation is on the platform roadmap (py2wasm /
-RustPython / MicroPython backends — see docs/meta-platform-todo.md).
+RustPython / MicroPython backends — see docs/skolla-platform-todo.md).
 Until a backend lands, use `--lang rust` or `--lang c` for modules that
 actually run. This file pins the intended logic and the exact binary
 layout so gameplay code can be written and simulated now and compiled

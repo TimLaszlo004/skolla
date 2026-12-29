@@ -19,7 +19,7 @@
 </head>
 <body>
   <div id="panel">
-    <div id="title">META UI</div>
+    <div id="title">SKOLLA UI</div>
     <button id="resume" autofocus="autofocus">Resume</button>
     <button id="options">Options</button>
     <input id="name" type="text" value="" />

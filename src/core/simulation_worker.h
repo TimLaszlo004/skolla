@@ -1,12 +1,12 @@
 /**
  * @file simulation_worker.h
- * @brief Optional dedicated simulation worker thread driving MetaEngine's
+ * @brief Optional dedicated simulation worker thread driving SkollaEngine's
  *        simulation step concurrently with host swap_and_poll() and input/pose
  *        forwarding.
  */
 
-#ifndef META_ENGINE_CORE_SIMULATION_WORKER_H
-#define META_ENGINE_CORE_SIMULATION_WORKER_H
+#ifndef SKOLLA_ENGINE_CORE_SIMULATION_WORKER_H
+#define SKOLLA_ENGINE_CORE_SIMULATION_WORKER_H
 
 #include <atomic>
 #include <condition_variable>
@@ -16,12 +16,12 @@
 
 // Emscripten without -pthread (Unity's default WebGL player) has no threads.
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-#define META_HAS_THREADS 0
+#define SKOLLA_HAS_THREADS 0
 #else
-#define META_HAS_THREADS 1
+#define SKOLLA_HAS_THREADS 1
 #endif
 
-namespace meta {
+namespace skolla {
 
 class SimulationWorker {
 public:
@@ -63,6 +63,6 @@ private:
     std::atomic<bool>       stop_requested_{false};
 };
 
-} // namespace meta
+} // namespace skolla
 
-#endif /* META_ENGINE_CORE_SIMULATION_WORKER_H */
+#endif /* SKOLLA_ENGINE_CORE_SIMULATION_WORKER_H */

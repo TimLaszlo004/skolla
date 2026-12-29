@@ -12,11 +12,11 @@
  *  - Gathers matching ECS component slices into WASM linear memory in bulk,
  *    calls `wasm_system_update(dt, entity_count)` ONCE per system, scatters
  *    ONLY `write_mask` components back into EnTT, and bulk-drains deferred
- *    MetaWasmCommand records.
+ *    SkollaWasmCommand records.
  */
 
-#ifndef META_ENGINE_WASM_RUNTIME_H
-#define META_ENGINE_WASM_RUNTIME_H
+#ifndef SKOLLA_ENGINE_WASM_RUNTIME_H
+#define SKOLLA_ENGINE_WASM_RUNTIME_H
 
 #include <cstddef>
 #include <cstdint>
@@ -25,20 +25,20 @@
 #include <string_view>
 #include <vector>
 
-#include "meta_engine/meta_input_event.h"
-#include "meta_engine/meta_pose_event.h"
+#include "skolla_engine/skolla_input_event.h"
+#include "skolla_engine/skolla_pose_event.h"
 #include "wasm/dependency_graph.h"
 #include "wasm/wasm_abi.h"
 
-namespace meta {
-class MetaEngine;
+namespace skolla {
+class SkollaEngine;
 }
 
-namespace meta::wasm {
+namespace skolla::wasm {
 
 /** @brief Optional host-side overrides when registering a WASM gameplay system. */
 struct WasmSystemConfig {
-    std::string              name_override; /**< Non-empty overrides MetaWasmSystemDesc::name. */
+    std::string              name_override; /**< Non-empty overrides SkollaWasmSystemDesc::name. */
     bool                     override_priority{false};
     int32_t                  priority{0};
     std::vector<std::string> run_after;     /**< Explicit system names that must run before this. */
@@ -75,7 +75,7 @@ struct WasmRuntimeStats {
  *
  * @note Thread-safety: mutating and execution methods run on the simulation
  *       thread only. Global WAMR runtime initialization is process-wide
- *       ref-counted and thread-safe across multiple MetaEngine instances.
+ *       ref-counted and thread-safe across multiple SkollaEngine instances.
  */
 class WasmRuntime {
 public:
@@ -133,18 +133,18 @@ public:
     bool rebuild_schedule(const std::string& baked_graph_path = {});
 
     /** @brief Executes all scheduled variable-rate WASM systems for one step. */
-    void execute_variable_systems(MetaEngine& engine, float dt, float unscaled_dt,
+    void execute_variable_systems(SkollaEngine& engine, float dt, float unscaled_dt,
                                   float time_scale, uint64_t frame_index,
-                                  const std::vector<MetaInputEvent>& inputs,
-                                  const std::vector<MetaPoseEvent>& poses,
-                                  const std::vector<MetaWasmUiEvent>& ui_events);
+                                  const std::vector<SkollaInputEvent>& inputs,
+                                  const std::vector<SkollaPoseEvent>& poses,
+                                  const std::vector<SkollaWasmUiEvent>& ui_events);
 
     /** @brief Executes all scheduled fixed-timestep WASM systems inside a physics tick. */
-    void execute_fixed_systems(MetaEngine& engine, float fixed_dt, float time_scale,
+    void execute_fixed_systems(SkollaEngine& engine, float fixed_dt, float time_scale,
                                uint64_t frame_index,
-                               const std::vector<MetaInputEvent>& inputs,
-                               const std::vector<MetaPoseEvent>& poses,
-                               const std::vector<MetaWasmUiEvent>& ui_events);
+                               const std::vector<SkollaInputEvent>& inputs,
+                               const std::vector<SkollaPoseEvent>& poses,
+                               const std::vector<SkollaWasmUiEvent>& ui_events);
 
     [[nodiscard]] bool has_variable_systems() const noexcept;
     [[nodiscard]] bool has_fixed_systems() const noexcept;
@@ -164,6 +164,6 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace meta::wasm
+} // namespace skolla::wasm
 
-#endif /* META_ENGINE_WASM_RUNTIME_H */
+#endif /* SKOLLA_ENGINE_WASM_RUNTIME_H */

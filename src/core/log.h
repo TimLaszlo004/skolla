@@ -13,14 +13,14 @@
  * on other threads, after which user_data is safe to free.
  */
 
-#ifndef META_ENGINE_CORE_LOG_H
-#define META_ENGINE_CORE_LOG_H
+#ifndef SKOLLA_ENGINE_CORE_LOG_H
+#define SKOLLA_ENGINE_CORE_LOG_H
 
 #include <memory>
 
-#include "meta_engine/meta_engine_c_api.h"
+#include "skolla_engine/skolla_engine_c_api.h"
 
-namespace meta::log {
+namespace skolla::log {
 
 struct Sink;
 
@@ -30,7 +30,7 @@ struct Sink;
  */
 class ScopedSink {
 public:
-    ScopedSink(MetaLogCallback callback, void* user_data) noexcept;
+    ScopedSink(SkollaLogCallback callback, void* user_data) noexcept;
     ~ScopedSink();
     ScopedSink(const ScopedSink&) = delete;
     ScopedSink& operator=(const ScopedSink&) = delete;
@@ -73,7 +73,7 @@ private:
 };
 
 /** @brief Emits a formatted diagnostic message to the routed sink (or stderr). */
-void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) noexcept
+void emit(SkollaLogLevel level, const char* file, int line, const char* fmt, ...) noexcept
 #if defined(__GNUC__) || defined(__clang__)
     __attribute__((format(printf, 4, 5)))
 #endif
@@ -82,22 +82,22 @@ void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) 
 /**
  * @brief Emits a formatted diagnostic message directly to an explicit callback
  *        (falling back to the newest sink / stderr if `callback == nullptr`).
- *        Used for meta_engine_create() errors before engine construction.
+ *        Used for skolla_engine_create() errors before engine construction.
  */
-void emit_to(MetaLogCallback callback, void* user_data, MetaLogLevel level,
+void emit_to(SkollaLogCallback callback, void* user_data, SkollaLogLevel level,
              const char* file, int line, const char* fmt, ...) noexcept
 #if defined(__GNUC__) || defined(__clang__)
     __attribute__((format(printf, 6, 7)))
 #endif
     ;
 
-} // namespace meta::log
+} // namespace skolla::log
 
-#define META_LOG_INFO(fmt, ...) \
-    ::meta::log::emit(META_LOG_LEVEL_INFO, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
-#define META_LOG_WARN(fmt, ...) \
-    ::meta::log::emit(META_LOG_LEVEL_WARN, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
-#define META_LOG_ERROR(fmt, ...) \
-    ::meta::log::emit(META_LOG_LEVEL_ERROR, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define SKOLLA_LOG_INFO(fmt, ...) \
+    ::skolla::log::emit(SKOLLA_LOG_LEVEL_INFO, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define SKOLLA_LOG_WARN(fmt, ...) \
+    ::skolla::log::emit(SKOLLA_LOG_LEVEL_WARN, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define SKOLLA_LOG_ERROR(fmt, ...) \
+    ::skolla::log::emit(SKOLLA_LOG_LEVEL_ERROR, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
 
-#endif /* META_ENGINE_CORE_LOG_H */
+#endif /* SKOLLA_ENGINE_CORE_LOG_H */

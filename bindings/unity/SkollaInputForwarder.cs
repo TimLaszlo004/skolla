@@ -1,6 +1,6 @@
-// MetaInputForwarder.cs
+// SkollaInputForwarder.cs
 //
-// Translates Unity's Input System into canonical MetaInputEvent records:
+// Translates Unity's Input System into canonical SkollaInputEvent records:
 // keyboard (USB HID codes), committed text, mouse (top-left pixels, or raw
 // deltas while the cursor is locked), scroll, touch and gamepads. The engine
 // decides what the UI consumes; this never filters anything.
@@ -12,11 +12,11 @@ using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.Controls;
 using UnityEngine.InputSystem.LowLevel;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public sealed class MetaInputForwarder : IDisposable
+    public sealed class SkollaInputForwarder : IDisposable
     {
-        // Unity Key -> USB HID usage (MetaKeyCode).
+        // Unity Key -> USB HID usage (SkollaKeyCode).
         private static readonly (Key key, uint code)[] s_keys = BuildKeyTable();
 
         private const float kStickChange = 0.001f;
@@ -27,7 +27,7 @@ namespace MetaEngine
             public float leftTrigger, rightTrigger;
         }
 
-        private readonly List<MetaInputEvent> _events = new List<MetaInputEvent>(64);
+        private readonly List<SkollaInputEvent> _events = new List<SkollaInputEvent>(64);
         private readonly List<uint> _text = new List<uint>();
         private readonly HashSet<uint> _heldKeys = new HashSet<uint>();
         private readonly HashSet<uint> _heldButtons = new HashSet<uint>();
@@ -40,7 +40,7 @@ namespace MetaEngine
         private Vector2 _mouse = new Vector2(float.NaN, float.NaN);
         private bool _lostFocus;
 
-        public MetaInputForwarder()
+        public SkollaInputForwarder()
         {
             Application.focusChanged += OnFocusChanged;
         }
@@ -52,7 +52,7 @@ namespace MetaEngine
         }
 
         /// <summary>This frame's events, in the order they should be pushed.</summary>
-        public List<MetaInputEvent> Collect()
+        public List<SkollaInputEvent> Collect()
         {
             _events.Clear();
             SubscribeText(Keyboard.current);
@@ -84,15 +84,15 @@ namespace MetaEngine
             uint modifiers = 0;
             if (keyboard != null)
             {
-                if (keyboard.shiftKey.isPressed) modifiers |= MetaInputModifier.Shift;
-                if (keyboard.ctrlKey.isPressed) modifiers |= MetaInputModifier.Ctrl;
-                if (keyboard.altKey.isPressed) modifiers |= MetaInputModifier.Alt;
+                if (keyboard.shiftKey.isPressed) modifiers |= SkollaInputModifier.Shift;
+                if (keyboard.ctrlKey.isPressed) modifiers |= SkollaInputModifier.Ctrl;
+                if (keyboard.altKey.isPressed) modifiers |= SkollaInputModifier.Alt;
                 if (keyboard.leftMetaKey.isPressed || keyboard.rightMetaKey.isPressed)
                 {
-                    modifiers |= MetaInputModifier.Meta;
+                    modifiers |= SkollaInputModifier.Skolla;
                 }
             }
-            _events.Add(new MetaInputEvent
+            _events.Add(new SkollaInputEvent
             {
                 device_type = device,
                 code = code,
@@ -117,22 +117,22 @@ namespace MetaEngine
                 bool released = control.wasReleasedThisFrame;
                 if (released && control.isPressed && _heldKeys.Remove(code))
                 {
-                    Add(MetaInputDevice.Keyboard, code, MetaInputAction.Release);
+                    Add(SkollaInputDevice.Keyboard, code, SkollaInputAction.Release);
                     released = false;
                 }
                 if (control.wasPressedThisFrame)
                 {
                     _heldKeys.Add(code);
-                    Add(MetaInputDevice.Keyboard, code, MetaInputAction.Press);
+                    Add(SkollaInputDevice.Keyboard, code, SkollaInputAction.Press);
                 }
                 if (released && _heldKeys.Remove(code))
                 {
-                    Add(MetaInputDevice.Keyboard, code, MetaInputAction.Release);
+                    Add(SkollaInputDevice.Keyboard, code, SkollaInputAction.Release);
                 }
             }
             foreach (uint codepoint in _text)
             {
-                Add(MetaInputDevice.Text, codepoint, MetaInputAction.Press);
+                Add(SkollaInputDevice.Text, codepoint, SkollaInputAction.Press);
             }
         }
 
@@ -187,14 +187,14 @@ namespace MetaEngine
                 Vector2 delta = mouse.delta.ReadValue();
                 if (delta != Vector2.zero)
                 {
-                    Add(MetaInputDevice.Mouse, MetaMouseMotion.Relative, MetaInputAction.Move,
+                    Add(SkollaInputDevice.Mouse, SkollaMouseMotion.Relative, SkollaInputAction.Move,
                         delta.x, -delta.y);
                 }
             }
             else if (cursor != _mouse)
             {
                 _mouse = cursor;
-                Add(MetaInputDevice.Mouse, MetaMouseMotion.Absolute, MetaInputAction.Move,
+                Add(SkollaInputDevice.Mouse, SkollaMouseMotion.Absolute, SkollaInputAction.Move,
                     cursor.x, cursor.y);
             }
 
@@ -212,7 +212,7 @@ namespace MetaEngine
                 {
                     scroll /= 120f;
                 }
-                Add(MetaInputDevice.Mouse, 0, MetaInputAction.Scroll, scroll.x, -scroll.y);
+                Add(SkollaInputDevice.Mouse, 0, SkollaInputAction.Scroll, scroll.x, -scroll.y);
             }
         }
 
@@ -223,17 +223,17 @@ namespace MetaEngine
             // old press must go first, or the new one would end as released.
             if (released && button.isPressed && _heldButtons.Remove(code))
             {
-                Add(MetaInputDevice.Mouse, code, MetaInputAction.Release);
+                Add(SkollaInputDevice.Mouse, code, SkollaInputAction.Release);
                 released = false;
             }
             if (button.wasPressedThisFrame)
             {
                 _heldButtons.Add(code);
-                Add(MetaInputDevice.Mouse, code, MetaInputAction.Press);
+                Add(SkollaInputDevice.Mouse, code, SkollaInputAction.Press);
             }
             if (released && _heldButtons.Remove(code))
             {
-                Add(MetaInputDevice.Mouse, code, MetaInputAction.Release);
+                Add(SkollaInputDevice.Mouse, code, SkollaInputAction.Release);
             }
         }
 
@@ -252,18 +252,18 @@ namespace MetaEngine
                 if (touch.press.wasPressedThisFrame)
                 {
                     _touches[finger] = position;
-                    Add(MetaInputDevice.Touch, 0, MetaInputAction.Press,
+                    Add(SkollaInputDevice.Touch, 0, SkollaInputAction.Press,
                         position.x, position.y, finger);
                 }
                 else if (_touches.TryGetValue(finger, out Vector2 last) && last != position)
                 {
                     _touches[finger] = position;
-                    Add(MetaInputDevice.Touch, 0, MetaInputAction.Move,
+                    Add(SkollaInputDevice.Touch, 0, SkollaInputAction.Move,
                         position.x, position.y, finger);
                 }
                 if (touch.press.wasReleasedThisFrame && _touches.Remove(finger))
                 {
-                    Add(MetaInputDevice.Touch, 0, MetaInputAction.Release,
+                    Add(SkollaInputDevice.Touch, 0, SkollaInputAction.Release,
                         position.x, position.y, finger);
                 }
             }
@@ -296,13 +296,13 @@ namespace MetaEngine
                 CollectPadButton(pad.dpad.right, id, 15);
 
                 // Raw values: the engine applies deadzones itself.
-                CollectAxis(id, MetaGamepadAxis.LeftStick,
+                CollectAxis(id, SkollaGamepadAxis.LeftStick,
                     pad.leftStick.ReadUnprocessedValue(), ref state.left);
-                CollectAxis(id, MetaGamepadAxis.RightStick,
+                CollectAxis(id, SkollaGamepadAxis.RightStick,
                     pad.rightStick.ReadUnprocessedValue(), ref state.right);
-                CollectTrigger(id, MetaGamepadAxis.LeftTrigger,
+                CollectTrigger(id, SkollaGamepadAxis.LeftTrigger,
                     pad.leftTrigger.ReadUnprocessedValue(), ref state.leftTrigger);
-                CollectTrigger(id, MetaGamepadAxis.RightTrigger,
+                CollectTrigger(id, SkollaGamepadAxis.RightTrigger,
                     pad.rightTrigger.ReadUnprocessedValue(), ref state.rightTrigger);
             }
         }
@@ -312,11 +312,11 @@ namespace MetaEngine
             if (button.wasPressedThisFrame)
             {
                 _heldPadButtons.Add((pad, code));
-                Add(MetaInputDevice.Gamepad, code, MetaInputAction.Press, instance: (uint)pad);
+                Add(SkollaInputDevice.Gamepad, code, SkollaInputAction.Press, instance: (uint)pad);
             }
             if (button.wasReleasedThisFrame && _heldPadButtons.Remove((pad, code)))
             {
-                Add(MetaInputDevice.Gamepad, code, MetaInputAction.Release, instance: (uint)pad);
+                Add(SkollaInputDevice.Gamepad, code, SkollaInputAction.Release, instance: (uint)pad);
             }
         }
 
@@ -329,7 +329,7 @@ namespace MetaEngine
                 return;
             }
             last = value;
-            Add(MetaInputDevice.Gamepad, axis, MetaInputAction.Move, value.x, value.y, (uint)pad);
+            Add(SkollaInputDevice.Gamepad, axis, SkollaInputAction.Move, value.x, value.y, (uint)pad);
         }
 
         private void CollectTrigger(int pad, uint axis, float value, ref float last)
@@ -339,30 +339,30 @@ namespace MetaEngine
                 return;
             }
             last = value;
-            Add(MetaInputDevice.Gamepad, axis, MetaInputAction.Move, value, 0f, (uint)pad);
+            Add(SkollaInputDevice.Gamepad, axis, SkollaInputAction.Move, value, 0f, (uint)pad);
         }
 
         private void ReleaseAll()
         {
             foreach (uint code in _heldKeys)
             {
-                Add(MetaInputDevice.Keyboard, code, MetaInputAction.Release);
+                Add(SkollaInputDevice.Keyboard, code, SkollaInputAction.Release);
             }
             _heldKeys.Clear();
             foreach (uint code in _heldButtons)
             {
-                Add(MetaInputDevice.Mouse, code, MetaInputAction.Release);
+                Add(SkollaInputDevice.Mouse, code, SkollaInputAction.Release);
             }
             _heldButtons.Clear();
             foreach (var touch in _touches)
             {
-                Add(MetaInputDevice.Touch, 0, MetaInputAction.Release,
+                Add(SkollaInputDevice.Touch, 0, SkollaInputAction.Release,
                     touch.Value.x, touch.Value.y, touch.Key);
             }
             _touches.Clear();
             foreach (var (pad, button) in _heldPadButtons)
             {
-                Add(MetaInputDevice.Gamepad, button, MetaInputAction.Release, instance: (uint)pad);
+                Add(SkollaInputDevice.Gamepad, button, SkollaInputAction.Release, instance: (uint)pad);
             }
             _heldPadButtons.Clear();
             foreach (var entry in _pads)
@@ -370,11 +370,11 @@ namespace MetaEngine
                 Vector2 left = entry.Value.left, right = entry.Value.right;
                 if (left != Vector2.zero)
                 {
-                    CollectAxis(entry.Key, MetaGamepadAxis.LeftStick, Vector2.zero, ref entry.Value.left);
+                    CollectAxis(entry.Key, SkollaGamepadAxis.LeftStick, Vector2.zero, ref entry.Value.left);
                 }
                 if (right != Vector2.zero)
                 {
-                    CollectAxis(entry.Key, MetaGamepadAxis.RightStick, Vector2.zero, ref entry.Value.right);
+                    CollectAxis(entry.Key, SkollaGamepadAxis.RightStick, Vector2.zero, ref entry.Value.right);
                 }
             }
         }

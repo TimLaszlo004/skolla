@@ -8,12 +8,12 @@
  * Canonical Coordinate System:
  *  - Right-Handed, Y-up, meters, forward -Z, CCW positive rotations (matches
  *    ozz-animation and glTF 2.0 natively; zero coordinate conversion required).
- *  - Outputs flattened column-major 4x4 MetaBoneMatrix arrays (64 B, 16 B
+ *  - Outputs flattened column-major 4x4 SkollaBoneMatrix arrays (64 B, 16 B
  *    aligned) directly into SnapshotManager::FrameBuffer::bone_matrices.
  */
 
-#ifndef META_ENGINE_ANIMATION_ANIMATION_SYSTEM_H
-#define META_ENGINE_ANIMATION_ANIMATION_SYSTEM_H
+#ifndef SKOLLA_ENGINE_ANIMATION_ANIMATION_SYSTEM_H
+#define SKOLLA_ENGINE_ANIMATION_ANIMATION_SYSTEM_H
 
 #include <cstddef>
 #include <cstdint>
@@ -25,9 +25,9 @@
 
 #include "core/math.h"
 #include "ecs/components.h"
-#include "meta_engine/meta_engine_c_api.h"
+#include "skolla_engine/skolla_engine_c_api.h"
 
-namespace meta::animation {
+namespace skolla::animation {
 
 /** @brief Authoring descriptor for one joint when building a skeleton programmatically. */
 struct JointDesc {
@@ -44,7 +44,7 @@ struct JointDesc {
  */
 struct SkeletonDesc {
     std::vector<JointDesc>      joints;
-    std::vector<MetaBoneMatrix> inverse_bind_matrices; /**< Optional; if empty, computed from rest pose. */
+    std::vector<SkollaBoneMatrix> inverse_bind_matrices; /**< Optional; if empty, computed from rest pose. */
 };
 
 /** @brief Translation or scale keyframe for procedural animation building. */
@@ -94,7 +94,7 @@ struct AnimationStats {
  *        and per-entity reusable SamplingJob contexts & scratch buffers.
  *
  * @note Thread-safety: all mutating and evaluation methods run on the
- *       simulation thread only. Independent across MetaEngine instances.
+ *       simulation thread only. Independent across SkollaEngine instances.
  */
 class AnimationSystem {
 public:
@@ -125,7 +125,7 @@ public:
      * @brief Overrides inverse-bind matrices for a skeleton, given in emitted
      *        bone order (count must equal skeleton_bone_count()).
      */
-    bool set_inverse_bind_matrices(uint32_t skeleton_id, const MetaBoneMatrix* matrices,
+    bool set_inverse_bind_matrices(uint32_t skeleton_id, const SkollaBoneMatrix* matrices,
                                    uint32_t count);
 
     /**
@@ -207,7 +207,7 @@ public:
     void set_rig_offset(uint32_t rig, uint32_t offset) noexcept;
 
     /** @brief Evaluates every queued rig, on several threads when worthwhile. */
-    void evaluate_rigs(MetaBoneMatrix* bones);
+    void evaluate_rigs(SkollaBoneMatrix* bones);
 
     /**
      * @brief Evaluates a single SkinnedMesh, appending its matrices to `out_bones`.
@@ -215,7 +215,7 @@ public:
      * @return true if valid bone matrices were appended, false otherwise.
      */
     bool evaluate_entity(entt::entity entity, const SkinnedMesh& skinned,
-                         std::vector<MetaBoneMatrix>& out_bones,
+                         std::vector<SkollaBoneMatrix>& out_bones,
                          uint32_t& out_bone_offset, uint32_t& out_bone_count);
 
     /** @brief Releases cached sampling contexts for a destroyed/unskinned entity. */
@@ -226,6 +226,6 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace meta::animation
+} // namespace skolla::animation
 
-#endif /* META_ENGINE_ANIMATION_ANIMATION_SYSTEM_H */
+#endif /* SKOLLA_ENGINE_ANIMATION_ANIMATION_SYSTEM_H */

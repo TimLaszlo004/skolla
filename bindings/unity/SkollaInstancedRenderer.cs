@@ -1,7 +1,7 @@
-// MetaInstancedRenderer.cs
+// SkollaInstancedRenderer.cs
 //
-// Zero-GC GPU-side renderer consuming pre-grouped MetaRenderBatch slices
-// straight from MetaFrameSnapshot. Supports multi-primitive .glb visuals and
+// Zero-GC GPU-side renderer consuming pre-grouped SkollaRenderBatch slices
+// straight from SkollaFrameSnapshot. Supports multi-primitive .glb visuals and
 // per-instance tint_rgba color/flash overrides.
 
 using System;
@@ -14,7 +14,7 @@ using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
     /// <summary>
     /// Burst-compiled parallel TRS -> float4x4 packer with RH->LH conversion.
@@ -26,7 +26,7 @@ namespace MetaEngine
     {
         [NativeDisableUnsafePtrRestriction]
         [ReadOnly]
-        public MetaRenderTransform* Transforms;
+        public SkollaRenderTransform* Transforms;
 
         [NativeDisableUnsafePtrRestriction]
         [WriteOnly]
@@ -34,7 +34,7 @@ namespace MetaEngine
 
         public void Execute(int i)
         {
-            MetaRenderTransform t = Transforms[i];
+            SkollaRenderTransform t = Transforms[i];
             // Engine canonical space is Right-Handed Y-Up; Unity is Left-Handed Y-Up.
             // Mirror across Z: pos(x, y, -z), quat(-x, -y, z, w), scale(x, y, z).
             float3 pos = new float3(t.px, t.py, -t.pz);
@@ -44,7 +44,7 @@ namespace MetaEngine
         }
     }
 
-    public sealed class MetaInstancedRenderer : IDisposable
+    public sealed class SkollaInstancedRenderer : IDisposable
     {
         private static readonly int s_baseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int s_emissionColorId = Shader.PropertyToID("_EmissionColor");
@@ -52,7 +52,7 @@ namespace MetaEngine
         private const int kMaxInstancesPerCall = 1023;
         private const int kParallelBatchSize = 64;
 
-        private readonly Dictionary<uint, MetaMeshPart[]> _visuals = new Dictionary<uint, MetaMeshPart[]>();
+        private readonly Dictionary<uint, SkollaMeshPart[]> _visuals = new Dictionary<uint, SkollaMeshPart[]>();
         private readonly List<NativeArray<Matrix4x4>> _matrixPools = new List<NativeArray<Matrix4x4>>();
         private readonly List<JobHandle> _jobHandles = new List<JobHandle>();
 
@@ -71,10 +71,10 @@ namespace MetaEngine
             Color baseCol = material != null && material.HasProperty(s_baseColorId)
                 ? material.GetColor(s_baseColorId)
                 : Color.white;
-            _visuals[assetId] = new[] { new MetaMeshPart(mesh, material, baseCol, Color.black, false) };
+            _visuals[assetId] = new[] { new SkollaMeshPart(mesh, material, baseCol, Color.black, false) };
         }
 
-        public void SetVisual(uint assetId, MetaMeshPart[] parts)
+        public void SetVisual(uint assetId, SkollaMeshPart[] parts)
         {
             if (parts == null || parts.Length == 0)
             {
@@ -149,7 +149,7 @@ namespace MetaEngine
         /// <summary>
         /// Packs and renders every active batch in the snapshot (zero steady-state GC).
         /// </summary>
-        public unsafe void Render(ref MetaFrameSnapshot snapshot)
+        public unsafe void Render(ref SkollaFrameSnapshot snapshot)
         {
             DrawnInstances = 0;
             DrawCalls = 0;
@@ -167,7 +167,7 @@ namespace MetaEngine
             int activeSlot = 0;
             for (uint b = 0; b < snapshot.batch_count; ++b)
             {
-                MetaRenderBatch batch = snapshot.batches[b];
+                SkollaRenderBatch batch = snapshot.batches[b];
                 if (batch.transform_count == 0 || !_visuals.ContainsKey(batch.asset_id))
                 {
                     continue;
@@ -198,7 +198,7 @@ namespace MetaEngine
             activeSlot = 0;
             for (uint b = 0; b < snapshot.batch_count; ++b)
             {
-                MetaRenderBatch batch = snapshot.batches[b];
+                SkollaRenderBatch batch = snapshot.batches[b];
                 if (batch.transform_count == 0 || !_visuals.TryGetValue(batch.asset_id, out var parts))
                 {
                     continue;
@@ -208,8 +208,8 @@ namespace MetaEngine
                 NativeArray<Matrix4x4> matrices = _matrixPools[activeSlot];
                 activeSlot++;
 
-                bool castShadows = (batch.flags & (uint)MetaRenderFlags.CastShadows) != 0;
-                MetaRenderTransform* trsPtr = snapshot.transforms + batch.transform_offset;
+                bool castShadows = (batch.flags & (uint)SkollaRenderFlags.CastShadows) != 0;
+                SkollaRenderTransform* trsPtr = snapshot.transforms + batch.transform_offset;
 
                 bool hasAnyTint = false;
                 for (int i = 0; i < count; ++i)

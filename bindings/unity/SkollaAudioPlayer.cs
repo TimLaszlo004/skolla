@@ -1,8 +1,8 @@
-// MetaAudioPlayer.cs
+// SkollaAudioPlayer.cs
 //
-// Generic audio host binding for Meta-Engine audio commands (AUDIO_PLAY,
+// Generic audio host binding for Skolla audio commands (AUDIO_PLAY,
 // AUDIO_CONTROL, AUDIO_BUS_VOLUME). Decodes .wav assets registered via
-// META_CMD_REGISTER_ASSET directly into AudioClips and mixes Master / Music /
+// SKOLLA_CMD_REGISTER_ASSET directly into AudioClips and mixes Master / Music /
 // SFX / UI buses across a pooled AudioSource bank.
 
 using System;
@@ -10,9 +10,9 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public sealed class MetaAudioPlayer : IDisposable
+    public sealed class SkollaAudioPlayer : IDisposable
     {
         private const int kVoicePoolSize = 32;
         private const int kBusCount = 4;
@@ -25,7 +25,7 @@ namespace MetaEngine
             public float BaseVolume = 1f;
         }
 
-        private readonly MetaHost _host;
+        private readonly SkollaHost _host;
         private readonly string _projectRoot;
         private readonly GameObject _root;
         private readonly VoiceSlot[] _pool = new VoiceSlot[kVoicePoolSize];
@@ -48,11 +48,11 @@ namespace MetaEngine
             }
         }
 
-        public MetaAudioPlayer(MetaHost host, string projectRoot, Transform parent = null)
+        public SkollaAudioPlayer(SkollaHost host, string projectRoot, Transform parent = null)
         {
             _host = host;
             _projectRoot = projectRoot;
-            _root = new GameObject("MetaAudioPool");
+            _root = new GameObject("SkollaAudioPool");
             if (parent != null) _root.transform.SetParent(parent, false);
 
             for (int i = 0; i < kVoicePoolSize; ++i)
@@ -89,7 +89,7 @@ namespace MetaEngine
             }
         }
 
-        private void OnAssetRegistered(MetaAsset asset)
+        private void OnAssetRegistered(SkollaAsset asset)
         {
             string ext = Path.GetExtension(asset.name).ToLowerInvariant();
             if (ext != ".wav")
@@ -101,7 +101,7 @@ namespace MetaEngine
                 : Path.Combine(_projectRoot, asset.name);
             if (!TryLoadWav(path, asset.name, out AudioClip clip))
             {
-                Debug.LogWarning($"MetaAudioPlayer: cannot load WAV '{path}'");
+                Debug.LogWarning($"SkollaAudioPlayer: cannot load WAV '{path}'");
                 return;
             }
             if (_clips.TryGetValue(asset.id, out AudioClip prev))
@@ -122,11 +122,11 @@ namespace MetaEngine
 
         private float EffectiveBusGain(uint bus)
         {
-            if (_busMuted[MetaAudioBus.Master]) return 0f;
+            if (_busMuted[SkollaAudioBus.Master]) return 0f;
             int b = (int)Math.Min(bus, (uint)(kBusCount - 1));
             if (_busMuted[b]) return 0f;
-            float master = _busVolumes[MetaAudioBus.Master];
-            return b == (int)MetaAudioBus.Master ? master : master * _busVolumes[b];
+            float master = _busVolumes[SkollaAudioBus.Master];
+            return b == (int)SkollaAudioBus.Master ? master : master * _busVolumes[b];
         }
 
         private void RefreshAllVolumes()
@@ -172,7 +172,7 @@ namespace MetaEngine
             return _pool[0];
         }
 
-        private void OnAudioPlay(MetaAudioPlayRequest req)
+        private void OnAudioPlay(SkollaAudioPlayRequest req)
         {
             if (!_clips.TryGetValue(req.AssetId, out AudioClip clip))
             {
@@ -186,50 +186,50 @@ namespace MetaEngine
             var src = slot.Source;
             src.Stop();
             src.clip = clip;
-            src.loop = (req.Flags & MetaAudioPlayFlags.Loop) != 0u;
+            src.loop = (req.Flags & SkollaAudioPlayFlags.Loop) != 0u;
             src.pitch = Mathf.Clamp(req.Pitch, 0.1f, 3f);
             src.volume = Mathf.Clamp01(req.Volume * EffectiveBusGain(req.Bus));
             src.Play();
         }
 
-        private void OnAudioControl(MetaAudioControlRequest req)
+        private void OnAudioControl(SkollaAudioControlRequest req)
         {
-            bool busAction = req.Action >= MetaAudioControlAction.StopBus;
+            bool busAction = req.Action >= SkollaAudioControlAction.StopBus;
             for (int i = 0; i < _pool.Length; ++i)
             {
                 var slot = _pool[i];
                 bool match = busAction
-                    ? (slot.Bus == req.TargetId || req.TargetId == MetaAudioBus.Master)
+                    ? (slot.Bus == req.TargetId || req.TargetId == SkollaAudioBus.Master)
                     : (req.TargetId != 0u && slot.VoiceId == req.TargetId);
                 if (!match) continue;
 
                 switch (req.Action)
                 {
-                    case MetaAudioControlAction.Stop:
-                    case MetaAudioControlAction.StopBus:
+                    case SkollaAudioControlAction.Stop:
+                    case SkollaAudioControlAction.StopBus:
                         slot.Source.Stop();
                         slot.VoiceId = 0u;
                         break;
-                    case MetaAudioControlAction.Pause:
-                    case MetaAudioControlAction.PauseBus:
+                    case SkollaAudioControlAction.Pause:
+                    case SkollaAudioControlAction.PauseBus:
                         slot.Source.Pause();
                         break;
-                    case MetaAudioControlAction.Resume:
-                    case MetaAudioControlAction.ResumeBus:
+                    case SkollaAudioControlAction.Resume:
+                    case SkollaAudioControlAction.ResumeBus:
                         slot.Source.UnPause();
                         break;
-                    case MetaAudioControlAction.SetVolume:
+                    case SkollaAudioControlAction.SetVolume:
                         slot.BaseVolume = req.Value;
                         slot.Source.volume = Mathf.Clamp01(slot.BaseVolume * EffectiveBusGain(slot.Bus));
                         break;
-                    case MetaAudioControlAction.SetPitch:
+                    case SkollaAudioControlAction.SetPitch:
                         slot.Source.pitch = Mathf.Clamp(req.Value, 0.1f, 3f);
                         break;
                 }
             }
         }
 
-        private void OnAudioBusVolume(MetaAudioBusVolumeRequest req)
+        private void OnAudioBusVolume(SkollaAudioBusVolumeRequest req)
         {
             if (req.Bus >= kBusCount) return;
             _busVolumes[req.Bus] = Mathf.Clamp(req.Volume, 0f, 2f);

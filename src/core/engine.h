@@ -1,6 +1,6 @@
 /**
  * @file engine.h
- * @brief MetaEngine: headless simulation core owning the ECS world, input &
+ * @brief SkollaEngine: headless simulation core owning the ECS world, input &
  *        pose staging queues, hierarchy propagation, batched render flattening,
  *        and triple-buffered snapshot publishing.
  *
@@ -13,8 +13,8 @@
  *    safe concurrently with step() and push_*.
  */
 
-#ifndef META_ENGINE_CORE_ENGINE_H
-#define META_ENGINE_CORE_ENGINE_H
+#ifndef SKOLLA_ENGINE_CORE_ENGINE_H
+#define SKOLLA_ENGINE_CORE_ENGINE_H
 
 #include <atomic>
 #include <cstdint>
@@ -35,12 +35,12 @@
 #include "core/simulation_worker.h"
 #include "core/snapshot_manager.h"
 #include "ecs/components.h"
-#include "meta_engine/meta_engine_c_api.h"
+#include "skolla_engine/skolla_engine_c_api.h"
 #include "physics/physics_world.h"
 #include "ui/ui_system.h"
 #include "wasm/wasm_runtime.h"
 
-namespace meta {
+namespace skolla {
 
 /** @brief Thread-safe snapshot copy of engine diagnostic counters. */
 struct EngineStatsSnapshot {
@@ -59,31 +59,31 @@ struct EngineStatsSnapshot {
     float    last_delta_time = 0.0f;
 };
 
-class MetaEngine {
+class SkollaEngine {
 public:
-    using FixedStepCallback = std::function<void(MetaEngine&, float fixed_dt)>;
+    using FixedStepCallback = std::function<void(SkollaEngine&, float fixed_dt)>;
 
     /**
-     * @brief Constructs the engine from a validated MetaEngineConfig.
+     * @brief Constructs the engine from a validated SkollaEngineConfig.
      * @note Thread-safety: main thread only.
      */
-    explicit MetaEngine(const MetaEngineConfig& config);
+    explicit SkollaEngine(const SkollaEngineConfig& config);
 
-    ~MetaEngine();
-    MetaEngine(const MetaEngine&) = delete;
-    MetaEngine& operator=(const MetaEngine&) = delete;
+    ~SkollaEngine();
+    SkollaEngine(const SkollaEngine&) = delete;
+    SkollaEngine& operator=(const SkollaEngine&) = delete;
 
-    /** @brief Stages a batch of MetaInputEvent records into the lock-free ring. */
-    MetaResult push_input(const MetaInputEvent* events, uint32_t count) noexcept;
+    /** @brief Stages a batch of SkollaInputEvent records into the lock-free ring. */
+    SkollaResult push_input(const SkollaInputEvent* events, uint32_t count) noexcept;
 
-    /** @brief Stages a batch of 6DOF MetaPoseEvent records into the lock-free ring. */
-    MetaResult push_poses(const MetaPoseEvent* poses, uint32_t count) noexcept;
+    /** @brief Stages a batch of 6DOF SkollaPoseEvent records into the lock-free ring. */
+    SkollaResult push_poses(const SkollaPoseEvent* poses, uint32_t count) noexcept;
 
     /** @brief Advances simulation by one tick and commits to the triple buffer. */
-    MetaResult step(float delta_time);
+    SkollaResult step(float delta_time);
 
     /** @brief Acquires the latest snapshot and drains durable commands. */
-    MetaResult swap_and_poll(MetaFrameSnapshot* out);
+    SkollaResult swap_and_poll(SkollaFrameSnapshot* out);
 
     // ---- Internal C++ authoring / scene-loader API (never exposed via C-ABI) ----
 
@@ -97,39 +97,39 @@ public:
     /** @brief Detaches `child` from its parent, making it a root. */
     void detach(entt::entity child);
 
-    /** @brief Unlinks and destroys `entity` and its entire subtree, emitting META_CMD_DESTROY. */
+    /** @brief Unlinks and destroys `entity` and its entire subtree, emitting SKOLLA_CMD_DESTROY. */
     void destroy_entity(entt::entity entity);
 
     /** @brief Overwrites an entity's LocalTransform. */
     void set_local_transform(entt::entity entity, const math::TRS& trs);
 
-    /** @brief Queues META_CMD_REGISTER_ASSET on the durable command channel. */
+    /** @brief Queues SKOLLA_CMD_REGISTER_ASSET on the durable command channel. */
     void register_asset(uint32_t asset_id, std::string_view uri);
 
-    /** @brief Queues META_CMD_UNREGISTER_ASSET on the durable command channel. */
+    /** @brief Queues SKOLLA_CMD_UNREGISTER_ASSET on the durable command channel. */
     void unregister_asset(uint32_t asset_id);
 
-    /** @brief Queues META_CMD_HAPTIC on the durable command channel. */
-    void emit_haptic(uint32_t device_instance_id, MetaHapticSlot slot,
+    /** @brief Queues SKOLLA_CMD_HAPTIC on the durable command channel. */
+    void emit_haptic(uint32_t device_instance_id, SkollaHapticSlot slot,
                      float amplitude, uint32_t duration_ms);
 
-    /** @brief Queues META_CMD_AUDIO_PLAY on the durable command channel. */
-    void play_audio(uint32_t voice_id, uint32_t asset_id, MetaAudioBus bus,
+    /** @brief Queues SKOLLA_CMD_AUDIO_PLAY on the durable command channel. */
+    void play_audio(uint32_t voice_id, uint32_t asset_id, SkollaAudioBus bus,
                     uint32_t play_flags, float volume = 1.0f, float pitch = 1.0f);
 
-    /** @brief Queues META_CMD_AUDIO_CONTROL on the durable command channel. */
-    void control_audio(uint32_t voice_id_or_bus, MetaAudioControlAction action,
+    /** @brief Queues SKOLLA_CMD_AUDIO_CONTROL on the durable command channel. */
+    void control_audio(uint32_t voice_id_or_bus, SkollaAudioControlAction action,
                        float value = 0.0f);
 
-    /** @brief Queues META_CMD_AUDIO_BUS_VOLUME on the durable command channel. */
-    void set_audio_bus_volume(MetaAudioBus bus, float volume, bool muted = false);
+    /** @brief Queues SKOLLA_CMD_AUDIO_BUS_VOLUME on the durable command channel. */
+    void set_audio_bus_volume(SkollaAudioBus bus, float volume, bool muted = false);
 
-    /** @brief Queues META_CMD_HOST_ACTION (QUIT / RELOAD) on the durable command channel. */
-    void emit_host_action(MetaHostAction action);
+    /** @brief Queues SKOLLA_CMD_HOST_ACTION (QUIT / RELOAD) on the durable command channel. */
+    void emit_host_action(SkollaHostAction action);
 
     /** @brief Sets the active engine-driven camera (copied into every published snapshot). */
-    void set_camera(const MetaCameraState& camera);
-    [[nodiscard]] const MetaCameraState& camera() const noexcept { return camera_; }
+    void set_camera(const SkollaCameraState& camera);
+    [[nodiscard]] const SkollaCameraState& camera() const noexcept { return camera_; }
 
     /** @brief Sets simulation time scale (0 = paused for physics/anim/scaled dt; UI stays live). */
     void set_time_scale(float scale);
@@ -268,7 +268,7 @@ public:
     bool set_skeleton_bone_order(uint32_t skeleton_id, const std::vector<std::string>& joint_names);
 
     /** @brief Overrides inverse-bind matrices on a loaded skeleton. */
-    bool set_skeleton_inverse_bind_matrices(uint32_t skeleton_id, const MetaBoneMatrix* matrices,
+    bool set_skeleton_inverse_bind_matrices(uint32_t skeleton_id, const SkollaBoneMatrix* matrices,
                                             uint32_t count);
 
     /** @brief Unloads a skeleton handle. */
@@ -315,7 +315,7 @@ public:
 
     /**
      * @brief Resizes the virtual UI viewport and density-independent pixel ratio.
-     *        A host's META_INPUT_VIEWPORT events override this.
+     *        A host's SKOLLA_INPUT_VIEWPORT events override this.
      */
     void set_ui_viewport(int32_t width, int32_t height, float dp_ratio = 1.0f);
 
@@ -395,7 +395,7 @@ public:
         return ui_system_ ? ui_system_->focused_element_id() : std::string{};
     }
 
-    /** @brief Current MetaUIStateFlags (what META_CMD_UI_STATE reports). */
+    /** @brief Current SkollaUIStateFlags (what SKOLLA_CMD_UI_STATE reports). */
     [[nodiscard]] uint32_t ui_input_state() const noexcept {
         return ui_system_ ? ui_system_->input_state() : 0u;
     }
@@ -420,7 +420,7 @@ public:
     [[nodiscard]] const demo::DemoState& demo_state() const noexcept { return demo_state_; }
 
     /** @brief Latest poses drained during the most recent step(). */
-    [[nodiscard]] const std::vector<MetaPoseEvent>& latest_poses() const noexcept { return drained_poses_; }
+    [[nodiscard]] const std::vector<SkollaPoseEvent>& latest_poses() const noexcept { return drained_poses_; }
 
     /** @brief Race-free snapshot of diagnostic counters (safe from any thread). */
     [[nodiscard]] EngineStatsSnapshot stats() const noexcept;
@@ -456,7 +456,7 @@ private:
         uint32_t cursor = 0;
     };
 
-    MetaResult step_internal_(float delta_time);
+    SkollaResult step_internal_(float delta_time);
     void apply_viewport_events_();
     void apply_host_viewport_(int32_t& width, int32_t& height, float& dp_ratio) const noexcept;
     void ensure_physics_world_();
@@ -485,7 +485,7 @@ private:
     //  6) physics_world_ frees all Jolt bodies & releases the global ref-count.
     //  7) log_sink_ unregisters LAST (even if constructor throws).
     log::ScopedSink log_sink_;
-    // Emplaced by ~MetaEngine so member teardown logs to this engine.
+    // Emplaced by ~SkollaEngine so member teardown logs to this engine.
     std::optional<log::SinkContext> teardown_log_context_;
 
     physics::PhysicsWorldConfig                 physics_config_{};
@@ -501,15 +501,15 @@ private:
     // Reusable per-frame staging buffers (zero steady-state heap traffic:
     // batch_lookup_ and batch_buckets_ stay warm across frames and only reset
     // per-frame counts rather than freeing hash nodes).
-    std::vector<MetaInputEvent>            drained_events_;
-    std::vector<MetaPoseEvent>             drained_poses_;
-    std::vector<MetaWasmUiEvent>           drained_ui_events_;
+    std::vector<SkollaInputEvent>            drained_events_;
+    std::vector<SkollaPoseEvent>             drained_poses_;
+    std::vector<SkollaWasmUiEvent>           drained_ui_events_;
     // Events not yet seen by fixed-step WASM systems: a step can run zero or
     // several fixed ticks, and each event must reach exactly one of them.
-    std::vector<MetaInputEvent>            fixed_events_;
-    std::vector<MetaPoseEvent>             fixed_poses_;
-    std::vector<MetaWasmUiEvent>           fixed_ui_events_;
-    std::vector<MetaRenderTransform>       flatten_scratch_;
+    std::vector<SkollaInputEvent>            fixed_events_;
+    std::vector<SkollaPoseEvent>             fixed_poses_;
+    std::vector<SkollaWasmUiEvent>           fixed_ui_events_;
+    std::vector<SkollaRenderTransform>       flatten_scratch_;
     std::vector<uint32_t>                  flatten_bucket_indices_;
     std::vector<uint32_t> flatten_rigs_;  // rig index per flattened transform
     std::vector<uint32_t> batched_rigs_;  // same, in final batch order
@@ -538,7 +538,7 @@ private:
 
     std::string     project_root_;
     bool            compiled_mode_{false};
-    MetaCameraState camera_{};
+    SkollaCameraState camera_{};
     float           time_scale_{1.0f};
 
     // Window size last reported by the host; overrides scene and API viewports.
@@ -549,7 +549,7 @@ private:
     };
     std::optional<HostViewport> host_viewport_;
 
-    // UI state the host was last told about (META_CMD_UI_STATE / UI_VIEWPORT).
+    // UI state the host was last told about (SKOLLA_CMD_UI_STATE / UI_VIEWPORT).
     uint32_t announced_ui_state_{0};
     uint32_t announced_ui_width_{0};
     uint32_t announced_ui_height_{0};
@@ -559,10 +559,10 @@ private:
     // stats_, and log_sink_ are all still alive.
     std::unique_ptr<ui::UiSystem> ui_system_;
 
-    // Declared LAST so ~MetaEngine() always stops & joins it FIRST.
+    // Declared LAST so ~SkollaEngine() always stops & joins it FIRST.
     SimulationWorker sim_worker_;
 };
 
-} // namespace meta
+} // namespace skolla
 
-#endif /* META_ENGINE_CORE_ENGINE_H */
+#endif /* SKOLLA_ENGINE_CORE_ENGINE_H */

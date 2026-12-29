@@ -13,10 +13,10 @@
 #include <mutex>
 #include <vector>
 
-namespace meta::log {
+namespace skolla::log {
 
 struct Sink {
-    MetaLogCallback callback = nullptr;
+    SkollaLogCallback callback = nullptr;
     void*           user_data = nullptr;
     uint32_t        refcount = 0; // ScopedSinks sharing this pair
     uint32_t        running = 0;  // callback invocations in progress
@@ -30,7 +30,7 @@ std::vector<std::shared_ptr<Sink>> g_sinks;
 
 // The callbacks the current thread is inside, linked through stack frames.
 struct ActiveCall {
-    MetaLogCallback   callback;
+    SkollaLogCallback   callback;
     void*             user_data;
     const Sink*       sink; // null for emit_to() with an explicit callback
     const ActiveCall* outer;
@@ -42,7 +42,7 @@ thread_local const SinkContext* t_context = nullptr;
 
 thread_local bool t_errors_as_warnings = false;
 
-bool inside_callback(MetaLogCallback callback, void* user_data) noexcept {
+bool inside_callback(SkollaLogCallback callback, void* user_data) noexcept {
     for (const ActiveCall* call = t_active_call; call != nullptr; call = call->outer) {
         if (call->callback == callback && call->user_data == user_data) {
             return true;
@@ -51,7 +51,7 @@ bool inside_callback(MetaLogCallback callback, void* user_data) noexcept {
     return false;
 }
 
-void invoke(MetaLogCallback callback, void* user_data, const Sink* sink, MetaLogLevel level,
+void invoke(SkollaLogCallback callback, void* user_data, const Sink* sink, SkollaLogLevel level,
             const char* message) noexcept {
     const ActiveCall call{callback, user_data, sink, t_active_call};
     t_active_call = &call;
@@ -79,7 +79,7 @@ struct SinkRouting {
 
 namespace {
 
-void dispatch(MetaLogLevel level, const char* message) noexcept {
+void dispatch(SkollaLogLevel level, const char* message) noexcept {
     std::shared_ptr<Sink> sink;
     {
         std::lock_guard<std::mutex> lock(g_sink_mutex);
@@ -100,26 +100,26 @@ void dispatch(MetaLogLevel level, const char* message) noexcept {
     g_call_finished.notify_all();
 }
 
-const char* level_tag(MetaLogLevel level) noexcept {
+const char* level_tag(SkollaLogLevel level) noexcept {
     switch (level) {
-    case META_LOG_LEVEL_INFO:  return "info";
-    case META_LOG_LEVEL_WARN:  return "warn";
-    case META_LOG_LEVEL_ERROR: return "error";
+    case SKOLLA_LOG_LEVEL_INFO:  return "info";
+    case SKOLLA_LOG_LEVEL_WARN:  return "warn";
+    case SKOLLA_LOG_LEVEL_ERROR: return "error";
     default:                   return "log";
     }
 }
 
-void format_message(char* out, size_t out_size, MetaLogLevel level, const char* file,
+void format_message(char* out, size_t out_size, SkollaLogLevel level, const char* file,
                     int line, const char* fmt, va_list args) noexcept {
     char payload[512];
     std::vsnprintf(payload, sizeof(payload), fmt, args);
-    std::snprintf(out, out_size, "[meta-engine][%s] %s:%d: %s",
+    std::snprintf(out, out_size, "[skolla][%s] %s:%d: %s",
                   level_tag(level), file ? file : "?", line, payload);
 }
 
 } // namespace
 
-ScopedSink::ScopedSink(MetaLogCallback callback, void* user_data) noexcept {
+ScopedSink::ScopedSink(SkollaLogCallback callback, void* user_data) noexcept {
     if (callback == nullptr) {
         return;
     }
@@ -176,9 +176,9 @@ ErrorsAsWarnings::~ErrorsAsWarnings() {
     t_errors_as_warnings = previous_;
 }
 
-void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) noexcept {
-    if (t_errors_as_warnings && level == META_LOG_LEVEL_ERROR) {
-        level = META_LOG_LEVEL_WARN;
+void emit(SkollaLogLevel level, const char* file, int line, const char* fmt, ...) noexcept {
+    if (t_errors_as_warnings && level == SKOLLA_LOG_LEVEL_ERROR) {
+        level = SKOLLA_LOG_LEVEL_WARN;
     }
     char formatted[640];
     va_list args;
@@ -188,7 +188,7 @@ void emit(MetaLogLevel level, const char* file, int line, const char* fmt, ...) 
     dispatch(level, formatted);
 }
 
-void emit_to(MetaLogCallback callback, void* user_data, MetaLogLevel level,
+void emit_to(SkollaLogCallback callback, void* user_data, SkollaLogLevel level,
              const char* file, int line, const char* fmt, ...) noexcept {
     char formatted[640];
     va_list args;
@@ -205,4 +205,4 @@ void emit_to(MetaLogCallback callback, void* user_data, MetaLogLevel level,
     }
 }
 
-} // namespace meta::log
+} // namespace skolla::log

@@ -9,12 +9,12 @@
  *                                     - optional Jolt capacities (default 16384
  *                                       65536 20480). Raise pairs/contacts for big
  *                                       piles; each contact costs about 1 KB.
- *   asset <id> <name>                  - declares a host asset (META_CMD_REGISTER_ASSET).
+ *   asset <id> <name>                  - declares a host asset (SKOLLA_CMD_REGISTER_ASSET).
  *   wasm_system <path> [name <n>] [priority <p>] [after <dep>] [before <dep>]
  *                                     - loads a .wasm (or .aot in Compiled Mode)
  *                                       gameplay system relative to the scene directory.
  *   wasm_graph <path>                  - optional precalculated component-dependency
- *                                       graph file (defaults to meta_systems.graph
+ *                                       graph file (defaults to skolla_systems.graph
  *                                       beside the scene when present).
  *   skeleton <name> <path> [bones]     - loads a binary .ozz skeleton relative to scene dir;
  *                                       `bones` is a text file of joint names (one per
@@ -45,19 +45,19 @@
  *                                       fast bodies) requires `body dynamic`.
  *
  * Transactional safety: the entire file is parsed and validated before any
- * assets or entities are committed into MetaEngine. A malformed line aborts
+ * assets or entities are committed into SkollaEngine. A malformed line aborts
  * cleanly with zero partial state left behind.
  */
 
-#ifndef META_ENGINE_CORE_SCENE_LOADER_H
-#define META_ENGINE_CORE_SCENE_LOADER_H
+#ifndef SKOLLA_ENGINE_CORE_SCENE_LOADER_H
+#define SKOLLA_ENGINE_CORE_SCENE_LOADER_H
 
 #include <cstdint>
 #include <string>
 
-namespace meta {
+namespace skolla {
 
-class MetaEngine;
+class SkollaEngine;
 
 namespace scene {
 
@@ -66,9 +66,9 @@ namespace scene {
  * @return Number of entities created, or 0 on missing/malformed file.
  * @note Thread-safety: main/authoring thread only.
  */
-uint32_t load_scene_file(MetaEngine& engine, const std::string& path);
+uint32_t load_scene_file(SkollaEngine& engine, const std::string& path);
 
 } // namespace scene
-} // namespace meta
+} // namespace skolla
 
-#endif /* META_ENGINE_CORE_SCENE_LOADER_H */
+#endif /* SKOLLA_ENGINE_CORE_SCENE_LOADER_H */

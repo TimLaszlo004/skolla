@@ -11,8 +11,8 @@
  *    zero coordinate conversion needed inside the physics boundary).
  */
 
-#ifndef META_ENGINE_PHYSICS_PHYSICS_WORLD_H
-#define META_ENGINE_PHYSICS_PHYSICS_WORLD_H
+#ifndef SKOLLA_ENGINE_PHYSICS_PHYSICS_WORLD_H
+#define SKOLLA_ENGINE_PHYSICS_PHYSICS_WORLD_H
 
 #include <cstdint>
 #include <memory>
@@ -21,7 +21,7 @@
 
 #include "core/math.h"
 
-namespace meta::physics {
+namespace skolla::physics {
 
 /** @brief Tuning parameters for a PhysicsWorld instance. */
 struct PhysicsWorldConfig {
@@ -174,6 +174,6 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace meta::physics
+} // namespace skolla::physics
 
-#endif /* META_ENGINE_PHYSICS_PHYSICS_WORLD_H */
+#endif /* SKOLLA_ENGINE_PHYSICS_PHYSICS_WORLD_H */

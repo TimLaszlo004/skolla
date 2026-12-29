@@ -47,11 +47,11 @@
 #include <Jolt/RegisterTypes.h>
 
 #include "core/log.h"
-#include "core/simulation_worker.h" // META_HAS_THREADS
+#include "core/simulation_worker.h" // SKOLLA_HAS_THREADS
 #include "ecs/components.h"
 #include "ecs/hierarchy.h"
 
-namespace meta::physics {
+namespace skolla::physics {
 
 namespace {
 
@@ -61,24 +61,24 @@ namespace {
 std::mutex g_jolt_init_mutex;
 uint32_t g_jolt_ref_count = 0u;
 
-void meta_jolt_trace(const char* fmt, ...) {
+void skolla_jolt_trace(const char* fmt, ...) {
     char buf[512];
     va_list args;
     va_start(args, fmt);
     std::vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    META_LOG_INFO("[jolt] %s", buf);
+    SKOLLA_LOG_INFO("[jolt] %s", buf);
 }
 
 #ifdef JPH_ENABLE_ASSERTS
-bool meta_jolt_assert_failed(const char* expr, const char* msg, const char* file, JPH::uint line) {
+bool skolla_jolt_assert_failed(const char* expr, const char* msg, const char* file, JPH::uint line) {
     // Jolt asserts when an Update runs out of pair/contact space, but also
     // returns that as an error which step() reports. Trapping here would kill
     // the host process in Debug builds.
     if (std::strcmp(expr, "errors == EPhysicsUpdateError::None") == 0) {
         return false;
     }
-    META_LOG_ERROR("[jolt assert] %s:%u: (%s) %s", file, static_cast<unsigned>(line), expr,
+    SKOLLA_LOG_ERROR("[jolt assert] %s:%u: (%s) %s", file, static_cast<unsigned>(line), expr,
                    msg != nullptr ? msg : "");
     return true;
 }
@@ -91,9 +91,9 @@ public:
         std::lock_guard<std::mutex> lock(g_jolt_init_mutex);
         if (g_jolt_ref_count == 0u) {
             JPH::RegisterDefaultAllocator();
-            JPH::Trace = &meta_jolt_trace;
+            JPH::Trace = &skolla_jolt_trace;
 #ifdef JPH_ENABLE_ASSERTS
-            JPH::AssertFailed = &meta_jolt_assert_failed;
+            JPH::AssertFailed = &skolla_jolt_assert_failed;
 #endif
             JPH::Factory::sInstance = new JPH::Factory();
             JPH::RegisterTypes();
@@ -132,7 +132,7 @@ constexpr JPH::BroadPhaseLayer kMoving(1);
 constexpr JPH::uint kNumLayers = 2;
 } // namespace bp_layers
 
-class MetaObjectLayerPairFilter final : public JPH::ObjectLayerPairFilter {
+class SkollaObjectLayerPairFilter final : public JPH::ObjectLayerPairFilter {
 public:
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
         switch (a) {
@@ -146,9 +146,9 @@ public:
     }
 };
 
-class MetaBroadPhaseLayerInterface final : public JPH::BroadPhaseLayerInterface {
+class SkollaBroadPhaseLayerInterface final : public JPH::BroadPhaseLayerInterface {
 public:
-    MetaBroadPhaseLayerInterface() {
+    SkollaBroadPhaseLayerInterface() {
         object_to_bp_[layers::kNonMoving] = bp_layers::kNonMoving;
         object_to_bp_[layers::kMoving] = bp_layers::kMoving;
     }
@@ -173,7 +173,7 @@ private:
     JPH::BroadPhaseLayer object_to_bp_[layers::kNumLayers];
 };
 
-class MetaObjectVsBroadPhaseLayerFilter final : public JPH::ObjectVsBroadPhaseLayerFilter {
+class SkollaObjectVsBroadPhaseLayerFilter final : public JPH::ObjectVsBroadPhaseLayerFilter {
 public:
     bool ShouldCollide(JPH::ObjectLayer obj_layer, JPH::BroadPhaseLayer bp_layer) const override {
         switch (obj_layer) {
@@ -187,7 +187,7 @@ public:
     }
 };
 
-class MetaContactListener final : public JPH::ContactListener {
+class SkollaContactListener final : public JPH::ContactListener {
 public:
     void OnContactAdded(const JPH::Body& /*b1*/, const JPH::Body& /*b2*/,
                         const JPH::ContactManifold& /*manifold*/,
@@ -214,7 +214,7 @@ public:
  * @brief Records the bodies that fall asleep during an Update, whose final pose
  *        still has to reach the ECS. Called from job threads.
  */
-class MetaSleepListener final : public JPH::BodyActivationListener {
+class SkollaSleepListener final : public JPH::BodyActivationListener {
 public:
     void OnBodyActivated(const JPH::BodyID& /*id*/, JPH::uint64 /*user_data*/) override {}
 
@@ -233,7 +233,7 @@ public:
  * @brief Set on carried bodies only. A carried body shares its carrier's group
  *        ID, so that pair never collides (the body would push its own parent).
  */
-class MetaCarrierGroupFilter final : public JPH::GroupFilter {
+class SkollaCarrierGroupFilter final : public JPH::GroupFilter {
 public:
     bool CanCollide(const JPH::CollisionGroup& a, const JPH::CollisionGroup& b) const override {
         return a.GetGroupID() != b.GetGroupID();
@@ -424,9 +424,9 @@ inline JPH::CollisionGroup::GroupID group_id(entt::entity owner) noexcept {
  * @brief Pre-allocated stack temp allocator with graceful heap fallback and
  *        fallback counter so tests can prove zero steady-state temp overflows.
  */
-class MetaTempAllocator final : public JPH::TempAllocator {
+class SkollaTempAllocator final : public JPH::TempAllocator {
 public:
-    explicit MetaTempAllocator(size_t size_bytes) : primary_(size_bytes) {}
+    explicit SkollaTempAllocator(size_t size_bytes) : primary_(size_bytes) {}
 
     void* Allocate(JPH::uint size) override {
         if (size == 0u) {
@@ -490,14 +490,14 @@ struct PhysicsWorld::Impl {
     // Declared first: global Jolt types outlive PhysicsSystem, TempAllocator, and JobSystem.
     JoltGlobalGuard global_guard;
 
-    MetaBroadPhaseLayerInterface      bp_layer_interface;
-    MetaObjectVsBroadPhaseLayerFilter obj_vs_bp_filter;
-    MetaObjectLayerPairFilter         obj_vs_obj_filter;
-    MetaContactListener               contact_listener;
-    MetaSleepListener                 sleep_listener;
-    JPH::Ref<MetaCarrierGroupFilter>  carrier_filter{new MetaCarrierGroupFilter()};
+    SkollaBroadPhaseLayerInterface      bp_layer_interface;
+    SkollaObjectVsBroadPhaseLayerFilter obj_vs_bp_filter;
+    SkollaObjectLayerPairFilter         obj_vs_obj_filter;
+    SkollaContactListener               contact_listener;
+    SkollaSleepListener                 sleep_listener;
+    JPH::Ref<SkollaCarrierGroupFilter>  carrier_filter{new SkollaCarrierGroupFilter()};
 
-    std::unique_ptr<MetaTempAllocator>      temp_allocator;
+    std::unique_ptr<SkollaTempAllocator>      temp_allocator;
     std::unique_ptr<JPH::JobSystem>         job_system;
     JPH::PhysicsSystem                      physics_system;
 
@@ -528,9 +528,9 @@ struct PhysicsWorld::Impl {
         const uint64_t temp_bytes = std::max<uint64_t>(
             cfg.temp_allocator_bytes,
             kTempBaseBytes + kTempBytesPerContact * cfg.max_contact_constraints);
-        temp_allocator = std::make_unique<MetaTempAllocator>(static_cast<size_t>(temp_bytes));
+        temp_allocator = std::make_unique<SkollaTempAllocator>(static_cast<size_t>(temp_bytes));
 
-        const uint32_t hw = META_HAS_THREADS ? std::thread::hardware_concurrency() : 1u;
+        const uint32_t hw = SKOLLA_HAS_THREADS ? std::thread::hardware_concurrency() : 1u;
         const uint32_t max_workers = (hw > 1u) ? (hw - 1u) : 0u;
         const uint32_t workers = std::min(cfg.worker_threads, max_workers);
         if (workers == 0u) {
@@ -624,7 +624,7 @@ uint32_t PhysicsWorld::sync_spawns(entt::registry& registry, entt::entity only) 
 
             if (!math::is_finite(world) || !math::is_finite(rb.linear_velocity) ||
                 !math::is_finite(rb.angular_velocity) || !math::is_finite(col.half_extents)) {
-                META_LOG_ERROR("physics: non-finite spawn state for entity %u; body not created",
+                SKOLLA_LOG_ERROR("physics: non-finite spawn state for entity %u; body not created",
                                static_cast<uint32_t>(entt::to_integral(e)));
                 // An invalid handle stops the spawn being retried every step.
                 registry.emplace<PhysicsBodyHandle>(e);
@@ -678,7 +678,7 @@ uint32_t PhysicsWorld::sync_spawns(entt::registry& registry, entt::entity only) 
             const JPH::Body* body = bi.CreateBody(settings);
             if (body == nullptr) {
                 if (!impl_->capacity_warned) { // retried every step: log only once
-                    META_LOG_ERROR("physics: failed to create Jolt body for entity %u (max_bodies reached?)",
+                    SKOLLA_LOG_ERROR("physics: failed to create Jolt body for entity %u (max_bodies reached?)",
                                    static_cast<uint32_t>(entt::to_integral(e)));
                     impl_->capacity_warned = true;
                 }
@@ -900,14 +900,14 @@ void PhysicsWorld::update_compounds(entt::registry& registry, bool parts_may_hav
             const math::TRS pose = part_pose(registry, e, owner, impl_->chain);
             const auto& part_col = registry.get<const Collider>(e);
             if (!math::is_finite(pose) || !math::is_finite(part_col.half_extents)) {
-                META_LOG_ERROR("physics: non-finite collider on entity %u left out of its body",
+                SKOLLA_LOG_ERROR("physics: non-finite collider on entity %u left out of its body",
                                static_cast<uint32_t>(entt::to_integral(e)));
                 part->index = 0u;
                 continue;
             }
             if (!impl_->material_warned && (part_col.friction != col->friction ||
                                             part_col.restitution != col->restitution)) {
-                META_LOG_WARN("physics: entity %u: friction and restitution of a child collider "
+                SKOLLA_LOG_WARN("physics: entity %u: friction and restitution of a child collider "
                               "are ignored, its Dynamic parent's apply",
                               static_cast<uint32_t>(entt::to_integral(e)));
                 impl_->material_warned = true;
@@ -928,7 +928,7 @@ void PhysicsWorld::update_compounds(entt::registry& registry, bool parts_may_hav
         if (count > 0u) {
             const JPH::ShapeSettings::ShapeResult result = settings.Create();
             if (result.HasError()) {
-                META_LOG_ERROR("physics: compound shape of entity %u failed: %s",
+                SKOLLA_LOG_ERROR("physics: compound shape of entity %u failed: %s",
                                static_cast<uint32_t>(entt::to_integral(owner)),
                                result.GetError().c_str());
                 continue;
@@ -949,7 +949,7 @@ void PhysicsWorld::apply_pose_changes(entt::registry& registry, bool all_static)
         handle.synced_position = world.position;
         handle.synced_rotation = world.rotation;
         if (!math::is_finite(world)) {
-            META_LOG_WARN("physics: ignored non-finite transform on entity %u",
+            SKOLLA_LOG_WARN("physics: ignored non-finite transform on entity %u",
                           static_cast<uint32_t>(entt::to_integral(e)));
             return;
         }
@@ -1046,7 +1046,7 @@ void PhysicsWorld::step(float fixed_dt) {
         impl_->temp_allocator.get(), impl_->job_system.get());
     if (err != JPH::EPhysicsUpdateError::None) {
         if (impl_->capacity_errors % kCapacityWarningInterval == 0u) {
-            META_LOG_WARN("physics: out of contact space (Jolt error flags 0x%x): bodies will "
+            SKOLLA_LOG_WARN("physics: out of contact space (Jolt error flags 0x%x): bodies will "
                           "interpenetrate. Raise max_body_pairs (%u) / max_contact_constraints (%u) "
                           "with the physics_limits scene directive",
                           static_cast<uint32_t>(err), impl_->max_body_pairs,
@@ -1113,7 +1113,7 @@ void PhysicsWorld::sync_to_ecs(entt::registry& registry) {
         read_back(active[i]);
     }
 
-    const MetaSleepListener& sleep = impl_->sleep_listener;
+    const SkollaSleepListener& sleep = impl_->sleep_listener;
     const size_t slept = sleep.count.load(std::memory_order_relaxed);
     if (slept <= sleep.ids.size()) {
         for (size_t i = 0; i < slept; ++i) {
@@ -1229,4 +1229,4 @@ PhysicsStats PhysicsWorld::stats() const noexcept {
     return s;
 }
 
-} // namespace meta::physics
+} // namespace skolla::physics

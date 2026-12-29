@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generates all 3D glTF 2.0 (.glb) assets (including an embedded PNG floor tile
-texture) and procedural .wav music & SFX for the Vampire Survivors meta-engine
+texture) and procedural .wav music & SFX for the Vampire Survivors skolla
 demo. Zero external Python packages required (stdlib only).
 """
 
@@ -379,7 +379,7 @@ def write_glb(path, parts, materials, png_textures=None):
         bin_buf.append(0)
 
     gltf = {
-        "asset": {"version": "2.0", "generator": "MetaEngine Asset Generator"},
+        "asset": {"version": "2.0", "generator": "SkollaEngine Asset Generator"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0}],

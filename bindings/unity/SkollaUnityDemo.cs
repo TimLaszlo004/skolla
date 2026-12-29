@@ -1,7 +1,7 @@
-// MetaUnityDemo.cs
+// SkollaUnityDemo.cs
 //
-// Pure generic Meta-Engine host runner for Unity (ZERO game-specific code).
-// Boots MetaHost against StreamingAssets/meta_scene.txt, resolves .glb 3D
+// Pure generic Skolla host runner for Unity (ZERO game-specific code).
+// Boots SkollaHost against StreamingAssets/skolla_scene.txt, resolves .glb 3D
 // models, .wav audio, and RmlUi overlays strictly from C-ABI commands, applies
 // the engine-driven camera, forwards raw input, and provides an optional
 // toggleable (F3) performance stats overlay.
@@ -12,25 +12,25 @@ using System.IO;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
     [RequireComponent(typeof(Camera))]
-    public sealed class MetaUnityDemo : MonoBehaviour
+    public sealed class SkollaUnityDemo : MonoBehaviour
     {
         [Tooltip("Toggle the generic host performance stats overlay (also F3 at runtime).")]
         public bool ShowPerformanceStats = true;
 
-        private MetaHost _host;
+        private SkollaHost _host;
         private string _projectRoot;
-        private MetaInstancedRenderer _renderer;
-        private MetaUIRenderer _ui;
-        private MetaAudioPlayer _audio;
+        private SkollaInstancedRenderer _renderer;
+        private SkollaUIRenderer _ui;
+        private SkollaAudioPlayer _audio;
         private Camera _camera;
         private bool _reloadRequested;
 
         // Cached loaded .glb visuals by URI so reloads reuse GPU meshes/materials.
-        private readonly Dictionary<string, MetaMeshPart[]> _meshCache =
-            new Dictionary<string, MetaMeshPart[]>();
+        private readonly Dictionary<string, SkollaMeshPart[]> _meshCache =
+            new Dictionary<string, SkollaMeshPart[]>();
         private readonly List<UnityEngine.Object> _owned = new List<UnityEngine.Object>();
 
         // Performance stat accumulators (host-side instrumentation only).
@@ -45,7 +45,7 @@ namespace MetaEngine
         private void Start()
         {
             _camera = GetComponent<Camera>();
-            _renderer = new MetaInstancedRenderer();
+            _renderer = new SkollaInstancedRenderer();
             _renderer.SetWorldBounds(new Bounds(Vector3.zero, new Vector3(400f, 300f, 400f)));
             _projectRoot = Application.streamingAssetsPath;
             CreateHost();
@@ -57,15 +57,15 @@ namespace MetaEngine
             _audio?.Dispose();
             _host?.Dispose();
 
-            _host = new MetaHost(_projectRoot, compiledMode: false);
+            _host = new SkollaHost(_projectRoot, compiledMode: false);
             _host.OnAssetRegistered += OnAssetRegistered;
             _host.OnAssetUnregistered += id => _renderer.RemoveVisual(id);
             _host.OnHostAction += OnHostAction;
 
-            _ui = new MetaUIRenderer(_host, _projectRoot);
-            _audio = new MetaAudioPlayer(_host, _projectRoot, transform);
+            _ui = new SkollaUIRenderer(_host, _projectRoot);
+            _audio = new SkollaAudioPlayer(_host, _projectRoot, transform);
 
-            Debug.Log($"[MetaHost] engine created (ABI v{MetaAbi.Version}), root: {_projectRoot}");
+            Debug.Log($"[SkollaHost] engine created (ABI v{SkollaAbi.Version}), root: {_projectRoot}");
         }
 
         private void OnDestroy()
@@ -82,22 +82,22 @@ namespace MetaEngine
             _meshCache.Clear();
         }
 
-        private void OnAssetRegistered(MetaAsset asset)
+        private void OnAssetRegistered(SkollaAsset asset)
         {
             string ext = Path.GetExtension(asset.name).ToLowerInvariant();
             if (ext != ".glb")
             {
-                return; // .png/.jpg handled by MetaUIRenderer; .wav handled by MetaAudioPlayer
+                return; // .png/.jpg handled by SkollaUIRenderer; .wav handled by SkollaAudioPlayer
             }
 
-            if (!_meshCache.TryGetValue(asset.name, out MetaMeshPart[] parts))
+            if (!_meshCache.TryGetValue(asset.name, out SkollaMeshPart[] parts))
             {
                 string fullPath = Path.IsPathRooted(asset.name)
                     ? asset.name
                     : Path.Combine(_projectRoot, asset.name);
-                if (!MetaGlbLoader.TryLoad(fullPath, _owned, out parts))
+                if (!SkollaGlbLoader.TryLoad(fullPath, _owned, out parts))
                 {
-                    Debug.LogWarning($"[MetaHost] failed to load 3D asset '{fullPath}' (id {asset.id})");
+                    Debug.LogWarning($"[SkollaHost] failed to load 3D asset '{fullPath}' (id {asset.id})");
                     return;
                 }
                 _meshCache[asset.name] = parts;
@@ -107,7 +107,7 @@ namespace MetaEngine
 
         private void OnHostAction(uint action)
         {
-            if (action == MetaHostAction.Quit)
+            if (action == SkollaHostAction.Quit)
             {
 #if UNITY_EDITOR
                 UnityEditor.EditorApplication.isPlaying = false;
@@ -115,7 +115,7 @@ namespace MetaEngine
                 Application.Quit();
 #endif
             }
-            else if (action == MetaHostAction.Reload)
+            else if (action == SkollaHostAction.Reload)
             {
                 _reloadRequested = true;
             }
@@ -162,9 +162,9 @@ namespace MetaEngine
             }
         }
 
-        private void ApplyEngineCamera(ref MetaCameraState cam)
+        private void ApplyEngineCamera(ref SkollaCameraState cam)
         {
-            if ((cam.flags & MetaCameraFlags.Active) == 0u || _camera == null)
+            if ((cam.flags & SkollaCameraFlags.Active) == 0u || _camera == null)
             {
                 return;
             }
@@ -174,7 +174,7 @@ namespace MetaEngine
                 new Vector3(cam.px, cam.py, -cam.pz),
                 new Quaternion(-cam.qx, -cam.qy, cam.qz, cam.qw));
 
-            bool ortho = (cam.flags & MetaCameraFlags.Orthographic) != 0u;
+            bool ortho = (cam.flags & SkollaCameraFlags.Orthographic) != 0u;
             _camera.orthographic = ortho;
             if (ortho)
             {
@@ -219,7 +219,7 @@ namespace MetaEngine
             float x = 12f, y = Screen.height - h - 72f; // clear of a bottom HUD strip
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _statBoxStyle);
             GUI.Label(new Rect(x + 8, y + 6, w - 16, 18),
-                $"META-ENGINE v{MetaAbi.Version} (Unity)  [F3 Stats]", _statTextStyle);
+                $"SKOLLA v{SkollaAbi.Version} (Unity)  [F3 Stats]", _statTextStyle);
             GUI.Label(new Rect(x + 8, y + 24, w - 16, 18),
                 $"FPS: {_fps:0.0} ({_frameMs:0.00} ms) | Frame: {_host.FrameIndex}", _statTextStyle);
             GUI.Label(new Rect(x + 8, y + 42, w - 16, 18),

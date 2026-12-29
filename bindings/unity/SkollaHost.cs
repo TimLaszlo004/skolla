@@ -1,14 +1,14 @@
-// MetaHost.cs
+// SkollaHost.cs
 //
 // Host-side half of the architecture: owns the native engine lifecycle,
 // validates ABI struct sizes at startup, routes native logs to Unity's
 // console, forwards batched input & 6DOF poses, steps the simulation, polls
 // the single per-frame snapshot, and drains durable lifecycle/haptic commands.
 //
-// One MetaHost is one engine instance. To add a project at runtime, create
+// One SkollaHost is one engine instance. To add a project at runtime, create
 // another (LoadAsync keeps the running ones rendering meanwhile) and call
 // Frame() on each. Asset ids and render handles are per instance, so give each
-// host its own MetaInstancedRenderer.
+// host its own SkollaInstancedRenderer.
 
 using System;
 using System.Collections.Concurrent;
@@ -20,10 +20,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
     /// <summary>Host bookkeeping for one REGISTER_ASSET command.</summary>
-    public sealed class MetaAsset
+    public sealed class SkollaAsset
     {
         public uint id;
         public string name;
@@ -31,7 +31,7 @@ namespace MetaEngine
     }
 
     /// <summary>An engine-generated UI texture (RGBA8, premultiplied, top row first).</summary>
-    public sealed class MetaUITexture
+    public sealed class SkollaUITexture
     {
         public uint id;
         public int width;
@@ -39,15 +39,15 @@ namespace MetaEngine
         public byte[] rgba;
     }
 
-    /// <summary>Decoded haptic request emitted by META_CMD_HAPTIC.</summary>
-    public readonly struct MetaHapticRequest
+    /// <summary>Decoded haptic request emitted by SKOLLA_CMD_HAPTIC.</summary>
+    public readonly struct SkollaHapticRequest
     {
         public readonly uint DeviceInstanceId;
         public readonly uint Slot;
         public readonly float Amplitude;
         public readonly uint DurationMs;
 
-        public MetaHapticRequest(uint deviceInstanceId, uint slot, float amplitude, uint durationMs)
+        public SkollaHapticRequest(uint deviceInstanceId, uint slot, float amplitude, uint durationMs)
         {
             DeviceInstanceId = deviceInstanceId;
             Slot = slot;
@@ -56,8 +56,8 @@ namespace MetaEngine
         }
     }
 
-    /// <summary>Decoded audio play request emitted by META_CMD_AUDIO_PLAY.</summary>
-    public readonly struct MetaAudioPlayRequest
+    /// <summary>Decoded audio play request emitted by SKOLLA_CMD_AUDIO_PLAY.</summary>
+    public readonly struct SkollaAudioPlayRequest
     {
         public readonly uint VoiceId;
         public readonly uint AssetId;
@@ -66,7 +66,7 @@ namespace MetaEngine
         public readonly float Volume;
         public readonly float Pitch;
 
-        public MetaAudioPlayRequest(uint voiceId, uint assetId, uint bus, uint flags,
+        public SkollaAudioPlayRequest(uint voiceId, uint assetId, uint bus, uint flags,
                                     float volume, float pitch)
         {
             VoiceId = voiceId;
@@ -78,14 +78,14 @@ namespace MetaEngine
         }
     }
 
-    /// <summary>Decoded audio control request emitted by META_CMD_AUDIO_CONTROL.</summary>
-    public readonly struct MetaAudioControlRequest
+    /// <summary>Decoded audio control request emitted by SKOLLA_CMD_AUDIO_CONTROL.</summary>
+    public readonly struct SkollaAudioControlRequest
     {
         public readonly uint TargetId;
         public readonly uint Action;
         public readonly float Value;
 
-        public MetaAudioControlRequest(uint targetId, uint action, float value)
+        public SkollaAudioControlRequest(uint targetId, uint action, float value)
         {
             TargetId = targetId;
             Action = action;
@@ -93,14 +93,14 @@ namespace MetaEngine
         }
     }
 
-    /// <summary>Decoded audio bus volume request emitted by META_CMD_AUDIO_BUS_VOLUME.</summary>
-    public readonly struct MetaAudioBusVolumeRequest
+    /// <summary>Decoded audio bus volume request emitted by SKOLLA_CMD_AUDIO_BUS_VOLUME.</summary>
+    public readonly struct SkollaAudioBusVolumeRequest
     {
         public readonly uint Bus;
         public readonly float Volume;
         public readonly bool Muted;
 
-        public MetaAudioBusVolumeRequest(uint bus, float volume, bool muted)
+        public SkollaAudioBusVolumeRequest(uint bus, float volume, bool muted)
         {
             Bus = bus;
             Volume = volume;
@@ -108,23 +108,23 @@ namespace MetaEngine
         }
     }
 
-    public sealed class MetaHost : IDisposable
+    public sealed class SkollaHost : IDisposable
     {
         private IntPtr _engine = IntPtr.Zero;
         private readonly bool _asyncSimThread;
-        private readonly MetaInputEvent[] _inputScratch = new MetaInputEvent[256];
-        private MetaInputForwarder _input; // created by the first Frame(), on the main thread
+        private readonly SkollaInputEvent[] _inputScratch = new SkollaInputEvent[256];
+        private SkollaInputForwarder _input; // created by the first Frame(), on the main thread
 
         /// <summary>Forward Unity input in Frame() (off for hosts that push their own).</summary>
         public bool ForwardInput { get; set; } = true;
 
         // Keep delegate alive in a static field so the GC never collects the
-        // native function pointer passed into MetaEngineConfig.
-        private static readonly MetaLogCallback s_logDelegate = OnNativeLog;
+        // native function pointer passed into SkollaEngineConfig.
+        private static readonly SkollaLogCallback s_logDelegate = OnNativeLog;
 
         // log_user_data is an id into this table: it tells instances apart.
-        private static readonly ConcurrentDictionary<int, MetaHost> s_hosts =
-            new ConcurrentDictionary<int, MetaHost>();
+        private static readonly ConcurrentDictionary<int, SkollaHost> s_hosts =
+            new ConcurrentDictionary<int, SkollaHost>();
         private static int s_lastId;
         private readonly int _id;
         private int _errorCount;
@@ -138,10 +138,10 @@ namespace MetaEngine
         /// <summary>Error-level messages from this instance so far.</summary>
         public int ErrorCount => Volatile.Read(ref _errorCount);
 
-        public MetaFrameSnapshot Snapshot;
+        public SkollaFrameSnapshot Snapshot;
         public bool HasSnapshot { get; private set; }
 
-        public readonly Dictionary<uint, MetaAsset> Assets = new Dictionary<uint, MetaAsset>();
+        public readonly Dictionary<uint, SkollaAsset> Assets = new Dictionary<uint, SkollaAsset>();
         public uint InstancesAlive { get; private set; }
         public uint CommandsProcessed { get; private set; }
         public uint InputsForwarded { get; private set; }
@@ -153,49 +153,49 @@ namespace MetaEngine
         public float LastStepMs { get; private set; }
         public float LastPollMs { get; private set; }
 
-        public event Action<MetaAsset> OnAssetRegistered;
+        public event Action<SkollaAsset> OnAssetRegistered;
         public event Action<uint> OnAssetUnregistered;
-        public event Action<MetaHapticRequest> OnHaptic;
-        public event Action<MetaUITexture> OnUITextureCreated;
+        public event Action<SkollaHapticRequest> OnHaptic;
+        public event Action<SkollaUITexture> OnUITextureCreated;
         public event Action<uint> OnUITextureReleased;
-        public event Action<MetaAudioPlayRequest> OnAudioPlay;
-        public event Action<MetaAudioControlRequest> OnAudioControl;
-        public event Action<MetaAudioBusVolumeRequest> OnAudioBusVolume;
+        public event Action<SkollaAudioPlayRequest> OnAudioPlay;
+        public event Action<SkollaAudioControlRequest> OnAudioControl;
+        public event Action<SkollaAudioBusVolumeRequest> OnAudioBusVolume;
         public event Action<uint> OnHostAction;
 
-        public readonly Dictionary<uint, MetaUITexture> UITextures = new Dictionary<uint, MetaUITexture>();
+        public readonly Dictionary<uint, SkollaUITexture> UITextures = new Dictionary<uint, SkollaUITexture>();
         public Vector2Int UIViewport { get; private set; }
         public float UIScale { get; private set; } = 1f;
         private uint _uiState;
 
         // For camera controls etc.: the engine itself never withholds input.
-        public bool IsPointerOverUI => (_uiState & MetaUIStateFlags.PointerOver) != 0;
-        public bool IsTextFieldFocused => (_uiState & MetaUIStateFlags.TextFocus) != 0;
-        public bool IsMenuFocused => (_uiState & MetaUIStateFlags.NavFocus) != 0;
+        public bool IsPointerOverUI => (_uiState & SkollaUIStateFlags.PointerOver) != 0;
+        public bool IsTextFieldFocused => (_uiState & SkollaUIStateFlags.TextFocus) != 0;
+        public bool IsMenuFocused => (_uiState & SkollaUIStateFlags.NavFocus) != 0;
 
         private Vector2Int _sentViewport;
 
-        [AOT.MonoPInvokeCallback(typeof(MetaLogCallback))]
+        [AOT.MonoPInvokeCallback(typeof(SkollaLogCallback))]
         private static void OnNativeLog(uint level, IntPtr messageUtf8, IntPtr userData)
         {
             // Runs on whichever thread is in the engine, including a loader thread.
             string msg = messageUtf8 != IntPtr.Zero
                 ? Marshal.PtrToStringUTF8(messageUtf8)
                 : "(null native log message)";
-            if (s_hosts.TryGetValue(userData.ToInt32(), out MetaHost host))
+            if (s_hosts.TryGetValue(userData.ToInt32(), out SkollaHost host))
             {
                 msg = $"[{host.Name}] {msg}";
-                if ((MetaLogLevel)level == MetaLogLevel.Error)
+                if ((SkollaLogLevel)level == SkollaLogLevel.Error)
                 {
                     Interlocked.Increment(ref host._errorCount);
                 }
             }
-            switch ((MetaLogLevel)level)
+            switch ((SkollaLogLevel)level)
             {
-                case MetaLogLevel.Error:
+                case SkollaLogLevel.Error:
                     Debug.LogError(msg);
                     break;
-                case MetaLogLevel.Warn:
+                case SkollaLogLevel.Warn:
                     Debug.LogWarning(msg);
                     break;
                 default:
@@ -206,23 +206,23 @@ namespace MetaEngine
 
         private static unsafe void ValidateAbiSizes()
         {
-            if (sizeof(MetaRenderTransform) != 64 ||
-                sizeof(MetaCameraState) != 48 ||
-                sizeof(MetaRenderBatch) != 16 ||
-                sizeof(MetaBoneMatrix) != 64 ||
-                sizeof(MetaUIVertex) != 20 ||
-                sizeof(MetaUIDrawCommand) != 28 ||
-                sizeof(MetaCommand) != 16 ||
-                sizeof(MetaInputEvent) != 32 ||
-                sizeof(MetaPoseEvent) != 48 ||
-                sizeof(MetaFrameSnapshot) != 8 * sizeof(void*) + 96)
+            if (sizeof(SkollaRenderTransform) != 64 ||
+                sizeof(SkollaCameraState) != 48 ||
+                sizeof(SkollaRenderBatch) != 16 ||
+                sizeof(SkollaBoneMatrix) != 64 ||
+                sizeof(SkollaUIVertex) != 20 ||
+                sizeof(SkollaUIDrawCommand) != 28 ||
+                sizeof(SkollaCommand) != 16 ||
+                sizeof(SkollaInputEvent) != 32 ||
+                sizeof(SkollaPoseEvent) != 48 ||
+                sizeof(SkollaFrameSnapshot) != 8 * sizeof(void*) + 96)
             {
                 throw new InvalidOperationException(
-                    "MetaEngine C# struct layout does not match native C-ABI v3.");
+                    "SkollaEngine C# struct layout does not match native C-ABI v3.");
             }
         }
 
-        public MetaHost(string projectRoot, bool compiledMode, bool asyncSimThread = false)
+        public SkollaHost(string projectRoot, bool compiledMode, bool asyncSimThread = false)
         {
             ValidateAbiSizes();
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -245,27 +245,27 @@ namespace MetaEngine
                     Marshal.Copy(utf8, 0, rootPtr, utf8.Length);
                 }
 
-                var cfg = new MetaEngineConfig
+                var cfg = new SkollaEngineConfig
                 {
-                    abi_version = MetaAbi.Version,
-                    struct_size = (uint)Marshal.SizeOf<MetaEngineConfig>(),
+                    abi_version = SkollaAbi.Version,
+                    struct_size = (uint)Marshal.SizeOf<SkollaEngineConfig>(),
                     project_root_path = rootPtr,
                     is_compiled_mode = compiledMode ? 1u : 0u,
-                    flags = asyncSimThread ? (uint)MetaEngineConfigFlags.AsyncSimThread : 0u,
+                    flags = asyncSimThread ? (uint)SkollaEngineConfigFlags.AsyncSimThread : 0u,
                     log_callback = Marshal.GetFunctionPointerForDelegate(s_logDelegate),
                     log_user_data = (IntPtr)_id,
                 };
 
-                _engine = MetaNative.meta_engine_create(ref cfg);
+                _engine = SkollaNative.skolla_engine_create(ref cfg);
                 if (_engine == IntPtr.Zero)
                 {
                     throw new InvalidOperationException(
-                        "meta_engine_create failed (ABI mismatch or missing native plugin).");
+                        "skolla_engine_create failed (ABI mismatch or missing native plugin).");
                 }
                 // A missing scene is only a native warning, but for a host
                 // asking for a project it is a failure too.
                 LoadFailed = ErrorCount > 0 ||
-                    (hasRoot && !File.Exists(Path.Combine(projectRoot, "meta_scene.txt")));
+                    (hasRoot && !File.Exists(Path.Combine(projectRoot, "skolla_scene.txt")));
             }
             finally
             {
@@ -284,13 +284,13 @@ namespace MetaEngine
         /// Creates a host on a worker thread. Await it on the main thread, check
         /// LoadFailed, then call Frame() on it like on any other host.
         /// </summary>
-        public static Task<MetaHost> LoadAsync(string projectRoot, bool compiledMode,
+        public static Task<SkollaHost> LoadAsync(string projectRoot, bool compiledMode,
                                                bool asyncSimThread = false)
         {
 #if UNITY_WEBGL && !UNITY_EDITOR
-            return Task.FromResult(new MetaHost(projectRoot, compiledMode, asyncSimThread));
+            return Task.FromResult(new SkollaHost(projectRoot, compiledMode, asyncSimThread));
 #else
-            return Task.Run(() => new MetaHost(projectRoot, compiledMode, asyncSimThread));
+            return Task.Run(() => new SkollaHost(projectRoot, compiledMode, asyncSimThread));
 #endif
         }
 
@@ -300,7 +300,7 @@ namespace MetaEngine
             _input = null;
             if (_engine != IntPtr.Zero)
             {
-                MetaNative.meta_engine_destroy(_engine);
+                SkollaNative.skolla_engine_destroy(_engine);
                 _engine = IntPtr.Zero;
                 HasSnapshot = false;
                 s_hosts.TryRemove(_id, out _); // no more callbacks after destroy
@@ -308,7 +308,7 @@ namespace MetaEngine
         }
 
         /// <summary>Debug helper: copies one transform out of the active snapshot.</summary>
-        public bool TryGetTransform(uint index, out MetaRenderTransform t)
+        public bool TryGetTransform(uint index, out SkollaRenderTransform t)
         {
             unsafe
             {
@@ -323,17 +323,17 @@ namespace MetaEngine
         }
 
         /// <summary>Pushes a batch of 6DOF XR poses (already converted to canonical RH Y-up).</summary>
-        public unsafe MetaResult PushPoses(ReadOnlySpan<MetaPoseEvent> poses)
+        public unsafe SkollaResult PushPoses(ReadOnlySpan<SkollaPoseEvent> poses)
         {
             if (_engine == IntPtr.Zero || poses.Length == 0)
             {
-                return MetaResult.Ok;
+                return SkollaResult.Ok;
             }
-            fixed (MetaPoseEvent* ptr = poses)
+            fixed (SkollaPoseEvent* ptr = poses)
             {
-                var res = MetaNative.meta_engine_push_poses(
-                    _engine, ptr, (uint)poses.Length, (uint)sizeof(MetaPoseEvent));
-                if (res == MetaResult.Ok)
+                var res = SkollaNative.skolla_engine_push_poses(
+                    _engine, ptr, (uint)poses.Length, (uint)sizeof(SkollaPoseEvent));
+                if (res == SkollaResult.Ok)
                 {
                     PosesForwarded += (uint)poses.Length;
                 }
@@ -356,15 +356,15 @@ namespace MetaEngine
             if (!_asyncSimThread)
             {
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                MetaNative.meta_engine_step(_engine, deltaTime);
+                SkollaNative.skolla_engine_step(_engine, deltaTime);
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 LastStepMs = (float)((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             }
             long p0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            var pollRes = MetaNative.meta_engine_swap_and_poll(_engine, ref Snapshot);
+            var pollRes = SkollaNative.skolla_engine_swap_and_poll(_engine, ref Snapshot);
             long p1 = System.Diagnostics.Stopwatch.GetTimestamp();
             LastPollMs = (float)((p1 - p0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
-            if (pollRes == MetaResult.Ok)
+            if (pollRes == SkollaResult.Ok)
             {
                 HasSnapshot = true;
                 ProcessCommands();
@@ -378,13 +378,13 @@ namespace MetaEngine
             {
                 return;
             }
-            var ev = new MetaInputEvent
+            var ev = new SkollaInputEvent
             {
-                device_type = MetaInputDevice.Viewport,
+                device_type = SkollaInputDevice.Viewport,
                 analog_x = size.x,
                 analog_y = size.y,
             };
-            if (MetaNative.meta_engine_push_input(_engine, &ev, 1, (uint)sizeof(MetaInputEvent)) == MetaResult.Ok)
+            if (SkollaNative.skolla_engine_push_input(_engine, &ev, 1, (uint)sizeof(SkollaInputEvent)) == SkollaResult.Ok)
             {
                 _sentViewport = size; // otherwise retried next frame
             }
@@ -392,15 +392,15 @@ namespace MetaEngine
 
         private unsafe void ForwardUnityInput()
         {
-            _input ??= new MetaInputForwarder();
-            List<MetaInputEvent> events = _input.Collect();
+            _input ??= new SkollaInputForwarder();
+            List<SkollaInputEvent> events = _input.Collect();
             for (int start = 0; start < events.Count; start += _inputScratch.Length)
             {
                 int count = Math.Min(events.Count - start, _inputScratch.Length);
                 events.CopyTo(start, _inputScratch, 0, count);
-                fixed (MetaInputEvent* ptr = _inputScratch)
+                fixed (SkollaInputEvent* ptr = _inputScratch)
                 {
-                    MetaNative.meta_engine_push_input(_engine, ptr, (uint)count, (uint)sizeof(MetaInputEvent));
+                    SkollaNative.skolla_engine_push_input(_engine, ptr, (uint)count, (uint)sizeof(SkollaInputEvent));
                 }
                 InputsForwarded += (uint)count;
             }
@@ -411,7 +411,7 @@ namespace MetaEngine
         {
             if (arena == null || offset >= arenaSize)
             {
-                Debug.LogError($"MetaHost: invalid string_arena offset {offset} (size {arenaSize})");
+                Debug.LogError($"SkollaHost: invalid string_arena offset {offset} (size {arenaSize})");
                 return string.Empty;
             }
             uint len = 0;
@@ -437,49 +437,49 @@ namespace MetaEngine
                 {
                     switch (cmd.type)
                     {
-                        case MetaCommandType.RegisterAsset:
+                        case SkollaCommandType.RegisterAsset:
                         {
                             string name = ReadArenaString(Snapshot.string_arena,
                                                           Snapshot.string_arena_size,
                                                           cmd.payload);
-                            var asset = new MetaAsset { id = cmd.handle_id, name = name };
+                            var asset = new SkollaAsset { id = cmd.handle_id, name = name };
                             Assets[cmd.handle_id] = asset;
                             OnAssetRegistered?.Invoke(asset);
                             break;
                         }
-                        case MetaCommandType.UnregisterAsset:
+                        case SkollaCommandType.UnregisterAsset:
                             Assets.Remove(cmd.handle_id);
                             OnAssetUnregistered?.Invoke(cmd.handle_id);
                             break;
-                        case MetaCommandType.Instantiate:
+                        case SkollaCommandType.Instantiate:
                             InstancesAlive++;
                             break;
-                        case MetaCommandType.Destroy:
+                        case SkollaCommandType.Destroy:
                             if (InstancesAlive > 0)
                             {
                                 InstancesAlive--;
                             }
                             break;
-                        case MetaCommandType.Haptic:
+                        case SkollaCommandType.Haptic:
                         {
                             uint slot = cmd.secondary_id >> 16;
                             float amplitude = (cmd.secondary_id & 0xFFFFu) / 65535.0f;
-                            OnHaptic?.Invoke(new MetaHapticRequest(cmd.handle_id, slot, amplitude, cmd.payload));
+                            OnHaptic?.Invoke(new SkollaHapticRequest(cmd.handle_id, slot, amplitude, cmd.payload));
                             break;
                         }
-                        case MetaCommandType.CreateTexture:
+                        case SkollaCommandType.CreateTexture:
                         {
                             int width = (int)(cmd.secondary_id >> 16);
                             int height = (int)(cmd.secondary_id & 0xFFFFu);
                             long bytes = 4L * width * height;
                             if (cmd.payload + bytes > Snapshot.string_arena_size)
                             {
-                                Debug.LogError($"MetaHost: texture {cmd.handle_id} exceeds the arena");
+                                Debug.LogError($"SkollaHost: texture {cmd.handle_id} exceeds the arena");
                                 break;
                             }
                             var pixels = new byte[bytes];
                             Marshal.Copy((IntPtr)(Snapshot.string_arena + cmd.payload), pixels, 0, (int)bytes);
-                            var texture = new MetaUITexture
+                            var texture = new SkollaUITexture
                             {
                                 id = cmd.handle_id, width = width, height = height, rgba = pixels,
                             };
@@ -487,40 +487,40 @@ namespace MetaEngine
                             OnUITextureCreated?.Invoke(texture);
                             break;
                         }
-                        case MetaCommandType.ReleaseTexture:
+                        case SkollaCommandType.ReleaseTexture:
                             UITextures.Remove(cmd.handle_id);
                             OnUITextureReleased?.Invoke(cmd.handle_id);
                             break;
-                        case MetaCommandType.UiViewport:
+                        case SkollaCommandType.UiViewport:
                             UIViewport = new Vector2Int((int)cmd.handle_id, (int)cmd.secondary_id);
                             UIScale = cmd.payload / 1000f;
                             break;
-                        case MetaCommandType.UiState:
+                        case SkollaCommandType.UiState:
                             _uiState = cmd.handle_id;
                             break;
-                        case MetaCommandType.AudioPlay:
+                        case SkollaCommandType.AudioPlay:
                         {
                             uint bus = cmd.payload >> 28;
                             uint pflags = (cmd.payload >> 24) & 0xFu;
                             float pitch = ((cmd.payload >> 16) & 0xFFu) / 100.0f;
                             float volume = (cmd.payload & 0xFFFFu) / 65535.0f;
-                            OnAudioPlay?.Invoke(new MetaAudioPlayRequest(
+                            OnAudioPlay?.Invoke(new SkollaAudioPlayRequest(
                                 cmd.handle_id, cmd.secondary_id, bus, pflags, volume, pitch));
                             break;
                         }
-                        case MetaCommandType.AudioControl:
-                            OnAudioControl?.Invoke(new MetaAudioControlRequest(
+                        case SkollaCommandType.AudioControl:
+                            OnAudioControl?.Invoke(new SkollaAudioControlRequest(
                                 cmd.handle_id, cmd.secondary_id, cmd.payload / 1000.0f));
                             break;
-                        case MetaCommandType.AudioBusVolume:
-                            OnAudioBusVolume?.Invoke(new MetaAudioBusVolumeRequest(
+                        case SkollaCommandType.AudioBusVolume:
+                            OnAudioBusVolume?.Invoke(new SkollaAudioBusVolumeRequest(
                                 cmd.handle_id, cmd.payload / 1000.0f, cmd.secondary_id != 0u));
                             break;
-                        case MetaCommandType.HostAction:
+                        case SkollaCommandType.HostAction:
                             OnHostAction?.Invoke(cmd.handle_id);
                             break;
                         default:
-                            Debug.LogWarning($"MetaHost: unknown command type {cmd.type}");
+                            Debug.LogWarning($"SkollaHost: unknown command type {cmd.type}");
                             break;
                     }
                 }

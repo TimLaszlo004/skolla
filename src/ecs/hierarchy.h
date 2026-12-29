@@ -7,8 +7,8 @@
  * integrity and reject cycles.
  */
 
-#ifndef META_ENGINE_ECS_HIERARCHY_H
-#define META_ENGINE_ECS_HIERARCHY_H
+#ifndef SKOLLA_ENGINE_ECS_HIERARCHY_H
+#define SKOLLA_ENGINE_ECS_HIERARCHY_H
 
 #include <vector>
 
@@ -16,7 +16,7 @@
 
 #include "core/math.h"
 
-namespace meta::hierarchy {
+namespace skolla::hierarchy {
 
 /**
  * @brief Attaches `child` under `parent` (child becomes parent's first child).
@@ -135,6 +135,6 @@ void build_render_poses(entt::registry& registry, float alpha,
 void sync_subtree_teleport(entt::registry& registry, entt::entity root,
                            std::vector<entt::entity>& traversal_scratch);
 
-} // namespace meta::hierarchy
+} // namespace skolla::hierarchy
 
-#endif /* META_ENGINE_ECS_HIERARCHY_H */
+#endif /* SKOLLA_ENGINE_ECS_HIERARCHY_H */

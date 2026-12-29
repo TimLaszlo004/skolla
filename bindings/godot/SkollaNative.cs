@@ -1,9 +1,9 @@
-// MetaNative.cs (Godot 4.x C# binding)
+// SkollaNative.cs (Godot 4.x C# binding)
 //
-// C# mirror of the public C-ABI v3 (meta_engine_c_api.h, meta_input_event.h,
-// meta_pose_event.h) and the six P/Invoke entry points.
+// C# mirror of the public C-ABI v3 (skolla_engine_c_api.h, skolla_input_event.h,
+// skolla_pose_event.h) and the six P/Invoke entry points.
 //
-// Godot uses Right-Handed Y-up (-Z forward) natively — matching the Meta-Engine
+// Godot uses Right-Handed Y-up (-Z forward) natively — matching the Skolla
 // canonical coordinate system with zero handedness conversion required.
 
 using System;
@@ -12,14 +12,14 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using Godot;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public static class MetaAbi
+    public static class SkollaAbi
     {
         public const uint Version = 3u;
     }
 
-    public enum MetaResult : int
+    public enum SkollaResult : int
     {
         Ok = 0,
         ErrInvalidArgument = -1,
@@ -29,7 +29,7 @@ namespace MetaEngine
         ErrInternal = -5,
     }
 
-    public enum MetaLogLevel : uint
+    public enum SkollaLogLevel : uint
     {
         Info = 0,
         Warn = 1,
@@ -37,17 +37,17 @@ namespace MetaEngine
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void MetaLogCallback(uint level, IntPtr messageUtf8, IntPtr userData);
+    public delegate void SkollaLogCallback(uint level, IntPtr messageUtf8, IntPtr userData);
 
     [Flags]
-    public enum MetaEngineConfigFlags : uint
+    public enum SkollaEngineConfigFlags : uint
     {
         None = 0,
         AsyncSimThread = 1u << 0,
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct MetaEngineConfig
+    public struct SkollaEngineConfig
     {
         public uint abi_version;
         public uint struct_size;
@@ -59,7 +59,7 @@ namespace MetaEngine
     }
 
     [Flags]
-    public enum MetaRenderFlags : uint
+    public enum SkollaRenderFlags : uint
     {
         None = 0,
         Visible = 1u << 0,
@@ -69,7 +69,7 @@ namespace MetaEngine
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct MetaRenderTransform
+    public struct SkollaRenderTransform
     {
         public float px, py, pz;
         public float qx, qy, qz, qw;
@@ -82,7 +82,7 @@ namespace MetaEngine
         public uint tint_rgba;
     }
 
-    public static class MetaCameraFlags
+    public static class SkollaCameraFlags
     {
         public const uint None = 0u;
         public const uint Active = 1u << 0;
@@ -90,7 +90,7 @@ namespace MetaEngine
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct MetaCameraState
+    public struct SkollaCameraState
     {
         public float px, py, pz;
         public float fov_y_deg;
@@ -102,7 +102,7 @@ namespace MetaEngine
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct MetaRenderBatch
+    public struct SkollaRenderBatch
     {
         public uint asset_id;
         public uint transform_offset;
@@ -111,13 +111,13 @@ namespace MetaEngine
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct MetaBoneMatrix
+    public unsafe struct SkollaBoneMatrix
     {
         public fixed float m[16];
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct MetaUIVertex
+    public struct SkollaUIVertex
     {
         public float x, y;
         public uint rgba;
@@ -125,7 +125,7 @@ namespace MetaEngine
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct MetaUIDrawCommand
+    public struct SkollaUIDrawCommand
     {
         public uint index_offset;
         public uint index_count;
@@ -133,7 +133,7 @@ namespace MetaEngine
         public int scissor_x, scissor_y, scissor_w, scissor_h;
     }
 
-    public static class MetaCommandType
+    public static class SkollaCommandType
     {
         public const uint RegisterAsset = 1;
         public const uint UnregisterAsset = 2;
@@ -150,7 +150,7 @@ namespace MetaEngine
         public const uint HostAction = 13;
     }
 
-    public static class MetaAudioBus
+    public static class SkollaAudioBus
     {
         public const uint Master = 0;
         public const uint Music = 1;
@@ -158,14 +158,14 @@ namespace MetaEngine
         public const uint Ui = 3;
     }
 
-    public static class MetaAudioPlayFlags
+    public static class SkollaAudioPlayFlags
     {
         public const uint None = 0u;
         public const uint Loop = 1u << 0;
         public const uint Spatial = 1u << 1;
     }
 
-    public static class MetaAudioControlAction
+    public static class SkollaAudioControlAction
     {
         public const uint Stop = 0;
         public const uint Pause = 1;
@@ -177,34 +177,34 @@ namespace MetaEngine
         public const uint ResumeBus = 7;
     }
 
-    public static class MetaHostAction
+    public static class SkollaHostAction
     {
         public const uint Quit = 1;
         public const uint Reload = 2;
     }
 
-    public static class MetaUIStateFlags
+    public static class SkollaUIStateFlags
     {
         public const uint PointerOver = 1u << 0;
         public const uint TextFocus = 1u << 1;
         public const uint NavFocus = 1u << 2;
     }
 
-    public static class MetaInputModifier
+    public static class SkollaInputModifier
     {
         public const uint Shift = 1u << 0;
         public const uint Ctrl = 1u << 1;
         public const uint Alt = 1u << 2;
-        public const uint Meta = 1u << 3;
+        public const uint Skolla = 1u << 3;
     }
 
-    public static class MetaMouseMotion
+    public static class SkollaMouseMotion
     {
         public const uint Absolute = 0;
         public const uint Relative = 1;
     }
 
-    public static class MetaGamepadAxis
+    public static class SkollaGamepadAxis
     {
         public const uint LeftStick = 0;
         public const uint RightStick = 1;
@@ -212,7 +212,7 @@ namespace MetaEngine
         public const uint RightTrigger = 3;
     }
 
-    public static class MetaInputDevice
+    public static class SkollaInputDevice
     {
         public const uint Keyboard = 1;
         public const uint Mouse = 2;
@@ -223,7 +223,7 @@ namespace MetaEngine
         public const uint Viewport = 7;
     }
 
-    public static class MetaInputAction
+    public static class SkollaInputAction
     {
         public const uint Release = 0;
         public const uint Press = 1;
@@ -233,7 +233,7 @@ namespace MetaEngine
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct MetaCommand
+    public struct SkollaCommand
     {
         public uint type;
         public uint handle_id;
@@ -242,7 +242,7 @@ namespace MetaEngine
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct MetaInputEvent
+    public struct SkollaInputEvent
     {
         public uint device_type;
         public uint code;
@@ -255,7 +255,7 @@ namespace MetaEngine
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct MetaPoseEvent
+    public struct SkollaPoseEvent
     {
         public uint device_instance_id;
         public uint pose_slot;
@@ -267,18 +267,18 @@ namespace MetaEngine
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct MetaFrameSnapshot
+    public unsafe struct SkollaFrameSnapshot
     {
-        public MetaRenderTransform* transforms;
-        public MetaRenderBatch* batches;
-        public MetaBoneMatrix* bone_matrices;
-        public MetaUIVertex* ui_vertices;
+        public SkollaRenderTransform* transforms;
+        public SkollaRenderBatch* batches;
+        public SkollaBoneMatrix* bone_matrices;
+        public SkollaUIVertex* ui_vertices;
         public uint* ui_indices;
-        public MetaUIDrawCommand* ui_commands;
-        public MetaCommand* commands;
+        public SkollaUIDrawCommand* ui_commands;
+        public SkollaCommand* commands;
         public byte* string_arena;
 
-        public MetaCameraState camera;
+        public SkollaCameraState camera;
 
         public ulong frame_index;
 
@@ -294,25 +294,25 @@ namespace MetaEngine
         public uint reserved0;
     }
 
-    internal static unsafe class MetaNative
+    internal static unsafe class SkollaNative
     {
-        private const string Lib = "meta_engine";
+        private const string Lib = "skolla_engine";
         private static bool s_resolverInstalled;
 
         internal static void EnsureLibraryResolver()
         {
             if (s_resolverInstalled) return;
             s_resolverInstalled = true;
-            NativeLibrary.SetDllImportResolver(typeof(MetaNative).Assembly, ResolveNativeLib);
+            NativeLibrary.SetDllImportResolver(typeof(SkollaNative).Assembly, ResolveNativeLib);
         }
 
         private static IntPtr ResolveNativeLib(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
         {
             if (libraryName != Lib) return IntPtr.Zero;
 
-            string fileName = OperatingSystem.IsWindows() ? "meta_engine.dll"
-                            : OperatingSystem.IsMacOS() ? "libmeta_engine.dylib"
-                            : "libmeta_engine.so";
+            string fileName = OperatingSystem.IsWindows() ? "skolla_engine.dll"
+                            : OperatingSystem.IsMacOS() ? "libskolla_engine.dylib"
+                            : "libskolla_engine.so";
 
             string[] candidates =
             {
@@ -333,24 +333,24 @@ namespace MetaEngine
         }
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern IntPtr meta_engine_create(ref MetaEngineConfig config);
+        internal static extern IntPtr skolla_engine_create(ref SkollaEngineConfig config);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern void meta_engine_destroy(IntPtr engine);
+        internal static extern void skolla_engine_destroy(IntPtr engine);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern MetaResult meta_engine_push_input(
-            IntPtr engine, MetaInputEvent* input_events, uint count, uint event_stride);
+        internal static extern SkollaResult skolla_engine_push_input(
+            IntPtr engine, SkollaInputEvent* input_events, uint count, uint event_stride);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern MetaResult meta_engine_push_poses(
-            IntPtr engine, MetaPoseEvent* pose_events, uint count, uint event_stride);
+        internal static extern SkollaResult skolla_engine_push_poses(
+            IntPtr engine, SkollaPoseEvent* pose_events, uint count, uint event_stride);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern MetaResult meta_engine_step(IntPtr engine, float delta_time);
+        internal static extern SkollaResult skolla_engine_step(IntPtr engine, float delta_time);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern MetaResult meta_engine_swap_and_poll(
-            IntPtr engine, ref MetaFrameSnapshot out_snapshot);
+        internal static extern SkollaResult skolla_engine_swap_and_poll(
+            IntPtr engine, ref SkollaFrameSnapshot out_snapshot);
     }
 }

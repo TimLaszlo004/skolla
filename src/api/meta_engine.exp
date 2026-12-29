@@ -1,6 +1,0 @@
-_meta_engine_create
-_meta_engine_destroy
-_meta_engine_push_input
-_meta_engine_push_poses
-_meta_engine_step
-_meta_engine_swap_and_poll

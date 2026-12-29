@@ -4,7 +4,7 @@
  *        loader/validator, and offline serializer for WASM gameplay systems.
  *
  * Dual Execution Mode contract (plan sections 1.2 & 7):
- *  - Compiled Mode (or whenever a precalculated `meta_systems.graph` table is
+ *  - Compiled Mode (or whenever a precalculated `skolla_systems.graph` table is
  *    supplied): loads the baked wave schedule directly after validating that
  *    its system set, read/write masks, conflict-free waves, and explicit
  *    ordering constraints match the loaded WASM modules.
@@ -15,14 +15,14 @@
  *    spurious cycles, and produces conflict-free execution waves.
  */
 
-#ifndef META_ENGINE_WASM_DEPENDENCY_GRAPH_H
-#define META_ENGINE_WASM_DEPENDENCY_GRAPH_H
+#ifndef SKOLLA_ENGINE_WASM_DEPENDENCY_GRAPH_H
+#define SKOLLA_ENGINE_WASM_DEPENDENCY_GRAPH_H
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
-namespace meta::wasm {
+namespace skolla::wasm {
 
 /** @brief Declared component access & ordering metadata for one WASM system. */
 struct SystemNodeMetadata {
@@ -84,7 +84,7 @@ struct ExecutionSchedule {
                                           std::string* out_error = nullptr);
 
 /**
- * @brief Loads and strictly validates a precalculated `meta_systems.graph`
+ * @brief Loads and strictly validates a precalculated `skolla_systems.graph`
  *        optimization table against the loaded systems.
  *
  * Validates graph version, exact 1:1 system set, read/write mask parity,
@@ -117,7 +117,7 @@ struct ExecutionSchedule {
 
 /**
  * @brief Serializes a validated ExecutionSchedule into the canonical
- *        `meta_systems.graph` plain-text format for Compiled Mode baking.
+ *        `skolla_systems.graph` plain-text format for Compiled Mode baking.
  */
 [[nodiscard]] std::string serialize_schedule(const ExecutionSchedule& schedule,
                                              const std::vector<SystemNodeMetadata>& systems);
@@ -127,6 +127,6 @@ struct ExecutionSchedule {
     const ExecutionSchedule& variable, const std::vector<SystemNodeMetadata>& variable_systems,
     const ExecutionSchedule& fixed, const std::vector<SystemNodeMetadata>& fixed_systems);
 
-} // namespace meta::wasm
+} // namespace skolla::wasm
 
-#endif /* META_ENGINE_WASM_DEPENDENCY_GRAPH_H */
+#endif /* SKOLLA_ENGINE_WASM_DEPENDENCY_GRAPH_H */

@@ -20,26 +20,26 @@
 #include "ecs/components.h"
 #include "wasm/wasm_abi.h"
 
-#ifndef META_ENABLE_WASM
-#define META_ENABLE_WASM 1
+#ifndef SKOLLA_ENABLE_WASM
+#define SKOLLA_ENABLE_WASM 1
 #endif
 
-#if META_ENABLE_WASM
+#if SKOLLA_ENABLE_WASM
 #include <wasm_export.h>
 #endif
 
-namespace meta::wasm {
+namespace skolla::wasm {
 
 namespace {
 
-static_assert(sizeof(math::TRS) == sizeof(MetaWasmTransform),
-              "math::TRS and MetaWasmTransform must share identical binary size");
-static_assert(sizeof(Renderable) == sizeof(MetaWasmRenderable),
-              "Renderable and MetaWasmRenderable must share identical binary size");
-static_assert(sizeof(ScriptData) == sizeof(MetaWasmScriptData),
-              "ScriptData and MetaWasmScriptData must share identical binary size");
+static_assert(sizeof(math::TRS) == sizeof(SkollaWasmTransform),
+              "math::TRS and SkollaWasmTransform must share identical binary size");
+static_assert(sizeof(Renderable) == sizeof(SkollaWasmRenderable),
+              "Renderable and SkollaWasmRenderable must share identical binary size");
+static_assert(sizeof(ScriptData) == sizeof(SkollaWasmScriptData),
+              "ScriptData and SkollaWasmScriptData must share identical binary size");
 
-#if META_ENABLE_WASM
+#if SKOLLA_ENABLE_WASM
 
 constexpr uint32_t kDefaultMaxCommands = 1024u;
 constexpr uint32_t kDefaultStringArenaBytes = 32768u;
@@ -47,12 +47,12 @@ constexpr uint32_t kMaxCommandsCap = 65536u;
 constexpr uint32_t kWasmPageSize = 65536u;
 constexpr uint32_t kArenaAlignment = 16u;
 
-// Custom section stamped by tools/meta_aotc.py on modules it compiled with
+// Custom section stamped by tools/skolla_aotc.py on modules it compiled with
 // memory and stack bounds checks and an injected fuel counter (an exported
 // mutable i64 global that traps the module when it reaches zero).
-constexpr const char* kAotMarkerSection = "meta.aot";
+constexpr const char* kAotMarkerSection = "skolla.aot";
 constexpr char kAotMarker[] = "bounds+stack+fuel:1";
-constexpr const char* kAotFuelExport = "meta.fuel";
+constexpr const char* kAotFuelExport = "skolla.fuel";
 
 [[nodiscard]] bool has_aot_marker(wasm_module_t module) noexcept {
     uint32_t len = 0u;
@@ -171,10 +171,10 @@ std::vector<const char*> defer_load_hooks(std::vector<uint8_t>& binary) {
                 return {};
             }
             if (kind == kFunctionKind && name == "__post_instantiate") {
-                name = "meta.post_instantiate";
+                name = "skolla.post_instantiate";
                 has_post_instantiate = true;
             } else if (kind == kFunctionKind && name == "__wasm_call_ctors") {
-                name = "meta.call_ctors";
+                name = "skolla.call_ctors";
                 has_ctors = true;
             }
             append_export(entries, name, kind, index);
@@ -186,15 +186,15 @@ std::vector<const char*> defer_load_hooks(std::vector<uint8_t>& binary) {
 
     std::vector<const char*> hooks;
     if (start != nullptr) {
-        append_export(entries, "meta.start", kFunctionKind, start_function);
+        append_export(entries, "skolla.start", kFunctionKind, start_function);
         ++entry_count;
-        hooks.push_back("meta.start");
+        hooks.push_back("skolla.start");
     }
     if (has_post_instantiate) {
-        hooks.push_back("meta.post_instantiate");
+        hooks.push_back("skolla.post_instantiate");
     }
     if (has_ctors) {
-        hooks.push_back("meta.call_ctors");
+        hooks.push_back("skolla.call_ctors");
     }
 
     std::vector<uint8_t> export_payload;
@@ -315,7 +315,7 @@ struct ComponentPools {
 }
 
 // Process-global ref-counted WAMR runtime lifecycle (safe across multiple
-// MetaEngine instances, matching PhysicsWorld's Jolt lifecycle).
+// SkollaEngine instances, matching PhysicsWorld's Jolt lifecycle).
 std::mutex g_wamr_mutex;
 uint32_t   g_wamr_refs = 0u;
 
@@ -325,7 +325,7 @@ bool acquire_wamr_global() {
         RuntimeInitArgs init_args{};
         init_args.mem_alloc_type = Alloc_With_System_Allocator;
         if (!wasm_runtime_full_init(&init_args)) {
-            META_LOG_ERROR("wasm: wasm_runtime_full_init failed");
+            SKOLLA_LOG_ERROR("wasm: wasm_runtime_full_init failed");
             return false;
         }
     }
@@ -443,49 +443,49 @@ bool compute_arena_layout(uint32_t entity_count, uint32_t gather_mask, uint32_t 
         if (!alloc_slice(entity_count, sizeof(uint32_t), out.entity_ids_off)) {
             return false;
         }
-        if ((gather_mask & META_WASM_COMP_LOCAL_TRANSFORM) != 0u &&
-            !alloc_slice(entity_count, sizeof(MetaWasmTransform), out.local_transforms_off)) {
+        if ((gather_mask & SKOLLA_WASM_COMP_LOCAL_TRANSFORM) != 0u &&
+            !alloc_slice(entity_count, sizeof(SkollaWasmTransform), out.local_transforms_off)) {
             return false;
         }
-        if ((gather_mask & META_WASM_COMP_WORLD_TRANSFORM) != 0u &&
-            !alloc_slice(entity_count, sizeof(MetaWasmTransform), out.world_transforms_off)) {
+        if ((gather_mask & SKOLLA_WASM_COMP_WORLD_TRANSFORM) != 0u &&
+            !alloc_slice(entity_count, sizeof(SkollaWasmTransform), out.world_transforms_off)) {
             return false;
         }
-        if ((gather_mask & META_WASM_COMP_RENDERABLE) != 0u &&
-            !alloc_slice(entity_count, sizeof(MetaWasmRenderable), out.renderables_off)) {
+        if ((gather_mask & SKOLLA_WASM_COMP_RENDERABLE) != 0u &&
+            !alloc_slice(entity_count, sizeof(SkollaWasmRenderable), out.renderables_off)) {
             return false;
         }
-        if ((gather_mask & META_WASM_COMP_PHYSICS_BODY) != 0u &&
-            !alloc_slice(entity_count, sizeof(MetaWasmPhysicsBody), out.physics_bodies_off)) {
+        if ((gather_mask & SKOLLA_WASM_COMP_PHYSICS_BODY) != 0u &&
+            !alloc_slice(entity_count, sizeof(SkollaWasmPhysicsBody), out.physics_bodies_off)) {
             return false;
         }
-        if ((gather_mask & META_WASM_COMP_SCRIPT_DATA) != 0u &&
-            !alloc_slice(entity_count, sizeof(MetaWasmScriptData), out.script_data_off)) {
+        if ((gather_mask & SKOLLA_WASM_COMP_SCRIPT_DATA) != 0u &&
+            !alloc_slice(entity_count, sizeof(SkollaWasmScriptData), out.script_data_off)) {
             return false;
         }
     }
 
-    if ((flags & META_WASM_FLAG_READ_INPUT) != 0u && input_count > 0u) {
-        if (!alloc_slice(input_count, sizeof(MetaInputEvent), out.input_events_off)) {
+    if ((flags & SKOLLA_WASM_FLAG_READ_INPUT) != 0u && input_count > 0u) {
+        if (!alloc_slice(input_count, sizeof(SkollaInputEvent), out.input_events_off)) {
             return false;
         }
     }
-    if ((flags & META_WASM_FLAG_READ_POSES) != 0u && pose_count > 0u) {
-        if (!alloc_slice(pose_count, sizeof(MetaPoseEvent), out.pose_events_off)) {
+    if ((flags & SKOLLA_WASM_FLAG_READ_POSES) != 0u && pose_count > 0u) {
+        if (!alloc_slice(pose_count, sizeof(SkollaPoseEvent), out.pose_events_off)) {
             return false;
         }
     }
-    if ((flags & META_WASM_FLAG_READ_UI_EVENTS) != 0u && ui_event_count > 0u) {
-        if (!alloc_slice(ui_event_count, sizeof(MetaWasmUiEvent), out.ui_events_off)) {
+    if ((flags & SKOLLA_WASM_FLAG_READ_UI_EVENTS) != 0u && ui_event_count > 0u) {
+        if (!alloc_slice(ui_event_count, sizeof(SkollaWasmUiEvent), out.ui_events_off)) {
             return false;
         }
     }
-    if ((flags & META_WASM_FLAG_EMIT_COMMANDS) != 0u) {
+    if ((flags & SKOLLA_WASM_FLAG_EMIT_COMMANDS) != 0u) {
         const uint32_t cmd_cap =
             (max_commands_req == 0u) ? kDefaultMaxCommands : std::min(max_commands_req, kMaxCommandsCap);
         out.command_capacity = cmd_cap;
         out.string_arena_capacity = kDefaultStringArenaBytes;
-        if (!alloc_slice(cmd_cap, sizeof(MetaWasmCommand), out.commands_off) ||
+        if (!alloc_slice(cmd_cap, sizeof(SkollaWasmCommand), out.commands_off) ||
             !alloc_slice(out.string_arena_capacity, 1u, out.string_arena_off)) {
             return false;
         }
@@ -499,7 +499,7 @@ bool compute_arena_layout(uint32_t entity_count, uint32_t gather_mask, uint32_t 
     return true;
 }
 
-#endif // META_ENABLE_WASM
+#endif // SKOLLA_ENABLE_WASM
 
 } // namespace
 
@@ -508,10 +508,10 @@ bool compute_arena_layout(uint32_t entity_count, uint32_t gather_mask, uint32_t 
 // ---------------------------------------------------------------------------
 
 struct WasmRuntime::Impl {
-#if META_ENABLE_WASM
+#if SKOLLA_ENABLE_WASM
     struct LoadedSystem {
-        SystemNodeMetadata   meta;
-        MetaWasmSystemDesc   desc{};
+        SystemNodeMetadata   skolla;
+        SkollaWasmSystemDesc   desc{};
         std::vector<uint8_t> binary; // MUST outlive wasm_module_t!
         uint64_t             source_hash = 0u; // of the bytes as loaded (binary is patched)
 
@@ -531,7 +531,7 @@ struct WasmRuntime::Impl {
         bool     static_arena = false;   // guest still uses its descriptor-declared arena
         bool     dynamic_bound = false;  // guest accepted the host-reserved region below
         uint32_t dynamic_raw_ptr = 0u;   // wasm_alloc block to wasm_free, 0 if none
-        uint32_t dynamic_ctx_off = 0u;   // 16-byte aligned MetaWasmFrameContext offset
+        uint32_t dynamic_ctx_off = 0u;   // 16-byte aligned SkollaWasmFrameContext offset
         uint32_t dynamic_data_off = 0u;  // 16-byte aligned slice data base offset, 0 = no region
         uint32_t dynamic_data_cap = 0u;  // byte capacity starting at dynamic_data_off
         bool     initialized = false;
@@ -572,9 +572,9 @@ struct WasmRuntime::Impl {
             }
             disabled = true;
             wasm_runtime_clear_exception(inst);
-            META_LOG_ERROR("wasm: system '%s' exceeded its instruction budget of %u and is "
+            SKOLLA_LOG_ERROR("wasm: system '%s' exceeded its instruction budget of %u and is "
                            "disabled until reloaded",
-                           meta.name.empty() ? "<loading>" : meta.name.c_str(), budget);
+                           skolla.name.empty() ? "<loading>" : skolla.name.c_str(), budget);
             return false;
         }
 
@@ -640,7 +640,7 @@ struct WasmRuntime::Impl {
 
     // Reusable per-frame staging buffers (zero steady-state heap allocations).
     std::vector<entt::entity>    entity_scratch;
-    std::vector<MetaWasmCommand> command_scratch;
+    std::vector<SkollaWasmCommand> command_scratch;
     std::string                  asset_uri_scratch;
 
     WasmRuntimeStats stats{};
@@ -680,11 +680,11 @@ struct WasmRuntime::Impl {
 
     bool load_system_bytes(const uint8_t* data, size_t size, const WasmSystemConfig& cfg) {
         if (!wamr_ready) {
-            META_LOG_ERROR("wasm: runtime failed to initialize");
+            SKOLLA_LOG_ERROR("wasm: runtime failed to initialize");
             return false;
         }
         if (data == nullptr || size == 0u || size > static_cast<size_t>(UINT32_MAX)) {
-            META_LOG_ERROR("wasm: empty or oversized module buffer");
+            SKOLLA_LOG_ERROR("wasm: empty or oversized module buffer");
             return false;
         }
 
@@ -693,11 +693,11 @@ struct WasmRuntime::Impl {
         const package_type_t pkg =
             wasm_runtime_get_file_package_type(data, static_cast<uint32_t>(size));
         if (pkg == Package_Type_Unknown) {
-            META_LOG_ERROR("wasm: unrecognized binary format (expected .wasm or .aot)");
+            SKOLLA_LOG_ERROR("wasm: unrecognized binary format (expected .wasm or .aot)");
             return false;
         }
         if (compiled_mode && pkg == Wasm_Module_Bytecode) {
-            META_LOG_INFO("wasm: compiled mode loading .wasm bytecode via interpreter fallback");
+            SKOLLA_LOG_INFO("wasm: compiled mode loading .wasm bytecode via interpreter fallback");
         }
 
         auto sys = std::make_unique<LoadedSystem>();
@@ -713,12 +713,12 @@ struct WasmRuntime::Impl {
                                         static_cast<uint32_t>(sys->binary.size()), err_buf,
                                         sizeof(err_buf));
         if (sys->module == nullptr) {
-            META_LOG_ERROR("wasm: failed to load module: %s", err_buf);
+            SKOLLA_LOG_ERROR("wasm: failed to load module: %s", err_buf);
             return false;
         }
         // Before instantiation, which already runs guest code.
         if (pkg == Wasm_Module_AoT && !has_aot_marker(sys->module)) {
-            META_LOG_ERROR("wasm: AOT module was not compiled by tools/meta_aotc.py and may lack "
+            SKOLLA_LOG_ERROR("wasm: AOT module was not compiled by tools/skolla_aotc.py and may lack "
                            "bounds checks or a fuel counter; rejected");
             return false;
         }
@@ -728,7 +728,7 @@ struct WasmRuntime::Impl {
         sys->inst = wasm_runtime_instantiate(sys->module, stack_sz, cfg.heap_size, err_buf,
                                              sizeof(err_buf));
         if (sys->inst == nullptr) {
-            META_LOG_ERROR("wasm: failed to instantiate module: %s", err_buf);
+            SKOLLA_LOG_ERROR("wasm: failed to instantiate module: %s", err_buf);
             return false;
         }
 
@@ -736,7 +736,7 @@ struct WasmRuntime::Impl {
             wasm_global_inst_t fuel{};
             if (!wasm_runtime_get_export_global_inst(sys->inst, kAotFuelExport, &fuel) ||
                 fuel.kind != WASM_I64 || !fuel.is_mutable) {
-                META_LOG_ERROR("wasm: AOT module lacks its fuel counter; rejected");
+                SKOLLA_LOG_ERROR("wasm: AOT module lacks its fuel counter; rejected");
                 return false;
             }
             sys->aot_fuel = fuel.global_data;
@@ -744,7 +744,7 @@ struct WasmRuntime::Impl {
 
         sys->exec_env = wasm_runtime_create_exec_env(sys->inst, stack_sz);
         if (sys->exec_env == nullptr) {
-            META_LOG_ERROR("wasm: failed to create execution environment");
+            SKOLLA_LOG_ERROR("wasm: failed to create execution environment");
             return false;
         }
 #if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
@@ -756,7 +756,7 @@ struct WasmRuntime::Impl {
 
         sys->memory = wasm_runtime_get_default_memory(sys->inst);
         if (sys->memory == nullptr) {
-            META_LOG_ERROR("wasm: module does not export default linear memory");
+            SKOLLA_LOG_ERROR("wasm: module does not export default linear memory");
             return false;
         }
 
@@ -768,7 +768,7 @@ struct WasmRuntime::Impl {
             if (!sys->call(fn, 0u, nullptr)) {
                 if (!sys->disabled) {
                     const char* exc = wasm_runtime_get_exception(sys->inst);
-                    META_LOG_ERROR("wasm: load-time function '%s' trapped: %s", hook,
+                    SKOLLA_LOG_ERROR("wasm: load-time function '%s' trapped: %s", hook,
                                    exc != nullptr ? exc : "unknown");
                 }
                 return false;
@@ -779,13 +779,13 @@ struct WasmRuntime::Impl {
         wasm_function_inst_t desc_fn =
             wasm_runtime_lookup_function(sys->inst, "wasm_system_descriptor");
         if (!check_func_signature(sys->inst, desc_fn, {}, {WASM_I32})) {
-            META_LOG_ERROR("wasm: missing or malformed export 'wasm_system_descriptor() -> i32'");
+            SKOLLA_LOG_ERROR("wasm: missing or malformed export 'wasm_system_descriptor() -> i32'");
             return false;
         }
 
         sys->update_fn = wasm_runtime_lookup_function(sys->inst, "wasm_system_update");
         if (!check_func_signature(sys->inst, sys->update_fn, {WASM_F32, WASM_I32}, {})) {
-            META_LOG_ERROR(
+            SKOLLA_LOG_ERROR(
                 "wasm: missing or malformed export 'wasm_system_update(f32, i32) -> void'");
             return false;
         }
@@ -794,81 +794,81 @@ struct WasmRuntime::Impl {
         sys->bind_fn = wasm_runtime_lookup_function(sys->inst, "wasm_system_bind");
         if (sys->bind_fn != nullptr &&
             !check_func_signature(sys->inst, sys->bind_fn, {WASM_I32}, {})) {
-            META_LOG_ERROR("wasm: malformed export 'wasm_system_bind(i32) -> void'");
+            SKOLLA_LOG_ERROR("wasm: malformed export 'wasm_system_bind(i32) -> void'");
             return false;
         }
         sys->init_fn = wasm_runtime_lookup_function(sys->inst, "wasm_system_init");
         if (sys->init_fn != nullptr && !check_func_signature(sys->inst, sys->init_fn, {}, {})) {
-            META_LOG_ERROR("wasm: malformed export 'wasm_system_init() -> void'");
+            SKOLLA_LOG_ERROR("wasm: malformed export 'wasm_system_init() -> void'");
             return false;
         }
         sys->shutdown_fn = wasm_runtime_lookup_function(sys->inst, "wasm_system_shutdown");
         if (sys->shutdown_fn != nullptr &&
             !check_func_signature(sys->inst, sys->shutdown_fn, {}, {})) {
-            META_LOG_ERROR("wasm: malformed export 'wasm_system_shutdown() -> void'");
+            SKOLLA_LOG_ERROR("wasm: malformed export 'wasm_system_shutdown() -> void'");
             return false;
         }
         sys->alloc_fn = wasm_runtime_lookup_function(sys->inst, "wasm_alloc");
         if (sys->alloc_fn != nullptr &&
             !check_func_signature(sys->inst, sys->alloc_fn, {WASM_I32}, {WASM_I32})) {
-            META_LOG_ERROR("wasm: malformed export 'wasm_alloc(i32) -> i32'");
+            SKOLLA_LOG_ERROR("wasm: malformed export 'wasm_alloc(i32) -> i32'");
             return false;
         }
         sys->free_fn = wasm_runtime_lookup_function(sys->inst, "wasm_free");
         if (sys->free_fn != nullptr &&
             !check_func_signature(sys->inst, sys->free_fn, {WASM_I32}, {})) {
-            META_LOG_ERROR("wasm: malformed export 'wasm_free(i32) -> void'");
+            SKOLLA_LOG_ERROR("wasm: malformed export 'wasm_free(i32) -> void'");
             return false;
         }
 
-        // Query self-describing MetaWasmSystemDesc from guest linear memory.
+        // Query self-describing SkollaWasmSystemDesc from guest linear memory.
         uint32_t desc_argv[1] = {0u};
         if (!sys->call(desc_fn, 0u, desc_argv)) {
             if (!sys->disabled) { // a budget overrun is already logged
                 const char* exc = wasm_runtime_get_exception(sys->inst);
-                META_LOG_ERROR("wasm: wasm_system_descriptor() trapped: %s",
+                SKOLLA_LOG_ERROR("wasm: wasm_system_descriptor() trapped: %s",
                                exc != nullptr ? exc : "unknown");
             }
             wasm_runtime_clear_exception(sys->inst);
             return false;
         }
         const uint32_t desc_off = desc_argv[0];
-        if (!wasm_runtime_validate_app_addr(sys->inst, desc_off, sizeof(MetaWasmSystemDesc))) {
-            META_LOG_ERROR("wasm: descriptor offset %u out of linear-memory bounds", desc_off);
+        if (!wasm_runtime_validate_app_addr(sys->inst, desc_off, sizeof(SkollaWasmSystemDesc))) {
+            SKOLLA_LOG_ERROR("wasm: descriptor offset %u out of linear-memory bounds", desc_off);
             return false;
         }
         const void* desc_native = wasm_runtime_addr_app_to_native(sys->inst, desc_off);
-        std::memcpy(&sys->desc, desc_native, sizeof(MetaWasmSystemDesc));
+        std::memcpy(&sys->desc, desc_native, sizeof(SkollaWasmSystemDesc));
 
         // Strict descriptor ABI validation.
-        if (sys->desc.abi_version != META_WASM_ABI_VERSION) {
-            META_LOG_ERROR("wasm: descriptor ABI version mismatch (guest=%u, host=%u)",
-                           sys->desc.abi_version, META_WASM_ABI_VERSION);
+        if (sys->desc.abi_version != SKOLLA_WASM_ABI_VERSION) {
+            SKOLLA_LOG_ERROR("wasm: descriptor ABI version mismatch (guest=%u, host=%u)",
+                           sys->desc.abi_version, SKOLLA_WASM_ABI_VERSION);
             return false;
         }
-        if (sys->desc.struct_size != sizeof(MetaWasmSystemDesc)) {
-            META_LOG_ERROR("wasm: descriptor struct_size mismatch (guest=%u, host=%zu)",
-                           sys->desc.struct_size, sizeof(MetaWasmSystemDesc));
+        if (sys->desc.struct_size != sizeof(SkollaWasmSystemDesc)) {
+            SKOLLA_LOG_ERROR("wasm: descriptor struct_size mismatch (guest=%u, host=%zu)",
+                           sys->desc.struct_size, sizeof(SkollaWasmSystemDesc));
             return false;
         }
-        if ((sys->desc.read_mask & ~META_WASM_COMP_ALL_READABLE) != 0u) {
-            META_LOG_ERROR("wasm: descriptor has unknown read_mask bits 0x%x", sys->desc.read_mask);
+        if ((sys->desc.read_mask & ~SKOLLA_WASM_COMP_ALL_READABLE) != 0u) {
+            SKOLLA_LOG_ERROR("wasm: descriptor has unknown read_mask bits 0x%x", sys->desc.read_mask);
             return false;
         }
-        if ((sys->desc.write_mask & ~META_WASM_COMP_ALL_WRITABLE) != 0u) {
-            META_LOG_ERROR(
+        if ((sys->desc.write_mask & ~SKOLLA_WASM_COMP_ALL_WRITABLE) != 0u) {
+            SKOLLA_LOG_ERROR(
                 "wasm: descriptor has invalid or read-only write_mask bits 0x%x "
                 "(WorldTransform is strictly read-only)",
                 sys->desc.write_mask);
             return false;
         }
-        if ((sys->desc.flags & ~META_WASM_FLAG_ALL_VALID) != 0u) {
-            META_LOG_ERROR("wasm: descriptor has unknown flags 0x%x", sys->desc.flags);
+        if ((sys->desc.flags & ~SKOLLA_WASM_FLAG_ALL_VALID) != 0u) {
+            SKOLLA_LOG_ERROR("wasm: descriptor has unknown flags 0x%x", sys->desc.flags);
             return false;
         }
         if (sys->desc.script_kind != 0u &&
-            ((sys->desc.read_mask | sys->desc.write_mask) & META_WASM_COMP_SCRIPT_DATA) == 0u) {
-            META_LOG_ERROR(
+            ((sys->desc.read_mask | sys->desc.write_mask) & SKOLLA_WASM_COMP_SCRIPT_DATA) == 0u) {
+            SKOLLA_LOG_ERROR(
                 "wasm: descriptor specifies script_kind=%u without SCRIPT_DATA in read/write mask",
                 sys->desc.script_kind);
             return false;
@@ -878,33 +878,33 @@ struct WasmRuntime::Impl {
         if (sys->desc.context_offset != 0u) {
             if ((sys->desc.context_offset % 8u) != 0u ||
                 !wasm_runtime_validate_app_addr(sys->inst, sys->desc.context_offset,
-                                                sizeof(MetaWasmFrameContext))) {
-                META_LOG_ERROR("wasm: static context_offset %u is unaligned or out of bounds",
+                                                sizeof(SkollaWasmFrameContext))) {
+                SKOLLA_LOG_ERROR("wasm: static context_offset %u is unaligned or out of bounds",
                                sys->desc.context_offset);
                 return false;
             }
             if (sys->desc.arena_offset == 0u || sys->desc.arena_size == 0u) {
-                META_LOG_ERROR(
+                SKOLLA_LOG_ERROR(
                     "wasm: static context_offset requires non-zero arena_offset and arena_size");
                 return false;
             }
             if ((sys->desc.arena_offset % kArenaAlignment) != 0u ||
                 !wasm_runtime_validate_app_addr(sys->inst, sys->desc.arena_offset,
                                                 sys->desc.arena_size)) {
-                META_LOG_ERROR("wasm: static arena [%u, +%u) is unaligned or out of bounds",
+                SKOLLA_LOG_ERROR("wasm: static arena [%u, +%u) is unaligned or out of bounds",
                                sys->desc.arena_offset, sys->desc.arena_size);
                 return false;
             }
             const uint64_t ctx_start = sys->desc.context_offset;
-            const uint64_t ctx_end = ctx_start + sizeof(MetaWasmFrameContext);
+            const uint64_t ctx_end = ctx_start + sizeof(SkollaWasmFrameContext);
             const uint64_t arena_start = sys->desc.arena_offset;
             const uint64_t arena_end = arena_start + sys->desc.arena_size;
             if (ctx_start < arena_end && arena_start < ctx_end) {
-                META_LOG_ERROR("wasm: static context_offset overlaps static arena");
+                SKOLLA_LOG_ERROR("wasm: static context_offset overlaps static arena");
                 return false;
             }
         } else if (sys->bind_fn == nullptr) {
-            META_LOG_ERROR(
+            SKOLLA_LOG_ERROR(
                 "wasm: module must export 'wasm_system_bind(i32)' when context_offset == 0");
             return false;
         }
@@ -921,26 +921,26 @@ struct WasmRuntime::Impl {
             name.assign(sys->desc.name, len);
         }
         if (!is_token_name(name)) {
-            META_LOG_ERROR("wasm: system name '%s' is empty, starts with '#' or contains "
+            SKOLLA_LOG_ERROR("wasm: system name '%s' is empty, starts with '#' or contains "
                            "whitespace/control characters",
                            name.c_str());
             return false;
         }
         for (const auto& existing : systems) {
-            if (existing->meta.name == name) {
-                META_LOG_ERROR("wasm: duplicate system name '%s'", name.c_str());
+            if (existing->skolla.name == name) {
+                SKOLLA_LOG_ERROR("wasm: duplicate system name '%s'", name.c_str());
                 return false;
             }
         }
 
-        sys->meta.name = std::move(name);
-        sys->meta.read_mask = sys->desc.read_mask;
-        sys->meta.write_mask = sys->desc.write_mask;
-        sys->meta.flags = sys->desc.flags;
-        sys->meta.script_kind = sys->desc.script_kind;
-        sys->meta.priority = cfg.override_priority ? cfg.priority : sys->desc.priority;
-        sys->meta.run_after = cfg.run_after;
-        sys->meta.run_before = cfg.run_before;
+        sys->skolla.name = std::move(name);
+        sys->skolla.read_mask = sys->desc.read_mask;
+        sys->skolla.write_mask = sys->desc.write_mask;
+        sys->skolla.flags = sys->desc.flags;
+        sys->skolla.script_kind = sys->desc.script_kind;
+        sys->skolla.priority = cfg.override_priority ? cfg.priority : sys->desc.priority;
+        sys->skolla.run_after = cfg.run_after;
+        sys->skolla.run_before = cfg.run_before;
         sys->static_arena = sys->desc.context_offset != 0u;
 
         // Invoke optional one-time guest init hook.
@@ -948,8 +948,8 @@ struct WasmRuntime::Impl {
             if (!sys->call(sys->init_fn, 0u, nullptr)) {
                 if (!sys->disabled) {
                     const char* exc = wasm_runtime_get_exception(sys->inst);
-                    META_LOG_ERROR("wasm: '%s' wasm_system_init() trapped: %s",
-                                   sys->meta.name.c_str(), exc != nullptr ? exc : "unknown");
+                    SKOLLA_LOG_ERROR("wasm: '%s' wasm_system_init() trapped: %s",
+                                   sys->skolla.name.c_str(), exc != nullptr ? exc : "unknown");
                 }
                 wasm_runtime_clear_exception(sys->inst);
                 return false;
@@ -957,10 +957,10 @@ struct WasmRuntime::Impl {
         }
         sys->initialized = true;
 
-        META_LOG_INFO("wasm: loaded %s system '%s' (%s, read=0x%x, write=0x%x, flags=0x%x)",
-                      pkg == Wasm_Module_AoT ? "AOT" : "bytecode", sys->meta.name.c_str(),
-                      (sys->meta.flags & META_WASM_FLAG_FIXED_STEP) != 0u ? "fixed" : "variable",
-                      sys->meta.read_mask, sys->meta.write_mask, sys->meta.flags);
+        SKOLLA_LOG_INFO("wasm: loaded %s system '%s' (%s, read=0x%x, write=0x%x, flags=0x%x)",
+                      pkg == Wasm_Module_AoT ? "AOT" : "bytecode", sys->skolla.name.c_str(),
+                      (sys->skolla.flags & SKOLLA_WASM_FLAG_FIXED_STEP) != 0u ? "fixed" : "variable",
+                      sys->skolla.read_mask, sys->skolla.write_mask, sys->skolla.flags);
 
         systems.push_back(std::move(sys));
         schedule_dirty = true;
@@ -974,13 +974,13 @@ struct WasmRuntime::Impl {
             const LoadedSystem& candidate = *staged.systems[i];
             const auto loaded =
                 std::find_if(systems.begin(), systems.end(), [&candidate](const auto& s) {
-                    return s->meta.name == candidate.meta.name;
+                    return s->skolla.name == candidate.skolla.name;
                 });
             if (loaded == systems.end()) {
                 incoming.push_back(i);
             } else if ((*loaded)->source_hash != candidate.source_hash) {
-                META_LOG_ERROR("wasm: a different system named '%s' is already loaded",
-                               candidate.meta.name.c_str());
+                SKOLLA_LOG_ERROR("wasm: a different system named '%s' is already loaded",
+                               candidate.skolla.name.c_str());
                 return false;
             }
         }
@@ -1027,14 +1027,14 @@ struct WasmRuntime::Impl {
                     load_system_bytes(aot.data(), aot.size(), cfg)) {
                     return true;
                 }
-                META_LOG_WARN("wasm: unusable %s, falling back to %s", aot_candidate.c_str(),
+                SKOLLA_LOG_WARN("wasm: unusable %s, falling back to %s", aot_candidate.c_str(),
                               resolved.c_str());
             }
         }
 
         std::vector<uint8_t> bytes;
         if (!read_binary_file(resolved, bytes)) {
-            META_LOG_ERROR("wasm: failed to read system module file: %s", resolved.c_str());
+            SKOLLA_LOG_ERROR("wasm: failed to read system module file: %s", resolved.c_str());
             return false;
         }
         return load_system_bytes(bytes.data(), bytes.size(), cfg);
@@ -1043,7 +1043,7 @@ struct WasmRuntime::Impl {
     bool unload_system(std::string_view name) {
         ScopedWamrThreadEnv thread_env;
         for (auto it = systems.begin(); it != systems.end(); ++it) {
-            if ((*it)->meta.name == name) {
+            if ((*it)->skolla.name == name) {
                 (*it)->destroy_wamr_handles();
                 systems.erase(it);
                 schedule_dirty = true;
@@ -1058,7 +1058,7 @@ struct WasmRuntime::Impl {
         uint32_t var_n = 0u;
         uint32_t fix_n = 0u;
         for (const auto& s : systems) {
-            if ((s->meta.flags & META_WASM_FLAG_FIXED_STEP) != 0u) {
+            if ((s->skolla.flags & SKOLLA_WASM_FLAG_FIXED_STEP) != 0u) {
                 ++fix_n;
             } else {
                 ++var_n;
@@ -1077,12 +1077,12 @@ struct WasmRuntime::Impl {
         std::vector<SystemNodeMetadata> fixed_meta;
 
         for (uint32_t i = 0u; i < static_cast<uint32_t>(systems.size()); ++i) {
-            if ((systems[i]->meta.flags & META_WASM_FLAG_FIXED_STEP) != 0u) {
+            if ((systems[i]->skolla.flags & SKOLLA_WASM_FLAG_FIXED_STEP) != 0u) {
                 fixed_indices.push_back(i);
-                fixed_meta.push_back(systems[i]->meta);
+                fixed_meta.push_back(systems[i]->skolla);
             } else {
                 var_indices.push_back(i);
-                var_meta.push_back(systems[i]->meta);
+                var_meta.push_back(systems[i]->skolla);
             }
         }
 
@@ -1100,7 +1100,7 @@ struct WasmRuntime::Impl {
                                                                        : std::string{};
 
         if (!load_or_build_schedule(var_baked, var_meta, new_var, &err)) {
-            META_LOG_ERROR("wasm: failed to schedule variable systems: %s", err.c_str());
+            SKOLLA_LOG_ERROR("wasm: failed to schedule variable systems: %s", err.c_str());
             var_schedule = ExecutionSchedule{};
             fixed_schedule = ExecutionSchedule{};
             schedule_dirty = false;
@@ -1111,7 +1111,7 @@ struct WasmRuntime::Impl {
         }
 
         if (!load_or_build_schedule(fixed_baked, fixed_meta, new_fixed, &err, fixed_waves)) {
-            META_LOG_ERROR("wasm: failed to schedule fixed-step systems: %s", err.c_str());
+            SKOLLA_LOG_ERROR("wasm: failed to schedule fixed-step systems: %s", err.c_str());
             var_schedule = ExecutionSchedule{};
             fixed_schedule = ExecutionSchedule{};
             schedule_dirty = false;
@@ -1140,7 +1140,7 @@ struct WasmRuntime::Impl {
             data_cap = std::max(data_cap, sys.dynamic_data_cap * 2u);
         }
         const uint32_t header_bytes =
-            align_up_u32(static_cast<uint32_t>(sizeof(MetaWasmFrameContext)), kArenaAlignment);
+            align_up_u32(static_cast<uint32_t>(sizeof(SkollaWasmFrameContext)), kArenaAlignment);
         uint32_t total_needed = 0u;
         if (!checked_add_u32(header_bytes, data_cap, total_needed)) {
             return false;
@@ -1159,7 +1159,7 @@ struct WasmRuntime::Impl {
             if (!sys.call(sys.alloc_fn, 1u, alloc_argv)) {
                 if (!sys.disabled && should_log_fault(sys.arena_faults)) {
                     const char* exc = wasm_runtime_get_exception(sys.inst);
-                    META_LOG_ERROR("wasm: '%s' wasm_alloc(%u) trapped: %s", sys.meta.name.c_str(),
+                    SKOLLA_LOG_ERROR("wasm: '%s' wasm_alloc(%u) trapped: %s", sys.skolla.name.c_str(),
                                    alloc_req, exc != nullptr ? exc : "unknown");
                 }
                 wasm_runtime_clear_exception(sys.inst);
@@ -1170,8 +1170,8 @@ struct WasmRuntime::Impl {
                 // validate_app_addr() raises a guest exception on failure.
                 wasm_runtime_clear_exception(sys.inst);
                 if (should_log_fault(sys.arena_faults)) {
-                    META_LOG_ERROR("wasm: '%s' wasm_alloc(%u) returned invalid ptr %u",
-                                   sys.meta.name.c_str(), alloc_req, raw_ptr);
+                    SKOLLA_LOG_ERROR("wasm: '%s' wasm_alloc(%u) returned invalid ptr %u",
+                                   sys.skolla.name.c_str(), alloc_req, raw_ptr);
                 }
                 return false;
             }
@@ -1188,8 +1188,8 @@ struct WasmRuntime::Impl {
             if (base64 + cap64 > static_cast<uint64_t>(UINT32_MAX) ||
                 !wasm_memory_enlarge(sys.memory, inc_pages)) {
                 if (should_log_fault(sys.arena_faults)) {
-                    META_LOG_ERROR("wasm: '%s' failed to grow linear memory by %llu pages",
-                                   sys.meta.name.c_str(),
+                    SKOLLA_LOG_ERROR("wasm: '%s' failed to grow linear memory by %llu pages",
+                                   sys.skolla.name.c_str(),
                                    static_cast<unsigned long long>(inc_pages));
                 }
                 return false;
@@ -1224,9 +1224,9 @@ struct WasmRuntime::Impl {
         if (sys.dynamic_data_off == 0u || required_data_bytes > sys.dynamic_data_cap) {
             if (sys.bind_fn == nullptr) {
                 if (should_log_fault(sys.arena_faults)) {
-                    META_LOG_ERROR("wasm: system '%s' static arena (%u B) too small for %u B and "
+                    SKOLLA_LOG_ERROR("wasm: system '%s' static arena (%u B) too small for %u B and "
                                    "no wasm_system_bind",
-                                   sys.meta.name.c_str(), sys.desc.arena_size,
+                                   sys.skolla.name.c_str(), sys.desc.arena_size,
                                    required_data_bytes);
                 }
                 return false;
@@ -1241,8 +1241,8 @@ struct WasmRuntime::Impl {
             if (!sys.call(sys.bind_fn, 1u, bind_argv)) {
                 if (!sys.disabled && should_log_fault(sys.arena_faults)) {
                     const char* exc = wasm_runtime_get_exception(sys.inst);
-                    META_LOG_ERROR("wasm: '%s' wasm_system_bind(%u) trapped: %s",
-                                   sys.meta.name.c_str(), sys.dynamic_ctx_off,
+                    SKOLLA_LOG_ERROR("wasm: '%s' wasm_system_bind(%u) trapped: %s",
+                                   sys.skolla.name.c_str(), sys.dynamic_ctx_off,
                                    exc != nullptr ? exc : "unknown");
                 }
                 wasm_runtime_clear_exception(sys.inst);
@@ -1267,11 +1267,11 @@ struct WasmRuntime::Impl {
                 required[required_count++] = &pool;
             }
         };
-        require(META_WASM_COMP_SCRIPT_DATA, pools.script);
-        require(META_WASM_COMP_PHYSICS_BODY, pools.body);
-        require(META_WASM_COMP_RENDERABLE, pools.renderable);
-        require(META_WASM_COMP_LOCAL_TRANSFORM, pools.local);
-        require(META_WASM_COMP_WORLD_TRANSFORM, pools.world);
+        require(SKOLLA_WASM_COMP_SCRIPT_DATA, pools.script);
+        require(SKOLLA_WASM_COMP_PHYSICS_BODY, pools.body);
+        require(SKOLLA_WASM_COMP_RENDERABLE, pools.renderable);
+        require(SKOLLA_WASM_COMP_LOCAL_TRANSFORM, pools.local);
+        require(SKOLLA_WASM_COMP_WORLD_TRANSFORM, pools.world);
         if (required_count == 0u) {
             return;
         }
@@ -1285,7 +1285,7 @@ struct WasmRuntime::Impl {
         }
 
         const bool filter_kind =
-            script_kind != 0u && (gather_mask & META_WASM_COMP_SCRIPT_DATA) != 0u;
+            script_kind != 0u && (gather_mask & SKOLLA_WASM_COMP_SCRIPT_DATA) != 0u;
         for (const entt::entity e : *driver) {
             bool match = true;
             for (size_t i = 0u; match && i < required_count; ++i) {
@@ -1314,21 +1314,21 @@ struct WasmRuntime::Impl {
         return true;
     }
 
-    void execute_command(MetaEngine& engine, const MetaWasmCommand& cmd, const uint8_t* str_arena,
+    void execute_command(SkollaEngine& engine, const SkollaWasmCommand& cmd, const uint8_t* str_arena,
                          uint32_t str_arena_cap, entt::entity& last_spawned) {
         entt::registry& reg = engine.registry();
 
-        switch (static_cast<MetaWasmCommandType>(cmd.type)) {
-        case META_WASM_CMD_NONE:
+        switch (static_cast<SkollaWasmCommandType>(cmd.type)) {
+        case SKOLLA_WASM_CMD_NONE:
             return;
 
-        case META_WASM_CMD_SPAWN_ENTITY: {
+        case SKOLLA_WASM_CMD_SPAWN_ENTITY: {
             math::TRS trs{};
             trs.position = {cmd.f[0], cmd.f[1], cmd.f[2]};
             trs.rotation = {cmd.f[3], cmd.f[4], cmd.f[5], cmd.f[6]};
             trs.scale = {cmd.f[7], cmd.f[8], cmd.f[9]};
             if (!math::is_finite(trs)) {
-                META_LOG_WARN("wasm cmd SPAWN_ENTITY: rejected non-finite TRS");
+                SKOLLA_LOG_WARN("wasm cmd SPAWN_ENTITY: rejected non-finite TRS");
                 return;
             }
             trs.rotation = math::quat_normalize(trs.rotation);
@@ -1344,10 +1344,10 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_DESTROY_ENTITY: {
+        case SKOLLA_WASM_CMD_DESTROY_ENTITY: {
             const auto e = static_cast<entt::entity>(cmd.entity_id);
             if (!reg.valid(e)) {
-                META_LOG_WARN("wasm cmd DESTROY_ENTITY: invalid entity %u", cmd.entity_id);
+                SKOLLA_LOG_WARN("wasm cmd DESTROY_ENTITY: invalid entity %u", cmd.entity_id);
                 return;
             }
             engine.destroy_entity(e);
@@ -1355,7 +1355,7 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_APPLY_IMPULSE: {
+        case SKOLLA_WASM_CMD_APPLY_IMPULSE: {
             const auto e = static_cast<entt::entity>(cmd.entity_id);
             const math::Vec3 imp{cmd.f[0], cmd.f[1], cmd.f[2]};
             if (!reg.valid(e) || !math::is_finite(imp)) {
@@ -1366,7 +1366,7 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_APPLY_FORCE: {
+        case SKOLLA_WASM_CMD_APPLY_FORCE: {
             const auto e = static_cast<entt::entity>(cmd.entity_id);
             const math::Vec3 force{cmd.f[0], cmd.f[1], cmd.f[2]};
             if (!reg.valid(e) || !math::is_finite(force)) {
@@ -1377,7 +1377,7 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_SET_LINEAR_VELOCITY: {
+        case SKOLLA_WASM_CMD_SET_LINEAR_VELOCITY: {
             const auto e = static_cast<entt::entity>(cmd.entity_id);
             const math::Vec3 vel{cmd.f[0], cmd.f[1], cmd.f[2]};
             if (!reg.valid(e) || !math::is_finite(vel)) {
@@ -1388,7 +1388,7 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_TELEPORT: {
+        case SKOLLA_WASM_CMD_TELEPORT: {
             const auto e = static_cast<entt::entity>(cmd.entity_id);
             math::TRS trs{};
             trs.position = {cmd.f[0], cmd.f[1], cmd.f[2]};
@@ -1402,17 +1402,17 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_EMIT_HAPTIC: {
-            if (cmd.u1 > static_cast<uint32_t>(META_HAPTIC_BOTH)) {
-                META_LOG_WARN("wasm cmd EMIT_HAPTIC: invalid slot %u", cmd.u1);
+        case SKOLLA_WASM_CMD_EMIT_HAPTIC: {
+            if (cmd.u1 > static_cast<uint32_t>(SKOLLA_HAPTIC_BOTH)) {
+                SKOLLA_LOG_WARN("wasm cmd EMIT_HAPTIC: invalid slot %u", cmd.u1);
                 return;
             }
-            engine.emit_haptic(cmd.u0, static_cast<MetaHapticSlot>(cmd.u1), cmd.f[0], cmd.u2);
+            engine.emit_haptic(cmd.u0, static_cast<SkollaHapticSlot>(cmd.u1), cmd.f[0], cmd.u2);
             ++stats.commands_executed;
             return;
         }
 
-        case META_WASM_CMD_SET_GRAVITY: {
+        case SKOLLA_WASM_CMD_SET_GRAVITY: {
             const math::Vec3 g{cmd.f[0], cmd.f[1], cmd.f[2]};
             if (!math::is_finite(g)) {
                 return;
@@ -1422,16 +1422,16 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_REGISTER_ASSET: {
+        case SKOLLA_WASM_CMD_REGISTER_ASSET: {
             if (str_arena == nullptr || cmd.u2 == 0u || cmd.u1 > str_arena_cap ||
                 cmd.u2 > str_arena_cap - cmd.u1) {
-                META_LOG_WARN("wasm cmd REGISTER_ASSET: string slice [%u, +%u) out of bounds",
+                SKOLLA_LOG_WARN("wasm cmd REGISTER_ASSET: string slice [%u, +%u) out of bounds",
                               cmd.u1, cmd.u2);
                 return;
             }
             const char* start = reinterpret_cast<const char*>(str_arena + cmd.u1);
             if (std::memchr(start, '\0', cmd.u2) != nullptr) {
-                META_LOG_WARN("wasm cmd REGISTER_ASSET: embedded NUL byte rejected");
+                SKOLLA_LOG_WARN("wasm cmd REGISTER_ASSET: embedded NUL byte rejected");
                 return;
             }
             asset_uri_scratch.assign(start, cmd.u2);
@@ -1440,12 +1440,12 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_UNREGISTER_ASSET:
+        case SKOLLA_WASM_CMD_UNREGISTER_ASSET:
             engine.unregister_asset(cmd.u0);
             ++stats.commands_executed;
             return;
 
-        case META_WASM_CMD_ATTACH_CHILD: {
+        case SKOLLA_WASM_CMD_ATTACH_CHILD: {
             const auto parent = static_cast<entt::entity>(cmd.entity_id);
             const auto child = static_cast<entt::entity>(cmd.u0);
             if (engine.attach(parent, child)) {
@@ -1454,7 +1454,7 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_DETACH_CHILD: {
+        case SKOLLA_WASM_CMD_DETACH_CHILD: {
             const auto child = static_cast<entt::entity>(cmd.entity_id);
             if (reg.valid(child)) {
                 engine.detach(child);
@@ -1463,8 +1463,8 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_SET_CAMERA: {
-            MetaCameraState cam{};
+        case SKOLLA_WASM_CMD_SET_CAMERA: {
+            SkollaCameraState cam{};
             cam.px = cmd.f[0];
             cam.py = cmd.f[1];
             cam.pz = cmd.f[2];
@@ -1472,8 +1472,8 @@ struct WasmRuntime::Impl {
             cam.qy = cmd.f[4];
             cam.qz = cmd.f[5];
             cam.qw = cmd.f[6];
-            cam.flags = cmd.u0 | static_cast<uint32_t>(META_CAMERA_ACTIVE);
-            if ((cam.flags & static_cast<uint32_t>(META_CAMERA_ORTHOGRAPHIC)) != 0u) {
+            cam.flags = cmd.u0 | static_cast<uint32_t>(SKOLLA_CAMERA_ACTIVE);
+            if ((cam.flags & static_cast<uint32_t>(SKOLLA_CAMERA_ORTHOGRAPHIC)) != 0u) {
                 cam.ortho_size = cmd.f[7] > 0.0f ? cmd.f[7] : 10.0f;
                 cam.fov_y_deg = 60.0f;
             } else {
@@ -1487,62 +1487,62 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_SET_TIME_SCALE: {
+        case SKOLLA_WASM_CMD_SET_TIME_SCALE: {
             engine.set_time_scale(cmd.f[0]);
             ++stats.commands_executed;
             return;
         }
 
-        case META_WASM_CMD_AUDIO_PLAY: {
-            if (cmd.u2 > static_cast<uint32_t>(META_AUDIO_BUS_UI)) {
-                META_LOG_WARN("wasm cmd AUDIO_PLAY: invalid bus %u", cmd.u2);
+        case SKOLLA_WASM_CMD_AUDIO_PLAY: {
+            if (cmd.u2 > static_cast<uint32_t>(SKOLLA_AUDIO_BUS_UI)) {
+                SKOLLA_LOG_WARN("wasm cmd AUDIO_PLAY: invalid bus %u", cmd.u2);
                 return;
             }
             const float vol = std::isfinite(cmd.f[0]) ? cmd.f[0] : 1.0f;
             const float pitch = (std::isfinite(cmd.f[1]) && cmd.f[1] > 0.0f) ? cmd.f[1] : 1.0f;
-            engine.play_audio(cmd.u0, cmd.u1, static_cast<MetaAudioBus>(cmd.u2), cmd.u3, vol,
+            engine.play_audio(cmd.u0, cmd.u1, static_cast<SkollaAudioBus>(cmd.u2), cmd.u3, vol,
                               pitch);
             ++stats.commands_executed;
             return;
         }
 
-        case META_WASM_CMD_AUDIO_CONTROL: {
-            if (cmd.u1 > static_cast<uint32_t>(META_AUDIO_RESUME_BUS)) {
-                META_LOG_WARN("wasm cmd AUDIO_CONTROL: invalid action %u", cmd.u1);
+        case SKOLLA_WASM_CMD_AUDIO_CONTROL: {
+            if (cmd.u1 > static_cast<uint32_t>(SKOLLA_AUDIO_RESUME_BUS)) {
+                SKOLLA_LOG_WARN("wasm cmd AUDIO_CONTROL: invalid action %u", cmd.u1);
                 return;
             }
-            engine.control_audio(cmd.u0, static_cast<MetaAudioControlAction>(cmd.u1), cmd.f[0]);
+            engine.control_audio(cmd.u0, static_cast<SkollaAudioControlAction>(cmd.u1), cmd.f[0]);
             ++stats.commands_executed;
             return;
         }
 
-        case META_WASM_CMD_AUDIO_BUS_VOLUME: {
-            if (cmd.u0 > static_cast<uint32_t>(META_AUDIO_BUS_UI)) {
-                META_LOG_WARN("wasm cmd AUDIO_BUS_VOLUME: invalid bus %u", cmd.u0);
+        case SKOLLA_WASM_CMD_AUDIO_BUS_VOLUME: {
+            if (cmd.u0 > static_cast<uint32_t>(SKOLLA_AUDIO_BUS_UI)) {
+                SKOLLA_LOG_WARN("wasm cmd AUDIO_BUS_VOLUME: invalid bus %u", cmd.u0);
                 return;
             }
-            engine.set_audio_bus_volume(static_cast<MetaAudioBus>(cmd.u0), cmd.f[0], cmd.u1 != 0u);
+            engine.set_audio_bus_volume(static_cast<SkollaAudioBus>(cmd.u0), cmd.f[0], cmd.u1 != 0u);
             ++stats.commands_executed;
             return;
         }
 
-        case META_WASM_CMD_HOST_ACTION: {
-            if (cmd.u0 != static_cast<uint32_t>(META_HOST_ACTION_QUIT) &&
-                cmd.u0 != static_cast<uint32_t>(META_HOST_ACTION_RELOAD)) {
-                META_LOG_WARN("wasm cmd HOST_ACTION: invalid action %u", cmd.u0);
+        case SKOLLA_WASM_CMD_HOST_ACTION: {
+            if (cmd.u0 != static_cast<uint32_t>(SKOLLA_HOST_ACTION_QUIT) &&
+                cmd.u0 != static_cast<uint32_t>(SKOLLA_HOST_ACTION_RELOAD)) {
+                SKOLLA_LOG_WARN("wasm cmd HOST_ACTION: invalid action %u", cmd.u0);
                 return;
             }
-            engine.emit_host_action(static_cast<MetaHostAction>(cmd.u0));
+            engine.emit_host_action(static_cast<SkollaHostAction>(cmd.u0));
             ++stats.commands_executed;
             return;
         }
 
-        case META_WASM_CMD_UI_SET_TEXT: {
+        case SKOLLA_WASM_CMD_UI_SET_TEXT: {
             std::string id;
             std::string text;
             if (cmd.u1 == 0u || !read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id) ||
                 !read_arena_slice(str_arena, str_arena_cap, cmd.u2, cmd.u3, text)) {
-                META_LOG_WARN("wasm cmd UI_SET_TEXT: invalid string slice");
+                SKOLLA_LOG_WARN("wasm cmd UI_SET_TEXT: invalid string slice");
                 return;
             }
             (void)engine.set_ui_element_text(id, text);
@@ -1550,7 +1550,7 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_UI_SET_PROPERTY: {
+        case SKOLLA_WASM_CMD_UI_SET_PROPERTY: {
             const uint32_t prop_len = cmd.u3 & 0xFFFFu;
             const uint32_t val_len = cmd.u3 >> 16u;
             std::string id;
@@ -1560,7 +1560,7 @@ struct WasmRuntime::Impl {
                 !read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id) ||
                 !read_arena_slice(str_arena, str_arena_cap, cmd.u2, prop_len, prop) ||
                 !read_arena_slice(str_arena, str_arena_cap, cmd.u2 + prop_len, val_len, val)) {
-                META_LOG_WARN("wasm cmd UI_SET_PROPERTY: invalid string slice");
+                SKOLLA_LOG_WARN("wasm cmd UI_SET_PROPERTY: invalid string slice");
                 return;
             }
             (void)engine.set_ui_element_property(id, prop, val);
@@ -1568,7 +1568,7 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_UI_SET_CLASS: {
+        case SKOLLA_WASM_CMD_UI_SET_CLASS: {
             const uint32_t cls_len = cmd.u3 & 0xFFFFu;
             const bool active = (cmd.u3 >> 16u) != 0u;
             std::string id;
@@ -1576,7 +1576,7 @@ struct WasmRuntime::Impl {
             if (cmd.u1 == 0u || cls_len == 0u ||
                 !read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id) ||
                 !read_arena_slice(str_arena, str_arena_cap, cmd.u2, cls_len, cls)) {
-                META_LOG_WARN("wasm cmd UI_SET_CLASS: invalid string slice");
+                SKOLLA_LOG_WARN("wasm cmd UI_SET_CLASS: invalid string slice");
                 return;
             }
             (void)engine.set_ui_element_class(id, cls, active);
@@ -1584,12 +1584,12 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_UI_SET_VALUE: {
+        case SKOLLA_WASM_CMD_UI_SET_VALUE: {
             std::string id;
             std::string val;
             if (cmd.u1 == 0u || !read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id) ||
                 !read_arena_slice(str_arena, str_arena_cap, cmd.u2, cmd.u3, val)) {
-                META_LOG_WARN("wasm cmd UI_SET_VALUE: invalid string slice");
+                SKOLLA_LOG_WARN("wasm cmd UI_SET_VALUE: invalid string slice");
                 return;
             }
             (void)engine.set_ui_input_value(id, val);
@@ -1597,13 +1597,13 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_UI_FOCUS: {
+        case SKOLLA_WASM_CMD_UI_FOCUS: {
             if (cmd.u1 == 0u) {
                 engine.blur_ui_focus();
             } else {
                 std::string id;
                 if (!read_arena_slice(str_arena, str_arena_cap, cmd.u0, cmd.u1, id)) {
-                    META_LOG_WARN("wasm cmd UI_FOCUS: invalid string slice");
+                    SKOLLA_LOG_WARN("wasm cmd UI_FOCUS: invalid string slice");
                     return;
                 }
                 (void)engine.focus_ui_element(id);
@@ -1612,7 +1612,7 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_SET_SCRIPT_DATA: {
+        case SKOLLA_WASM_CMD_SET_SCRIPT_DATA: {
             const entt::entity target =
                 (cmd.entity_id == 0u) ? last_spawned : static_cast<entt::entity>(cmd.entity_id);
             if (!reg.valid(target)) {
@@ -1633,7 +1633,7 @@ struct WasmRuntime::Impl {
             return;
         }
 
-        case META_WASM_CMD_ADD_RIGID_BODY: {
+        case SKOLLA_WASM_CMD_ADD_RIGID_BODY: {
             const entt::entity target =
                 (cmd.entity_id == 0u) ? last_spawned : static_cast<entt::entity>(cmd.entity_id);
             if (!reg.valid(target) || cmd.u0 > static_cast<uint32_t>(BodyMotionType::Dynamic) ||
@@ -1668,16 +1668,16 @@ struct WasmRuntime::Impl {
         }
 
         default:
-            META_LOG_WARN("wasm cmd: unknown command type %u ignored", cmd.type);
+            SKOLLA_LOG_WARN("wasm cmd: unknown command type %u ignored", cmd.type);
             return;
         }
     }
 
-    void execute_system(LoadedSystem& sys, const ScheduledSystemAccess& access, MetaEngine& engine,
+    void execute_system(LoadedSystem& sys, const ScheduledSystemAccess& access, SkollaEngine& engine,
                         ComponentPools& pools, float dt, float unscaled_dt, float time_scale,
-                        uint64_t frame_index, const std::vector<MetaInputEvent>& inputs,
-                        const std::vector<MetaPoseEvent>& poses,
-                        const std::vector<MetaWasmUiEvent>& ui_events) {
+                        uint64_t frame_index, const std::vector<SkollaInputEvent>& inputs,
+                        const std::vector<SkollaPoseEvent>& poses,
+                        const std::vector<SkollaWasmUiEvent>& ui_events) {
         if (sys.disabled) {
             return;
         }
@@ -1685,31 +1685,31 @@ struct WasmRuntime::Impl {
 
         const uint32_t gather_mask = access.gather_mask;
         const uint32_t scatter_mask = access.scatter_mask;
-        const uint32_t flags = sys.meta.flags;
+        const uint32_t flags = sys.skolla.flags;
 
-        collect_matching_entities(pools, gather_mask, sys.meta.script_kind);
+        collect_matching_entities(pools, gather_mask, sys.skolla.script_kind);
         const uint32_t entity_count = static_cast<uint32_t>(entity_scratch.size());
 
         // Pure component-transform system with 0 matching entities has nothing to run.
         const bool has_global_io =
-            (flags & (META_WASM_FLAG_READ_INPUT | META_WASM_FLAG_READ_POSES |
-                      META_WASM_FLAG_EMIT_COMMANDS | META_WASM_FLAG_READ_UI_EVENTS)) != 0u;
+            (flags & (SKOLLA_WASM_FLAG_READ_INPUT | SKOLLA_WASM_FLAG_READ_POSES |
+                      SKOLLA_WASM_FLAG_EMIT_COMMANDS | SKOLLA_WASM_FLAG_READ_UI_EVENTS)) != 0u;
         if (gather_mask != 0u && entity_count == 0u && !has_global_io) {
             return;
         }
 
         const uint32_t input_count =
-            ((flags & META_WASM_FLAG_READ_INPUT) != 0u) ? static_cast<uint32_t>(inputs.size()) : 0u;
+            ((flags & SKOLLA_WASM_FLAG_READ_INPUT) != 0u) ? static_cast<uint32_t>(inputs.size()) : 0u;
         const uint32_t pose_count =
-            ((flags & META_WASM_FLAG_READ_POSES) != 0u) ? static_cast<uint32_t>(poses.size()) : 0u;
-        const uint32_t ui_event_count = ((flags & META_WASM_FLAG_READ_UI_EVENTS) != 0u)
+            ((flags & SKOLLA_WASM_FLAG_READ_POSES) != 0u) ? static_cast<uint32_t>(poses.size()) : 0u;
+        const uint32_t ui_event_count = ((flags & SKOLLA_WASM_FLAG_READ_UI_EVENTS) != 0u)
                                             ? static_cast<uint32_t>(ui_events.size())
                                             : 0u;
 
         ArenaLayout layout{};
         if (!compute_arena_layout(entity_count, gather_mask, flags, sys.desc.max_commands,
                                   input_count, pose_count, ui_event_count, layout)) {
-            META_LOG_ERROR("wasm: '%s' arena byte-size overflow", sys.meta.name.c_str());
+            SKOLLA_LOG_ERROR("wasm: '%s' arena byte-size overflow", sys.skolla.name.c_str());
             return;
         }
 
@@ -1726,33 +1726,33 @@ struct WasmRuntime::Impl {
         const uint64_t mem_bytes =
             wasm_memory_get_cur_page_count(sys.memory) * wasm_memory_get_bytes_per_page(sys.memory);
         if (base_ptr == nullptr ||
-            static_cast<uint64_t>(ctx_off) + sizeof(MetaWasmFrameContext) > mem_bytes ||
+            static_cast<uint64_t>(ctx_off) + sizeof(SkollaWasmFrameContext) > mem_bytes ||
             static_cast<uint64_t>(data_base) + layout.total_data_bytes > mem_bytes) {
-            META_LOG_ERROR("wasm: '%s' arena bounds check failed", sys.meta.name.c_str());
+            SKOLLA_LOG_ERROR("wasm: '%s' arena bounds check failed", sys.skolla.name.c_str());
             return;
         }
 
-        // Build per-frame MetaWasmFrameContext header in linear memory.
-        MetaWasmFrameContext ctx{};
+        // Build per-frame SkollaWasmFrameContext header in linear memory.
+        SkollaWasmFrameContext ctx{};
         ctx.entity_count = entity_count;
         ctx.entity_ids_ptr = (entity_count > 0u) ? (data_base + layout.entity_ids_off) : 0u;
         ctx.local_transforms_ptr =
-            (entity_count > 0u && (gather_mask & META_WASM_COMP_LOCAL_TRANSFORM) != 0u)
+            (entity_count > 0u && (gather_mask & SKOLLA_WASM_COMP_LOCAL_TRANSFORM) != 0u)
                 ? (data_base + layout.local_transforms_off)
                 : 0u;
         ctx.world_transforms_ptr =
-            (entity_count > 0u && (gather_mask & META_WASM_COMP_WORLD_TRANSFORM) != 0u)
+            (entity_count > 0u && (gather_mask & SKOLLA_WASM_COMP_WORLD_TRANSFORM) != 0u)
                 ? (data_base + layout.world_transforms_off)
                 : 0u;
-        ctx.renderables_ptr = (entity_count > 0u && (gather_mask & META_WASM_COMP_RENDERABLE) != 0u)
+        ctx.renderables_ptr = (entity_count > 0u && (gather_mask & SKOLLA_WASM_COMP_RENDERABLE) != 0u)
                                   ? (data_base + layout.renderables_off)
                                   : 0u;
         ctx.physics_bodies_ptr =
-            (entity_count > 0u && (gather_mask & META_WASM_COMP_PHYSICS_BODY) != 0u)
+            (entity_count > 0u && (gather_mask & SKOLLA_WASM_COMP_PHYSICS_BODY) != 0u)
                 ? (data_base + layout.physics_bodies_off)
                 : 0u;
         ctx.script_data_ptr =
-            (entity_count > 0u && (gather_mask & META_WASM_COMP_SCRIPT_DATA) != 0u)
+            (entity_count > 0u && (gather_mask & SKOLLA_WASM_COMP_SCRIPT_DATA) != 0u)
                 ? (data_base + layout.script_data_off)
                 : 0u;
         ctx.input_events_ptr = (input_count > 0u) ? (data_base + layout.input_events_off) : 0u;
@@ -1789,33 +1789,33 @@ struct WasmRuntime::Impl {
 
             if (ctx.local_transforms_ptr != 0u) {
                 auto* dst =
-                    reinterpret_cast<MetaWasmTransform*>(base_ptr + ctx.local_transforms_ptr);
+                    reinterpret_cast<SkollaWasmTransform*>(base_ptr + ctx.local_transforms_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
                     const auto& lt = pools.local.get(entity_scratch[i]);
-                    std::memcpy(&dst[i], &lt.trs, sizeof(MetaWasmTransform));
+                    std::memcpy(&dst[i], &lt.trs, sizeof(SkollaWasmTransform));
                 }
-                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmTransform);
+                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(SkollaWasmTransform);
             }
             if (ctx.world_transforms_ptr != 0u) {
                 auto* dst =
-                    reinterpret_cast<MetaWasmTransform*>(base_ptr + ctx.world_transforms_ptr);
+                    reinterpret_cast<SkollaWasmTransform*>(base_ptr + ctx.world_transforms_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
                     const auto& wt = pools.world.get(entity_scratch[i]);
-                    std::memcpy(&dst[i], &wt.trs, sizeof(MetaWasmTransform));
+                    std::memcpy(&dst[i], &wt.trs, sizeof(SkollaWasmTransform));
                 }
-                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmTransform);
+                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(SkollaWasmTransform);
             }
             if (ctx.renderables_ptr != 0u) {
-                auto* dst = reinterpret_cast<MetaWasmRenderable*>(base_ptr + ctx.renderables_ptr);
+                auto* dst = reinterpret_cast<SkollaWasmRenderable*>(base_ptr + ctx.renderables_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
                     const auto& r = pools.renderable.get(entity_scratch[i]);
-                    std::memcpy(&dst[i], &r, sizeof(MetaWasmRenderable));
+                    std::memcpy(&dst[i], &r, sizeof(SkollaWasmRenderable));
                 }
-                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmRenderable);
+                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(SkollaWasmRenderable);
             }
             if (ctx.physics_bodies_ptr != 0u) {
                 auto* dst =
-                    reinterpret_cast<MetaWasmPhysicsBody*>(base_ptr + ctx.physics_bodies_ptr);
+                    reinterpret_cast<SkollaWasmPhysicsBody*>(base_ptr + ctx.physics_bodies_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
                     const auto& rb = pools.body.get(entity_scratch[i]);
                     dst[i].vx = rb.linear_velocity.x;
@@ -1827,30 +1827,30 @@ struct WasmRuntime::Impl {
                     dst[i].mass = rb.mass;
                     dst[i].motion_type = static_cast<uint32_t>(rb.motion_type);
                 }
-                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmPhysicsBody);
+                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(SkollaWasmPhysicsBody);
             }
             if (ctx.script_data_ptr != 0u) {
-                auto* dst = reinterpret_cast<MetaWasmScriptData*>(base_ptr + ctx.script_data_ptr);
+                auto* dst = reinterpret_cast<SkollaWasmScriptData*>(base_ptr + ctx.script_data_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
                     const auto& sd = pools.script.get(entity_scratch[i]);
-                    std::memcpy(&dst[i], &sd, sizeof(MetaWasmScriptData));
+                    std::memcpy(&dst[i], &sd, sizeof(SkollaWasmScriptData));
                 }
-                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmScriptData);
+                gathered_bytes += static_cast<uint64_t>(entity_count) * sizeof(SkollaWasmScriptData);
             }
         }
 
         if (input_count > 0u) {
-            const size_t bytes = static_cast<size_t>(input_count) * sizeof(MetaInputEvent);
+            const size_t bytes = static_cast<size_t>(input_count) * sizeof(SkollaInputEvent);
             std::memcpy(base_ptr + ctx.input_events_ptr, inputs.data(), bytes);
             gathered_bytes += bytes;
         }
         if (pose_count > 0u) {
-            const size_t bytes = static_cast<size_t>(pose_count) * sizeof(MetaPoseEvent);
+            const size_t bytes = static_cast<size_t>(pose_count) * sizeof(SkollaPoseEvent);
             std::memcpy(base_ptr + ctx.pose_events_ptr, poses.data(), bytes);
             gathered_bytes += bytes;
         }
         if (ui_event_count > 0u) {
-            const size_t bytes = static_cast<size_t>(ui_event_count) * sizeof(MetaWasmUiEvent);
+            const size_t bytes = static_cast<size_t>(ui_event_count) * sizeof(SkollaWasmUiEvent);
             std::memcpy(base_ptr + ctx.ui_events_ptr, ui_events.data(), bytes);
             gathered_bytes += bytes;
         }
@@ -1871,9 +1871,9 @@ struct WasmRuntime::Impl {
             }
             if (should_log_fault(sys.trap_faults)) {
                 const char* exc = wasm_runtime_get_exception(sys.inst);
-                META_LOG_ERROR("wasm: system '%s' trapped during update (scatter & commands "
+                SKOLLA_LOG_ERROR("wasm: system '%s' trapped during update (scatter & commands "
                                "skipped, occurrence %llu): %s",
-                               sys.meta.name.c_str(),
+                               sys.skolla.name.c_str(),
                                static_cast<unsigned long long>(sys.trap_faults),
                                exc != nullptr ? exc : "unknown trap");
             }
@@ -1888,9 +1888,9 @@ struct WasmRuntime::Impl {
         const uint64_t post_mem_bytes =
             wasm_memory_get_cur_page_count(sys.memory) * wasm_memory_get_bytes_per_page(sys.memory);
         if (base_ptr == nullptr ||
-            static_cast<uint64_t>(ctx_off) + sizeof(MetaWasmFrameContext) > post_mem_bytes ||
+            static_cast<uint64_t>(ctx_off) + sizeof(SkollaWasmFrameContext) > post_mem_bytes ||
             static_cast<uint64_t>(data_base) + layout.total_data_bytes > post_mem_bytes) {
-            META_LOG_ERROR("wasm: '%s' linear memory invalid after update", sys.meta.name.c_str());
+            SKOLLA_LOG_ERROR("wasm: '%s' linear memory invalid after update", sys.skolla.name.c_str());
             return;
         }
 
@@ -1900,16 +1900,16 @@ struct WasmRuntime::Impl {
         uint64_t scattered_bytes = 0u;
         uint32_t rejected = 0u; // non-finite records left unapplied
         if (entity_count > 0u && scatter_mask != 0u) {
-            if ((scatter_mask & META_WASM_COMP_LOCAL_TRANSFORM) != 0u &&
+            if ((scatter_mask & SKOLLA_WASM_COMP_LOCAL_TRANSFORM) != 0u &&
                 ctx.local_transforms_ptr != 0u) {
                 const auto* src =
-                    reinterpret_cast<const MetaWasmTransform*>(base_ptr + ctx.local_transforms_ptr);
+                    reinterpret_cast<const SkollaWasmTransform*>(base_ptr + ctx.local_transforms_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
                     const entt::entity e = entity_scratch[i];
                     auto& lt = pools.local.get(e);
                     // Untouched records must be skipped before normalizing:
                     // that alone can flip a bit, teleporting the body.
-                    if (std::memcmp(&src[i], &lt.trs, sizeof(MetaWasmTransform)) == 0) {
+                    if (std::memcmp(&src[i], &lt.trs, sizeof(SkollaWasmTransform)) == 0) {
                         continue;
                     }
                     math::TRS trs{};
@@ -1932,23 +1932,23 @@ struct WasmRuntime::Impl {
                         }
                     }
                 }
-                scattered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmTransform);
+                scattered_bytes += static_cast<uint64_t>(entity_count) * sizeof(SkollaWasmTransform);
             }
 
-            if ((scatter_mask & META_WASM_COMP_RENDERABLE) != 0u && ctx.renderables_ptr != 0u) {
+            if ((scatter_mask & SKOLLA_WASM_COMP_RENDERABLE) != 0u && ctx.renderables_ptr != 0u) {
                 const auto* src =
-                    reinterpret_cast<const MetaWasmRenderable*>(base_ptr + ctx.renderables_ptr);
+                    reinterpret_cast<const SkollaWasmRenderable*>(base_ptr + ctx.renderables_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
                     std::memcpy(static_cast<void*>(&pools.renderable.get(entity_scratch[i])), &src[i],
-                                sizeof(MetaWasmRenderable));
+                                sizeof(SkollaWasmRenderable));
                 }
-                scattered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmRenderable);
+                scattered_bytes += static_cast<uint64_t>(entity_count) * sizeof(SkollaWasmRenderable);
             }
 
-            if ((scatter_mask & META_WASM_COMP_PHYSICS_BODY) != 0u &&
+            if ((scatter_mask & SKOLLA_WASM_COMP_PHYSICS_BODY) != 0u &&
                 ctx.physics_bodies_ptr != 0u) {
                 const auto* src =
-                    reinterpret_cast<const MetaWasmPhysicsBody*>(base_ptr + ctx.physics_bodies_ptr);
+                    reinterpret_cast<const SkollaWasmPhysicsBody*>(base_ptr + ctx.physics_bodies_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
                     const math::Vec3 lin{src[i].vx, src[i].vy, src[i].vz};
                     const math::Vec3 ang{src[i].wx, src[i].wy, src[i].wz};
@@ -1966,22 +1966,22 @@ struct WasmRuntime::Impl {
                     }
                 }
                 scattered_bytes +=
-                    static_cast<uint64_t>(entity_count) * sizeof(MetaWasmPhysicsBody);
+                    static_cast<uint64_t>(entity_count) * sizeof(SkollaWasmPhysicsBody);
             }
 
-            if ((scatter_mask & META_WASM_COMP_SCRIPT_DATA) != 0u && ctx.script_data_ptr != 0u) {
+            if ((scatter_mask & SKOLLA_WASM_COMP_SCRIPT_DATA) != 0u && ctx.script_data_ptr != 0u) {
                 const auto* src =
-                    reinterpret_cast<const MetaWasmScriptData*>(base_ptr + ctx.script_data_ptr);
+                    reinterpret_cast<const SkollaWasmScriptData*>(base_ptr + ctx.script_data_ptr);
                 for (uint32_t i = 0u; i < entity_count; ++i) {
                     std::memcpy(static_cast<void*>(&pools.script.get(entity_scratch[i])), &src[i],
-                                sizeof(MetaWasmScriptData));
+                                sizeof(SkollaWasmScriptData));
                 }
-                scattered_bytes += static_cast<uint64_t>(entity_count) * sizeof(MetaWasmScriptData);
+                scattered_bytes += static_cast<uint64_t>(entity_count) * sizeof(SkollaWasmScriptData);
             }
         }
         if (rejected > 0u && should_log_fault(sys.data_faults)) {
-            META_LOG_WARN("wasm: '%s' wrote %u non-finite records; they were not applied",
-                          sys.meta.name.c_str(), rejected);
+            SKOLLA_LOG_WARN("wasm: '%s' wrote %u non-finite records; they were not applied",
+                          sys.skolla.name.c_str(), rejected);
         }
         stats.bytes_scattered += scattered_bytes;
 
@@ -1989,18 +1989,18 @@ struct WasmRuntime::Impl {
         // 4) BULK COMMAND READ-BACK (deferred execution after scatter)
         // -----------------------------------------------------------------
         if (ctx.commands_ptr != 0u && ctx.command_capacity > 0u) {
-            MetaWasmFrameContext post_ctx{};
+            SkollaWasmFrameContext post_ctx{};
             std::memcpy(&post_ctx, base_ptr + ctx_off, sizeof(post_ctx));
             uint32_t cmd_count = post_ctx.command_count;
             if (cmd_count > ctx.command_capacity) {
-                META_LOG_WARN("wasm: '%s' reported command_count=%u > capacity=%u; clamping",
-                              sys.meta.name.c_str(), cmd_count, ctx.command_capacity);
+                SKOLLA_LOG_WARN("wasm: '%s' reported command_count=%u > capacity=%u; clamping",
+                              sys.skolla.name.c_str(), cmd_count, ctx.command_capacity);
                 cmd_count = ctx.command_capacity;
             }
             if (cmd_count > 0u) {
                 command_scratch.resize(cmd_count);
                 std::memcpy(command_scratch.data(), base_ptr + ctx.commands_ptr,
-                            static_cast<size_t>(cmd_count) * sizeof(MetaWasmCommand));
+                            static_cast<size_t>(cmd_count) * sizeof(SkollaWasmCommand));
                 const uint8_t* str_arena =
                     (ctx.string_arena_ptr != 0u) ? (base_ptr + ctx.string_arena_ptr) : nullptr;
                 entt::entity last_spawned = entt::null;
@@ -2012,11 +2012,11 @@ struct WasmRuntime::Impl {
         }
     }
 
-    void execute_stage(bool fixed_step, MetaEngine& engine, float dt, float unscaled_dt,
+    void execute_stage(bool fixed_step, SkollaEngine& engine, float dt, float unscaled_dt,
                        float time_scale, uint64_t frame_index,
-                       const std::vector<MetaInputEvent>& inputs,
-                       const std::vector<MetaPoseEvent>& poses,
-                       const std::vector<MetaWasmUiEvent>& ui_events) {
+                       const std::vector<SkollaInputEvent>& inputs,
+                       const std::vector<SkollaPoseEvent>& poses,
+                       const std::vector<SkollaWasmUiEvent>& ui_events) {
         if (systems.empty()) {
             return;
         }
@@ -2047,19 +2047,19 @@ struct WasmRuntime::Impl {
     explicit Impl(bool) {}
     void clear() {}
     bool load_system_bytes(const uint8_t*, size_t, const WasmSystemConfig&) {
-        META_LOG_ERROR("wasm: WAMR runtime is disabled on this build target");
+        SKOLLA_LOG_ERROR("wasm: WAMR runtime is disabled on this build target");
         return false;
     }
     bool load_system_file(const std::string&, const WasmSystemConfig&) {
-        META_LOG_ERROR("wasm: WAMR runtime is disabled on this build target");
+        SKOLLA_LOG_ERROR("wasm: WAMR runtime is disabled on this build target");
         return false;
     }
     bool unload_system(std::string_view) { return false; }
     bool adopt(Impl&, const std::string&) { return true; } // nothing can be loaded
     bool rebuild_schedule(const std::string&) { return true; }
-    void execute_stage(bool, MetaEngine&, float, float, float, uint64_t,
-                       const std::vector<MetaInputEvent>&, const std::vector<MetaPoseEvent>&,
-                       const std::vector<MetaWasmUiEvent>&) {}
+    void execute_stage(bool, SkollaEngine&, float, float, float, uint64_t,
+                       const std::vector<SkollaInputEvent>&, const std::vector<SkollaPoseEvent>&,
+                       const std::vector<SkollaWasmUiEvent>&) {}
 #endif
 };
 
@@ -2096,20 +2096,20 @@ bool WasmRuntime::rebuild_schedule(const std::string& baked_graph_path) {
     return impl_->rebuild_schedule(baked_graph_path);
 }
 
-void WasmRuntime::execute_variable_systems(MetaEngine& engine, float dt, float unscaled_dt,
+void WasmRuntime::execute_variable_systems(SkollaEngine& engine, float dt, float unscaled_dt,
                                            float time_scale, uint64_t frame_index,
-                                           const std::vector<MetaInputEvent>& inputs,
-                                           const std::vector<MetaPoseEvent>& poses,
-                                           const std::vector<MetaWasmUiEvent>& ui_events) {
+                                           const std::vector<SkollaInputEvent>& inputs,
+                                           const std::vector<SkollaPoseEvent>& poses,
+                                           const std::vector<SkollaWasmUiEvent>& ui_events) {
     impl_->execute_stage(false, engine, dt, unscaled_dt, time_scale, frame_index, inputs, poses,
                          ui_events);
 }
 
-void WasmRuntime::execute_fixed_systems(MetaEngine& engine, float fixed_dt, float time_scale,
+void WasmRuntime::execute_fixed_systems(SkollaEngine& engine, float fixed_dt, float time_scale,
                                         uint64_t frame_index,
-                                        const std::vector<MetaInputEvent>& inputs,
-                                        const std::vector<MetaPoseEvent>& poses,
-                                        const std::vector<MetaWasmUiEvent>& ui_events) {
+                                        const std::vector<SkollaInputEvent>& inputs,
+                                        const std::vector<SkollaPoseEvent>& poses,
+                                        const std::vector<SkollaWasmUiEvent>& ui_events) {
     impl_->execute_stage(true, engine, fixed_dt, fixed_dt, time_scale, frame_index, inputs, poses,
                          ui_events);
 }
@@ -2127,7 +2127,7 @@ bool WasmRuntime::empty() const noexcept {
 }
 
 ExecutionSchedule WasmRuntime::active_schedule(bool fixed_step) const {
-#if META_ENABLE_WASM
+#if SKOLLA_ENABLE_WASM
     if (impl_->schedule_dirty) {
         (void)impl_->rebuild_schedule(impl_->baked_graph_path);
     }
@@ -2140,11 +2140,11 @@ ExecutionSchedule WasmRuntime::active_schedule(bool fixed_step) const {
 
 std::vector<SystemNodeMetadata> WasmRuntime::stage_metadata(bool fixed_step) const {
     std::vector<SystemNodeMetadata> out;
-#if META_ENABLE_WASM
+#if SKOLLA_ENABLE_WASM
     for (const auto& s : impl_->systems) {
-        const bool is_fixed = (s->meta.flags & META_WASM_FLAG_FIXED_STEP) != 0u;
+        const bool is_fixed = (s->skolla.flags & SKOLLA_WASM_FLAG_FIXED_STEP) != 0u;
         if (is_fixed == fixed_step) {
-            out.push_back(s->meta);
+            out.push_back(s->skolla);
         }
     }
 #else
@@ -2157,4 +2157,4 @@ WasmRuntimeStats WasmRuntime::stats() const noexcept {
     return impl_->stats;
 }
 
-} // namespace meta::wasm
+} // namespace skolla::wasm

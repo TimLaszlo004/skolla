@@ -7,12 +7,12 @@
 
 #include <algorithm>
 
-#include "core/simulation_worker.h" // META_HAS_THREADS
+#include "core/simulation_worker.h" // SKOLLA_HAS_THREADS
 
-namespace meta {
+namespace skolla {
 
 std::shared_ptr<WorkerPool> WorkerPool::acquire() noexcept {
-#if META_HAS_THREADS
+#if SKOLLA_HAS_THREADS
     static std::mutex instance_mutex;
     static std::weak_ptr<WorkerPool> instance;
     constexpr uint32_t kMaxWorkers = 3u;
@@ -121,4 +121,4 @@ void WorkerPool::worker_main_(uint32_t thread_index) noexcept {
     }
 }
 
-} // namespace meta
+} // namespace skolla

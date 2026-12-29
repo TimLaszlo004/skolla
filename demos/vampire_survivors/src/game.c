@@ -1,5 +1,5 @@
 /*
- * Vampire Survivors 3D Top-Down Gameplay System (Meta-Engine WASM ABI v2)
+ * Vampire Survivors 3D Top-Down Gameplay System (Skolla WASM ABI v2)
  *
  * Pure freestanding C11 compiled to wasm32 with zero libc / zero host FFI.
  * Drives player movement, top-down follow camera + hit shake, 4 enemy types
@@ -12,7 +12,7 @@
 
 #define GUEST_EXPORT(name) __attribute__((export_name(name)))
 
-/* ---- Asset IDs (must match meta_scene.txt) ---- */
+/* ---- Asset IDs (must match skolla_scene.txt) ---- */
 #define ASSET_HERO     1u
 #define ASSET_SLIME    2u
 #define ASSET_BAT      3u
@@ -154,15 +154,15 @@ static uint32_t rng_next(void) {
 static float rng_f01(void) { return (float)(rng_next() & 0xFFFFFFu) / 16777216.0f; }
 
 /* ---- Descriptor & Host Context ---- */
-static MetaWasmFrameContext* g_ctx;
+static SkollaWasmFrameContext* g_ctx;
 static uint32_t g_arena_cursor;
 
-static const MetaWasmSystemDesc g_desc = {
-    .abi_version = META_WASM_ABI_VERSION,
-    .struct_size = sizeof(MetaWasmSystemDesc),
-    .read_mask = META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_RENDERABLE | META_WASM_COMP_SCRIPT_DATA,
-    .write_mask = META_WASM_COMP_LOCAL_TRANSFORM | META_WASM_COMP_RENDERABLE | META_WASM_COMP_SCRIPT_DATA,
-    .flags = META_WASM_FLAG_READ_INPUT | META_WASM_FLAG_READ_UI_EVENTS | META_WASM_FLAG_EMIT_COMMANDS,
+static const SkollaWasmSystemDesc g_desc = {
+    .abi_version = SKOLLA_WASM_ABI_VERSION,
+    .struct_size = sizeof(SkollaWasmSystemDesc),
+    .read_mask = SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_RENDERABLE | SKOLLA_WASM_COMP_SCRIPT_DATA,
+    .write_mask = SKOLLA_WASM_COMP_LOCAL_TRANSFORM | SKOLLA_WASM_COMP_RENDERABLE | SKOLLA_WASM_COMP_SCRIPT_DATA,
+    .flags = SKOLLA_WASM_FLAG_READ_INPUT | SKOLLA_WASM_FLAG_READ_UI_EVENTS | SKOLLA_WASM_FLAG_EMIT_COMMANDS,
     .script_kind = 0u,
     .priority = 0,
     .max_commands = 1024u,
@@ -181,12 +181,12 @@ static uint32_t arena_push(const char* s, uint32_t len) {
     return off;
 }
 
-static MetaWasmCommand* alloc_cmd(uint32_t type) {
+static SkollaWasmCommand* alloc_cmd(uint32_t type) {
     if (!g_ctx->commands_ptr || g_ctx->command_count >= g_ctx->command_capacity) {
-        return (MetaWasmCommand*)0;
+        return (SkollaWasmCommand*)0;
     }
-    MetaWasmCommand* cmds = (MetaWasmCommand*)g_ctx->commands_ptr;
-    MetaWasmCommand* c = &cmds[g_ctx->command_count++];
+    SkollaWasmCommand* cmds = (SkollaWasmCommand*)g_ctx->commands_ptr;
+    SkollaWasmCommand* c = &cmds[g_ctx->command_count++];
     uint32_t* words = (uint32_t*)c;
     for (uint32_t i = 0; i < 16u; ++i) words[i] = 0u;
     c->type = type;
@@ -194,17 +194,17 @@ static MetaWasmCommand* alloc_cmd(uint32_t type) {
 }
 
 static void cmd_set_time_scale(float scale) {
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_SET_TIME_SCALE);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_SET_TIME_SCALE);
     if (c) c->f[0] = scale;
 }
 
 static void cmd_host_action(uint32_t action) {
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_HOST_ACTION);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_HOST_ACTION);
     if (c) c->u0 = action;
 }
 
 static void cmd_audio_play(uint32_t voice_id, uint32_t asset_id, uint32_t bus, uint32_t flags, float vol, float pitch) {
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_AUDIO_PLAY);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_AUDIO_PLAY);
     if (!c) return;
     c->u0 = voice_id;
     c->u1 = asset_id;
@@ -215,7 +215,7 @@ static void cmd_audio_play(uint32_t voice_id, uint32_t asset_id, uint32_t bus, u
 }
 
 static void cmd_audio_control(uint32_t target, uint32_t action, float value) {
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_AUDIO_CONTROL);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_AUDIO_CONTROL);
     if (!c) return;
     c->u0 = target;
     c->u1 = action;
@@ -223,7 +223,7 @@ static void cmd_audio_control(uint32_t target, uint32_t action, float value) {
 }
 
 static void cmd_audio_bus_vol(uint32_t bus, float vol, uint32_t muted) {
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_AUDIO_BUS_VOLUME);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_AUDIO_BUS_VOLUME);
     if (!c) return;
     c->u0 = bus;
     c->u1 = muted;
@@ -236,7 +236,7 @@ static void cmd_ui_text(const char* id, const char* text) {
     uint32_t id_off = arena_push(id, id_len);
     uint32_t tx_off = arena_push(text, tx_len);
     if (id_off == 0xFFFFFFFFu || tx_off == 0xFFFFFFFFu) return;
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_UI_SET_TEXT);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_UI_SET_TEXT);
     if (!c) return;
     c->u0 = id_off;
     c->u1 = id_len;
@@ -252,7 +252,7 @@ static void cmd_ui_prop(const char* id, const char* prop, const char* val) {
     uint32_t pv_off = arena_push(prop, p_len);
     uint32_t v_off = arena_push(val, v_len);
     if (id_off == 0xFFFFFFFFu || pv_off == 0xFFFFFFFFu || v_off == 0xFFFFFFFFu) return;
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_UI_SET_PROPERTY);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_UI_SET_PROPERTY);
     if (!c) return;
     c->u0 = id_off;
     c->u1 = id_len;
@@ -266,7 +266,7 @@ static void cmd_ui_class(const char* id, const char* cls, uint32_t active) {
     uint32_t id_off = arena_push(id, id_len);
     uint32_t c_off = arena_push(cls, c_len);
     if (id_off == 0xFFFFFFFFu || c_off == 0xFFFFFFFFu) return;
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_UI_SET_CLASS);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_UI_SET_CLASS);
     if (!c) return;
     c->u0 = id_off;
     c->u1 = id_len;
@@ -280,7 +280,7 @@ static void cmd_ui_value(const char* id, const char* val) {
     uint32_t id_off = arena_push(id, id_len);
     uint32_t v_off = arena_push(val, v_len);
     if (id_off == 0xFFFFFFFFu || v_off == 0xFFFFFFFFu) return;
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_UI_SET_VALUE);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_UI_SET_VALUE);
     if (!c) return;
     c->u0 = id_off;
     c->u1 = id_len;
@@ -289,7 +289,7 @@ static void cmd_ui_value(const char* id, const char* val) {
 }
 
 static void cmd_ui_focus(const char* id) {
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_UI_FOCUS);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_UI_FOCUS);
     if (!c) return;
     if (!id || !id[0]) {
         c->u0 = 0u;
@@ -304,7 +304,7 @@ static void cmd_ui_focus(const char* id) {
 }
 
 static void cmd_destroy(uint32_t entity_id) {
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_DESTROY_ENTITY);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_DESTROY_ENTITY);
     if (c) c->entity_id = entity_id;
 }
 
@@ -314,7 +314,7 @@ static void cmd_spawn_full(uint32_t asset_id, uint32_t render_flags, uint32_t ki
                            float sx, float sy, float sz,
                            uint32_t u0, uint32_t u1, uint32_t tint_rgba,
                            const float f10[10]) {
-    MetaWasmCommand* sp = alloc_cmd(META_WASM_CMD_SPAWN_ENTITY);
+    SkollaWasmCommand* sp = alloc_cmd(SKOLLA_WASM_CMD_SPAWN_ENTITY);
     if (!sp) return;
     sp->u0 = asset_id;
     sp->u1 = render_flags;
@@ -324,7 +324,7 @@ static void cmd_spawn_full(uint32_t asset_id, uint32_t render_flags, uint32_t ki
     sp->f[3] = qx; sp->f[4] = qy; sp->f[5] = qz; sp->f[6] = qw;
     sp->f[7] = sx; sp->f[8] = sy; sp->f[9] = sz;
 
-    MetaWasmCommand* sd = alloc_cmd(META_WASM_CMD_SET_SCRIPT_DATA);
+    SkollaWasmCommand* sd = alloc_cmd(SKOLLA_WASM_CMD_SET_SCRIPT_DATA);
     if (!sd) return;
     sd->entity_id = 0u; /* target most recently spawned entity */
     sd->u0 = u0;
@@ -510,10 +510,10 @@ static const char* upgrade_desc(uint32_t u) {
 
 /* ---- Audio Volume Sync ---- */
 static void sync_audio_volumes(void) {
-    cmd_audio_bus_vol(META_AUDIO_BUS_MASTER, (float)g_vol_master * 0.01f, g_muted);
-    cmd_audio_bus_vol(META_AUDIO_BUS_MUSIC,  (float)g_vol_music * 0.01f,  g_muted);
-    cmd_audio_bus_vol(META_AUDIO_BUS_SFX,    (float)g_vol_sfx * 0.01f,    g_muted);
-    cmd_audio_bus_vol(META_AUDIO_BUS_UI,     (float)g_vol_sfx * 0.01f,    g_muted);
+    cmd_audio_bus_vol(SKOLLA_AUDIO_BUS_MASTER, (float)g_vol_master * 0.01f, g_muted);
+    cmd_audio_bus_vol(SKOLLA_AUDIO_BUS_MUSIC,  (float)g_vol_music * 0.01f,  g_muted);
+    cmd_audio_bus_vol(SKOLLA_AUDIO_BUS_SFX,    (float)g_vol_sfx * 0.01f,    g_muted);
+    cmd_audio_bus_vol(SKOLLA_AUDIO_BUS_UI,     (float)g_vol_sfx * 0.01f,    g_muted);
 }
 
 static void sync_options_labels(void) {
@@ -550,11 +550,11 @@ static void set_mode(uint32_t new_mode) {
 
     if (new_mode == MODE_PLAYING) {
         cmd_set_time_scale(1.0f);
-        cmd_audio_control(VOICE_BGM, META_AUDIO_SET_VOLUME, 1.0f);
+        cmd_audio_control(VOICE_BGM, SKOLLA_AUDIO_SET_VOLUME, 1.0f);
         cmd_ui_focus("");
     } else {
         cmd_set_time_scale(0.0f);
-        cmd_audio_control(VOICE_BGM, META_AUDIO_SET_VOLUME, 0.40f);
+        cmd_audio_control(VOICE_BGM, SKOLLA_AUDIO_SET_VOLUME, 0.40f);
         if (new_mode == MODE_PAUSED) {
             cmd_ui_focus("btn_resume");
         } else if (new_mode == MODE_OPTIONS) {
@@ -637,7 +637,7 @@ static void open_level_up(void) {
     cmd_ui_text("upg_title_2", upgrade_title(g_choices[2]));
     cmd_ui_text("upg_desc_2",  upgrade_desc(g_choices[2]));
 
-    cmd_audio_play(0u, AUDIO_LEVELUP, META_AUDIO_BUS_SFX, 0u, 0.9f, 1.0f);
+    cmd_audio_play(0u, AUDIO_LEVELUP, SKOLLA_AUDIO_BUS_SFX, 0u, 0.9f, 1.0f);
     set_mode(MODE_LEVELUP);
 }
 
@@ -655,7 +655,7 @@ static void apply_upgrade(uint32_t slot) {
         g_hp += 40.0f;
         if (g_hp > g_max_hp) g_hp = g_max_hp;
     }
-    cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.8f, 1.15f);
+    cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.8f, 1.15f);
     set_mode(MODE_PLAYING);
     g_hud_refresh = 0.0f;
 }
@@ -671,8 +671,8 @@ static void trigger_restart(void) {
     g_lv_speed = 1u; g_lv_might = 1u; g_lv_magnet = 1u;
     g_wand_cd = 0.35f; g_nova_cd = 1.8f; g_spawn_cd = 0.6f;
     g_hud_refresh = 0.0f;
-    cmd_audio_control(VOICE_BGM, META_AUDIO_STOP, 0.0f);
-    cmd_audio_play(VOICE_BGM, AUDIO_BGM, META_AUDIO_BUS_MUSIC, META_AUDIO_PLAY_LOOP, 1.0f, 1.0f);
+    cmd_audio_control(VOICE_BGM, SKOLLA_AUDIO_STOP, 0.0f);
+    cmd_audio_play(VOICE_BGM, AUDIO_BGM, SKOLLA_AUDIO_BUS_MUSIC, SKOLLA_AUDIO_PLAY_LOOP, 1.0f, 1.0f);
     set_mode(MODE_PLAYING);
 }
 
@@ -741,7 +741,7 @@ static void spawn_enemy(uint32_t archetype) {
     }
 
     float f10[10] = {hp, hp, spd, rad, dmg, 0.0f, 0.0f, 0.0f, rng_f01() * TWO_PI_F, 0.0f};
-    cmd_spawn_full(asset, META_RENDER_VISIBLE | META_RENDER_CAST_SHADOWS,
+    cmd_spawn_full(asset, SKOLLA_RENDER_VISIBLE | SKOLLA_RENDER_CAST_SHADOWS,
                    KIND_ENEMY, 0u,
                    ex, 0.0f, ez, 0.0f, 0.0f, 0.0f, 1.0f,
                    scale, scale, scale,
@@ -760,7 +760,7 @@ static void spawn_xp_gem(float x, float z, float xp_val, uint32_t tier) {
         sc = 1.35f;
     }
     float f10[10] = {xp_val, rng_f01() * TWO_PI_F, 0, 0, 0, 0, 0, 0, 0, 0};
-    cmd_spawn_full(ASSET_XP_GEM, META_RENDER_VISIBLE, KIND_XP, 0u,
+    cmd_spawn_full(ASSET_XP_GEM, SKOLLA_RENDER_VISIBLE, KIND_XP, 0u,
                    x, 0.45f, z, 0.0f, 0.0f, 0.0f, 1.0f,
                    sc, sc, sc, tier, 0u, tint, f10);
 }
@@ -768,53 +768,53 @@ static void spawn_xp_gem(float x, float z, float xp_val, uint32_t tier) {
 static void handle_inputs_and_ui_events(void) {
     /* 1) Raw input events */
     if (g_ctx->input_events_ptr && g_ctx->input_event_count > 0u) {
-        const MetaInputEvent* evs = (const MetaInputEvent*)g_ctx->input_events_ptr;
+        const SkollaInputEvent* evs = (const SkollaInputEvent*)g_ctx->input_events_ptr;
         for (uint32_t i = 0; i < g_ctx->input_event_count; ++i) {
-            const MetaInputEvent* e = &evs[i];
-            if (e->device_type == META_INPUT_KEYBOARD) {
+            const SkollaInputEvent* e = &evs[i];
+            if (e->device_type == SKOLLA_INPUT_KEYBOARD) {
                 uint32_t bit = 0u;
-                if (e->code == META_KEY_W || e->code == META_KEY_UP)    bit = 1u << 0u;
-                if (e->code == META_KEY_S || e->code == META_KEY_DOWN)  bit = 1u << 1u;
-                if (e->code == META_KEY_A || e->code == META_KEY_LEFT)  bit = 1u << 2u;
-                if (e->code == META_KEY_D || e->code == META_KEY_RIGHT) bit = 1u << 3u;
+                if (e->code == SKOLLA_KEY_W || e->code == SKOLLA_KEY_UP)    bit = 1u << 0u;
+                if (e->code == SKOLLA_KEY_S || e->code == SKOLLA_KEY_DOWN)  bit = 1u << 1u;
+                if (e->code == SKOLLA_KEY_A || e->code == SKOLLA_KEY_LEFT)  bit = 1u << 2u;
+                if (e->code == SKOLLA_KEY_D || e->code == SKOLLA_KEY_RIGHT) bit = 1u << 3u;
                 if (bit) {
-                    if (e->action == META_INPUT_ACTION_PRESS)        g_key_mask |= bit;
-                    else if (e->action == META_INPUT_ACTION_RELEASE) g_key_mask &= ~bit;
+                    if (e->action == SKOLLA_INPUT_ACTION_PRESS)        g_key_mask |= bit;
+                    else if (e->action == SKOLLA_INPUT_ACTION_RELEASE) g_key_mask &= ~bit;
                 }
-                if (e->action == META_INPUT_ACTION_PRESS) {
-                    if (e->code == META_KEY_ESCAPE || e->code == META_KEY_P) {
+                if (e->action == SKOLLA_INPUT_ACTION_PRESS) {
+                    if (e->code == SKOLLA_KEY_ESCAPE || e->code == SKOLLA_KEY_P) {
                         if (g_mode == MODE_PLAYING) {
-                            cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
+                            cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
                             set_mode(MODE_PAUSED);
                         } else if (g_mode == MODE_PAUSED) {
-                            cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
+                            cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
                             set_mode(MODE_PLAYING);
                         } else if (g_mode == MODE_OPTIONS) {
-                            cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
+                            cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
                             set_mode(MODE_PAUSED);
                         }
                     } else if (g_mode == MODE_LEVELUP) {
-                        if (e->code == META_KEY_1) apply_upgrade(0u);
-                        else if (e->code == META_KEY_2) apply_upgrade(1u);
-                        else if (e->code == META_KEY_3) apply_upgrade(2u);
+                        if (e->code == SKOLLA_KEY_1) apply_upgrade(0u);
+                        else if (e->code == SKOLLA_KEY_2) apply_upgrade(1u);
+                        else if (e->code == SKOLLA_KEY_3) apply_upgrade(2u);
                     }
                 }
-            } else if (e->device_type == META_INPUT_VIEWPORT) {
+            } else if (e->device_type == SKOLLA_INPUT_VIEWPORT) {
                 if (e->analog_x >= 1.0f && e->analog_y >= 1.0f) {
                     g_view_w = e->analog_x;
                     g_view_h = e->analog_y;
                 }
-            } else if (e->device_type == META_INPUT_MOUSE) {
-                if (e->action == META_INPUT_ACTION_MOVE && e->code == META_MOUSE_MOTION_ABSOLUTE) {
+            } else if (e->device_type == SKOLLA_INPUT_MOUSE) {
+                if (e->action == SKOLLA_INPUT_ACTION_MOVE && e->code == SKOLLA_MOUSE_MOTION_ABSOLUTE) {
                     g_mouse_x = e->analog_x;
                     g_mouse_y = e->analog_y;
-                } else if (e->action == META_INPUT_ACTION_PRESS && e->code == META_MOUSE_PRIMARY) {
+                } else if (e->action == SKOLLA_INPUT_ACTION_PRESS && e->code == SKOLLA_MOUSE_PRIMARY) {
                     g_mouse_move = g_mode == MODE_PLAYING &&
-                                   (e->ui_flags & META_INPUT_UI_POINTER) == 0u;
-                } else if (e->action == META_INPUT_ACTION_RELEASE && e->code == META_MOUSE_PRIMARY) {
+                                   (e->ui_flags & SKOLLA_INPUT_UI_POINTER) == 0u;
+                } else if (e->action == SKOLLA_INPUT_ACTION_RELEASE && e->code == SKOLLA_MOUSE_PRIMARY) {
                     g_mouse_move = 0u;
-                } else if (e->action == META_INPUT_ACTION_SCROLL && g_mode == MODE_PLAYING &&
-                           (e->ui_flags & (META_INPUT_UI_POINTER | META_INPUT_UI_HANDLED)) == 0u) {
+                } else if (e->action == SKOLLA_INPUT_ACTION_SCROLL && g_mode == MODE_PLAYING &&
+                           (e->ui_flags & (SKOLLA_INPUT_UI_POINTER | SKOLLA_INPUT_UI_HANDLED)) == 0u) {
                     /* +y scrolls down: zoom out. */
                     g_wheel += m_clampf(e->analog_y, -3.0f, 3.0f);
                     while (g_wheel >= 1.0f) {
@@ -826,17 +826,17 @@ static void handle_inputs_and_ui_events(void) {
                         g_wheel += 1.0f;
                     }
                 }
-            } else if (e->device_type == META_INPUT_GAMEPAD) {
-                if (e->action == META_INPUT_ACTION_MOVE && e->code == META_GP_AXIS_LEFT_STICK) {
-                    if ((e->ui_flags & META_INPUT_UI_HANDLED) == 0u) {
+            } else if (e->device_type == SKOLLA_INPUT_GAMEPAD) {
+                if (e->action == SKOLLA_INPUT_ACTION_MOVE && e->code == SKOLLA_GP_AXIS_LEFT_STICK) {
+                    if ((e->ui_flags & SKOLLA_INPUT_UI_HANDLED) == 0u) {
                         g_stick_x = e->analog_x;
                         g_stick_y = e->analog_y;
                     }
-                } else if (e->action == META_INPUT_ACTION_PRESS) {
-                    if (e->code == META_GP_START) {
+                } else if (e->action == SKOLLA_INPUT_ACTION_PRESS) {
+                    if (e->code == SKOLLA_GP_START) {
                         if (g_mode == MODE_PLAYING) set_mode(MODE_PAUSED);
                         else if (g_mode == MODE_PAUSED || g_mode == MODE_OPTIONS) set_mode(MODE_PLAYING);
-                    } else if (e->code == META_GP_EAST && (e->ui_flags & META_INPUT_UI_HANDLED) == 0u) {
+                    } else if (e->code == SKOLLA_GP_EAST && (e->ui_flags & SKOLLA_INPUT_UI_HANDLED) == 0u) {
                         if (g_mode == MODE_OPTIONS) set_mode(MODE_PAUSED);
                         else if (g_mode == MODE_PAUSED) set_mode(MODE_PLAYING);
                     }
@@ -847,7 +847,7 @@ static void handle_inputs_and_ui_events(void) {
 
     /* 2) RmlUi DOM events (clicks & slider changes) */
     if (g_ctx->ui_events_ptr && g_ctx->ui_event_count > 0u) {
-        const MetaWasmUiEvent* uevs = (const MetaWasmUiEvent*)g_ctx->ui_events_ptr;
+        const SkollaWasmUiEvent* uevs = (const SkollaWasmUiEvent*)g_ctx->ui_events_ptr;
         const uint32_t H_RESUME  = fnv1a("btn_resume");
         const uint32_t H_OPTIONS = fnv1a("btn_options");
         const uint32_t H_RESTART = fnv1a("btn_restart");
@@ -865,32 +865,32 @@ static void handle_inputs_and_ui_events(void) {
         const uint32_t H_UPG2    = fnv1a("btn_upg_2");
 
         for (uint32_t i = 0; i < g_ctx->ui_event_count; ++i) {
-            const MetaWasmUiEvent* ev = &uevs[i];
-            if (ev->event_type == META_WASM_UI_EVENT_CLICK) {
+            const SkollaWasmUiEvent* ev = &uevs[i];
+            if (ev->event_type == SKOLLA_WASM_UI_EVENT_CLICK) {
                 if (ev->element_id_hash == H_RESUME && g_mode == MODE_PAUSED) {
-                    cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
+                    cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
                     set_mode(MODE_PLAYING);
                 } else if (ev->element_id_hash == H_OPTIONS && g_mode == MODE_PAUSED) {
-                    cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
+                    cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
                     set_mode(MODE_OPTIONS);
                 } else if (ev->element_id_hash == H_BACK && g_mode == MODE_OPTIONS) {
-                    cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
+                    cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
                     set_mode(MODE_PAUSED);
                 } else if (ev->element_id_hash == H_MUTE && g_mode == MODE_OPTIONS) {
                     g_muted = g_muted ? 0u : 1u;
                     sync_audio_volumes();
                     sync_options_labels();
-                    cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
+                    cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
                 } else if (ev->element_id_hash == H_ZOOM && g_mode == MODE_OPTIONS) {
                     g_zoom_idx = (g_zoom_idx + 1u) % 3u;
                     sync_options_labels();
-                    cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
+                    cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
                 } else if ((ev->element_id_hash == H_RESTART || ev->element_id_hash == H_RETRY) &&
                            (g_mode == MODE_PAUSED || g_mode == MODE_GAMEOVER)) {
-                    cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.8f, 1.0f);
+                    cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.8f, 1.0f);
                     trigger_restart();
                 } else if (ev->element_id_hash == H_QUIT || ev->element_id_hash == H_GO_QUIT) {
-                    cmd_host_action(META_HOST_ACTION_QUIT);
+                    cmd_host_action(SKOLLA_HOST_ACTION_QUIT);
                 } else if (ev->element_id_hash == H_UPG0 && g_mode == MODE_LEVELUP) {
                     apply_upgrade(0u);
                 } else if (ev->element_id_hash == H_UPG1 && g_mode == MODE_LEVELUP) {
@@ -898,8 +898,8 @@ static void handle_inputs_and_ui_events(void) {
                 } else if (ev->element_id_hash == H_UPG2 && g_mode == MODE_LEVELUP) {
                     apply_upgrade(2u);
                 }
-            } else if (ev->event_type == META_WASM_UI_EVENT_CHANGE &&
-                       (ev->flags & META_WASM_UI_FLAG_HAS_FLOAT) != 0u) {
+            } else if (ev->event_type == SKOLLA_WASM_UI_EVENT_CHANGE &&
+                       (ev->flags & SKOLLA_WASM_UI_FLAG_HAS_FLOAT) != 0u) {
                 uint32_t pct = (uint32_t)m_clampf(ev->float_value + 0.5f, 0.0f, 100.0f);
                 if (ev->element_id_hash == H_MASTER) {
                     g_vol_master = pct;
@@ -919,7 +919,7 @@ static void handle_inputs_and_ui_events(void) {
                     char buf[48];
                     char* p = put_str(buf, "SFX Volume: "); p = put_u32(p, g_vol_sfx); p = put_str(p, "%"); *p = 0;
                     cmd_ui_text("lbl_sfx", buf);
-                    cmd_audio_play(0u, AUDIO_CLICK, META_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
+                    cmd_audio_play(0u, AUDIO_CLICK, SKOLLA_AUDIO_BUS_UI, 0u, 0.7f, 1.0f);
                 }
             }
         }
@@ -974,9 +974,9 @@ static void update_camera(float udt) {
     float q[4];
     quat_look_at(ex, ey, ez, tx, ty, tz, q);
 
-    MetaWasmCommand* c = alloc_cmd(META_WASM_CMD_SET_CAMERA);
+    SkollaWasmCommand* c = alloc_cmd(SKOLLA_WASM_CMD_SET_CAMERA);
     if (c) {
-        c->u0 = META_CAMERA_ACTIVE;
+        c->u0 = SKOLLA_CAMERA_ACTIVE;
         c->f[0] = ex; c->f[1] = ey; c->f[2] = ez;
         c->f[3] = q[0]; c->f[4] = q[1]; c->f[5] = q[2]; c->f[6] = q[3];
         c->f[7] = CAM_FOV_DEG;
@@ -991,7 +991,7 @@ GUEST_EXPORT("wasm_system_descriptor") uint32_t descriptor(void) {
 }
 
 GUEST_EXPORT("wasm_system_bind") void bind(uint32_t ctx_ptr) {
-    g_ctx = (MetaWasmFrameContext*)ctx_ptr;
+    g_ctx = (SkollaWasmFrameContext*)ctx_ptr;
 }
 
 GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
@@ -1004,7 +1004,7 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
         g_booted = 1u;
         sync_audio_volumes();
         sync_options_labels();
-        cmd_audio_play(VOICE_BGM, AUDIO_BGM, META_AUDIO_BUS_MUSIC, META_AUDIO_PLAY_LOOP, 1.0f, 1.0f);
+        cmd_audio_play(VOICE_BGM, AUDIO_BGM, SKOLLA_AUDIO_BUS_MUSIC, SKOLLA_AUDIO_PLAY_LOOP, 1.0f, 1.0f);
         set_mode(MODE_PLAYING);
         refresh_hud(0u);
     }
@@ -1012,9 +1012,9 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
     handle_inputs_and_ui_events();
 
     const uint32_t* ids = (const uint32_t*)g_ctx->entity_ids_ptr;
-    MetaWasmTransform* trs = (MetaWasmTransform*)g_ctx->local_transforms_ptr;
-    MetaWasmRenderable* rend = (MetaWasmRenderable*)g_ctx->renderables_ptr;
-    MetaWasmScriptData* sc = (MetaWasmScriptData*)g_ctx->script_data_ptr;
+    SkollaWasmTransform* trs = (SkollaWasmTransform*)g_ctx->local_transforms_ptr;
+    SkollaWasmRenderable* rend = (SkollaWasmRenderable*)g_ctx->renderables_ptr;
+    SkollaWasmScriptData* sc = (SkollaWasmScriptData*)g_ctx->script_data_ptr;
 
     /* Handle full run restart: destroy all non-player/non-obstacle entities */
     if (g_reset_pending) {
@@ -1151,11 +1151,11 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
             float q[4];
             quat_yaw(ang, q);
             float f10[10] = {vx, vz, bolt_dmg, 1.8f, 0.48f, 0, 0, 0, 0, 0};
-            cmd_spawn_full(ASSET_BOLT, META_RENDER_VISIBLE, KIND_BOLT, 0u,
+            cmd_spawn_full(ASSET_BOLT, SKOLLA_RENDER_VISIBLE, KIND_BOLT, 0u,
                            g_px, 1.05f, g_pz, q[0], q[1], q[2], q[3],
                            1.0f, 1.0f, 1.0f, pierce, 0u, 0u, f10);
         }
-        cmd_audio_play(0u, AUDIO_SHOOT, META_AUDIO_BUS_SFX, 0u, 0.45f, 0.95f + rng_f01() * 0.14f);
+        cmd_audio_play(0u, AUDIO_SHOOT, SKOLLA_AUDIO_BUS_SFX, 0u, 0.45f, 0.95f + rng_f01() * 0.14f);
     }
 
     /* 3b. Orbital Blades: maintain desired orb entity count */
@@ -1163,7 +1163,7 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
     if (desired_orbs > 6u) desired_orbs = 6u;
     if (orb_count < desired_orbs) {
         float f10[10] = {0};
-        cmd_spawn_full(ASSET_ORB, META_RENDER_VISIBLE, KIND_ORB, 0u,
+        cmd_spawn_full(ASSET_ORB, SKOLLA_RENDER_VISIBLE, KIND_ORB, 0u,
                        g_px + 3.2f, 1.0f, g_pz, 0.0f, 0.0f, 0.0f, 1.0f,
                        0.95f, 0.95f, 0.95f, orb_count, 0u, 0u, f10);
     }
@@ -1179,10 +1179,10 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
             float max_r = 4.8f + (float)(g_lv_nova - 1u) * 1.15f;
             float nova_dmg = (26.0f + (float)(g_lv_nova - 1u) * 10.0f) * might_mult;
             float f10[10] = {0.0f, 0.38f, max_r, 0, 0, 0, 0, 0, 0, 0};
-            cmd_spawn_full(ASSET_NOVA, META_RENDER_VISIBLE, KIND_NOVA, 0u,
+            cmd_spawn_full(ASSET_NOVA, SKOLLA_RENDER_VISIBLE, KIND_NOVA, 0u,
                            g_px, 0.35f, g_pz, 0.0f, 0.0f, 0.0f, 1.0f,
                            0.5f, 1.0f, 0.5f, 0u, 0u, 0u, f10);
-            cmd_audio_play(0u, AUDIO_SHOOT, META_AUDIO_BUS_SFX, 0u, 0.65f, 0.55f);
+            cmd_audio_play(0u, AUDIO_SHOOT, SKOLLA_AUDIO_BUS_SFX, 0u, 0.65f, 0.55f);
             g_cam_shake = 0.22f;
 
             /* Instant AoE damage & radial knockback */
@@ -1243,7 +1243,7 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
                             sc[fi].f[7] += (sc[i].f[1] / bl) * kb;
                         }
                         if (g_sfx_hit_cd <= 0.0f) {
-                            cmd_audio_play(0u, AUDIO_HIT, META_AUDIO_BUS_SFX, 0u, 0.45f, 0.9f + rng_f01() * 0.25f);
+                            cmd_audio_play(0u, AUDIO_HIT, SKOLLA_AUDIO_BUS_SFX, 0u, 0.45f, 0.9f + rng_f01() * 0.25f);
                             g_sfx_hit_cd = 0.055f;
                         }
                         if (sc[i].u0 > 0u) {
@@ -1282,7 +1282,7 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
                         sc[fi].f[7] -= (dz / d) * 4.0f;
                     }
                     if (g_sfx_hit_cd <= 0.0f) {
-                        cmd_audio_play(0u, AUDIO_HIT, META_AUDIO_BUS_SFX, 0u, 0.4f, 1.15f);
+                        cmd_audio_play(0u, AUDIO_HIT, SKOLLA_AUDIO_BUS_SFX, 0u, 0.4f, 1.15f);
                         g_sfx_hit_cd = 0.06f;
                     }
                 }
@@ -1316,7 +1316,7 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
                     if (g_sfx_xp_cd <= 0.0f) {
                         float pit = 0.92f + (float)(g_xp_pitch_streak % 7u) * 0.07f;
                         g_xp_pitch_streak++;
-                        cmd_audio_play(0u, AUDIO_XP, META_AUDIO_BUS_SFX, 0u, 0.42f, pit);
+                        cmd_audio_play(0u, AUDIO_XP, SKOLLA_AUDIO_BUS_SFX, 0u, 0.42f, pit);
                         g_sfx_xp_cd = 0.06f;
                     }
                 } else {
@@ -1338,7 +1338,7 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
                 g_hp += sc[i].f[0];
                 if (g_hp > g_max_hp) g_hp = g_max_hp;
                 cmd_destroy(ids[i]);
-                cmd_audio_play(0u, AUDIO_XP, META_AUDIO_BUS_SFX, 0u, 0.7f, 0.75f);
+                cmd_audio_play(0u, AUDIO_XP, SKOLLA_AUDIO_BUS_SFX, 0u, 0.7f, 0.75f);
             }
         }
     }
@@ -1355,7 +1355,7 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
                 if (arch == ENEMY_BOSS) {
                     spawn_xp_gem(trs[i].px, trs[i].pz, 22.0f, 2u);
                     float hf[10] = {30.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-                    cmd_spawn_full(ASSET_HEART, META_RENDER_VISIBLE, KIND_HEART, 0u,
+                    cmd_spawn_full(ASSET_HEART, SKOLLA_RENDER_VISIBLE, KIND_HEART, 0u,
                                    trs[i].px + 0.9f, 0.4f, trs[i].pz, 0, 0, 0, 1,
                                    1.1f, 1.1f, 1.1f, 0u, 0u, 0u, hf);
                 } else if (arch == ENEMY_SKELETON) {
@@ -1367,13 +1367,13 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
             }
             if (arch != ENEMY_BOSS && (rng_next() % 38u) == 0u) {
                 float hf[10] = {22.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-                cmd_spawn_full(ASSET_HEART, META_RENDER_VISIBLE, KIND_HEART, 0u,
+                cmd_spawn_full(ASSET_HEART, SKOLLA_RENDER_VISIBLE, KIND_HEART, 0u,
                                trs[i].px, 0.4f, trs[i].pz, 0, 0, 0, 1,
                                1.0f, 1.0f, 1.0f, 0u, 0u, 0u, hf);
             }
             cmd_destroy(ids[i]);
             if (g_sfx_hit_cd <= 0.02f) {
-                cmd_audio_play(0u, AUDIO_KILL, META_AUDIO_BUS_SFX, 0u, 0.50f, 0.9f + rng_f01() * 0.25f);
+                cmd_audio_play(0u, AUDIO_KILL, SKOLLA_AUDIO_BUS_SFX, 0u, 0.50f, 0.9f + rng_f01() * 0.25f);
                 g_sfx_hit_cd = 0.05f;
             }
             continue;
@@ -1449,7 +1449,7 @@ GUEST_EXPORT("wasm_system_update") void update(float dt, uint32_t count) {
             g_hp -= sc[i].f[4];
             g_invuln = 0.55f;
             g_cam_shake = 0.42f;
-            cmd_audio_play(0u, AUDIO_HURT, META_AUDIO_BUS_SFX, 0u, 0.78f, 1.0f);
+            cmd_audio_play(0u, AUDIO_HURT, SKOLLA_AUDIO_BUS_SFX, 0u, 0.78f, 1.0f);
             if (g_hp <= 0.0f) {
                 g_hp = 0.0f;
                 char gbuf[96];

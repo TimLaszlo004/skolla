@@ -6,22 +6,22 @@
  * future WASM batch sync passes can copy slices cleanly into linear memory.
  */
 
-#ifndef META_ENGINE_ECS_COMPONENTS_H
-#define META_ENGINE_ECS_COMPONENTS_H
+#ifndef SKOLLA_ENGINE_ECS_COMPONENTS_H
+#define SKOLLA_ENGINE_ECS_COMPONENTS_H
 
 #include <entt/entt.hpp>
 
 #include "core/math.h"
-#include "meta_engine/meta_engine_c_api.h"
+#include "skolla_engine/skolla_engine_c_api.h"
 
-namespace meta {
+namespace skolla {
 
-/** @brief Convenience aliases of the public MetaRenderFlags bitmask. */
+/** @brief Convenience aliases of the public SkollaRenderFlags bitmask. */
 namespace render_flags {
-    constexpr uint32_t kVisible     = META_RENDER_VISIBLE;
-    constexpr uint32_t kDirty       = META_RENDER_DIRTY;
-    constexpr uint32_t kCastShadows = META_RENDER_CAST_SHADOWS;
-    constexpr uint32_t kSkinned     = META_RENDER_SKINNED;
+    constexpr uint32_t kVisible     = SKOLLA_RENDER_VISIBLE;
+    constexpr uint32_t kDirty       = SKOLLA_RENDER_DIRTY;
+    constexpr uint32_t kCastShadows = SKOLLA_RENDER_CAST_SHADOWS;
+    constexpr uint32_t kSkinned     = SKOLLA_RENDER_SKINNED;
 } // namespace render_flags
 
 /**
@@ -89,7 +89,7 @@ struct HierarchyNode {
     entt::entity next_sibling{entt::null};
 };
 
-/** @brief Marks an entity as renderable (carried into MetaRenderTransform). */
+/** @brief Marks an entity as renderable (carried into SkollaRenderTransform). */
 struct Renderable {
     uint32_t asset_id{0};
     uint32_t flags{render_flags::kVisible | render_flags::kCastShadows};
@@ -237,7 +237,7 @@ struct DemoOrbit {
  *
  * `kind` lets WASM systems filter entities by gameplay archetype without
  * recompiling C++ (0 = untyped / matches wildcard systems).
- * Binary layout matches MetaWasmScriptData in src/wasm/wasm_abi.h bit-for-bit.
+ * Binary layout matches SkollaWasmScriptData in src/wasm/wasm_abi.h bit-for-bit.
  */
 struct ScriptData {
     uint32_t kind{0};
@@ -247,7 +247,7 @@ struct ScriptData {
     float    f[12]{};
 };
 
-static_assert(sizeof(ScriptData) == 64, "ScriptData must stay 64 bytes (matches MetaWasmScriptData)");
+static_assert(sizeof(ScriptData) == 64, "ScriptData must stay 64 bytes (matches SkollaWasmScriptData)");
 
 // ---------------------------------------------------------------------------
 // Phase 4 skeletal animation components (ozz-animation backend, RH Y-up).
@@ -268,8 +268,8 @@ struct AnimationLayer {
  * @brief Skeletal animation state attached to a skinned Renderable entity.
  *
  * Evaluated each step by AnimationSystem (ozz-animation) to emit flattened
- * column-major MetaBoneMatrix entries and populate MetaRenderTransform::bone_offset,
- * bone_count, and META_RENDER_SKINNED.
+ * column-major SkollaBoneMatrix entries and populate SkollaRenderTransform::bone_offset,
+ * bone_count, and SKOLLA_RENDER_SKINNED.
  */
 struct SkinnedMesh {
     static constexpr uint32_t kMaxLayers = 4u;
@@ -281,6 +281,6 @@ struct SkinnedMesh {
     uint8_t        apply_inverse_bind{1};  /**< Non-zero: output model * inv_bind; 0: raw model-space joint matrix. */
 };
 
-} // namespace meta
+} // namespace skolla
 
-#endif /* META_ENGINE_ECS_COMPONENTS_H */
+#endif /* SKOLLA_ENGINE_ECS_COMPONENTS_H */

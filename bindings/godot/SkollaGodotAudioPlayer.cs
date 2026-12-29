@@ -1,7 +1,7 @@
-// MetaGodotAudioPlayer.cs (Godot 4.x C# binding)
+// SkollaGodotAudioPlayer.cs (Godot 4.x C# binding)
 //
 // Generic audio host binding driving Godot's AudioServer buses (Master, Music,
-// SFX, UI) and a pooled bank of AudioStreamPlayer nodes from Meta-Engine audio
+// SFX, UI) and a pooled bank of AudioStreamPlayer nodes from Skolla audio
 // commands (AUDIO_PLAY, AUDIO_CONTROL, AUDIO_BUS_VOLUME).
 
 using System;
@@ -9,9 +9,9 @@ using System.Collections.Generic;
 using System.IO;
 using Godot;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public sealed class MetaGodotAudioPlayer : IDisposable
+    public sealed class SkollaGodotAudioPlayer : IDisposable
     {
         private const int kVoicePoolSize = 32;
         private static readonly string[] s_busNames = { "Master", "Music", "SFX", "UI" };
@@ -24,7 +24,7 @@ namespace MetaEngine
             public float BaseVolume = 1f;
         }
 
-        private readonly MetaHost _host;
+        private readonly SkollaHost _host;
         private readonly string _projectRoot;
         private readonly Node _root;
         private readonly VoiceSlot[] _pool = new VoiceSlot[kVoicePoolSize];
@@ -45,13 +45,13 @@ namespace MetaEngine
             }
         }
 
-        public MetaGodotAudioPlayer(MetaHost host, string projectRoot, Node parent)
+        public SkollaGodotAudioPlayer(SkollaHost host, string projectRoot, Node parent)
         {
             _host = host;
             _projectRoot = projectRoot;
             EnsureAudioBuses();
 
-            _root = new Node { Name = "MetaAudioPool" };
+            _root = new Node { Name = "SkollaAudioPool" };
             parent.AddChild(_root);
 
             for (int i = 0; i < kVoicePoolSize; ++i)
@@ -111,16 +111,16 @@ namespace MetaEngine
         private static float LinearToDbSafe(float linear) =>
             linear <= 0.0001f ? -80f : Mathf.LinearToDb(linear);
 
-        private void OnAssetRegistered(MetaAsset asset)
+        private void OnAssetRegistered(SkollaAsset asset)
         {
             string ext = Path.GetExtension(asset.Name).ToLowerInvariant();
             if (ext != ".wav") return;
             string path = Path.IsPathRooted(asset.Name)
                 ? asset.Name
                 : Path.Combine(_projectRoot, asset.Name);
-            if (!MetaGodotAssetLoader.TryLoadWav(path, out AudioStreamWav wav))
+            if (!SkollaGodotAssetLoader.TryLoadWav(path, out AudioStreamWav wav))
             {
-                GD.PushWarning($"MetaGodotAudioPlayer: failed to load WAV '{path}'");
+                GD.PushWarning($"SkollaGodotAudioPlayer: failed to load WAV '{path}'");
                 return;
             }
             _streams[asset.Id] = wav;
@@ -161,11 +161,11 @@ namespace MetaEngine
             return _pool[0];
         }
 
-        private void OnAudioPlay(MetaAudioPlayRequest req)
+        private void OnAudioPlay(SkollaAudioPlayRequest req)
         {
             if (!_streams.TryGetValue(req.AssetId, out AudioStreamWav baseWav)) return;
 
-            bool loop = (req.Flags & MetaAudioPlayFlags.Loop) != 0u;
+            bool loop = (req.Flags & SkollaAudioPlayFlags.Loop) != 0u;
             AudioStreamWav stream = baseWav;
             if (baseWav.LoopMode != (loop ? AudioStreamWav.LoopModeEnum.Forward : AudioStreamWav.LoopModeEnum.Disabled))
             {
@@ -188,44 +188,44 @@ namespace MetaEngine
             p.Play();
         }
 
-        private void OnAudioControl(MetaAudioControlRequest req)
+        private void OnAudioControl(SkollaAudioControlRequest req)
         {
-            bool busAction = req.Action >= MetaAudioControlAction.StopBus;
+            bool busAction = req.Action >= SkollaAudioControlAction.StopBus;
             for (int i = 0; i < _pool.Length; ++i)
             {
                 var slot = _pool[i];
                 bool match = busAction
-                    ? (slot.Bus == req.TargetId || req.TargetId == MetaAudioBus.Master)
+                    ? (slot.Bus == req.TargetId || req.TargetId == SkollaAudioBus.Master)
                     : (req.TargetId != 0u && slot.VoiceId == req.TargetId);
                 if (!match) continue;
 
                 switch (req.Action)
                 {
-                    case MetaAudioControlAction.Stop:
-                    case MetaAudioControlAction.StopBus:
+                    case SkollaAudioControlAction.Stop:
+                    case SkollaAudioControlAction.StopBus:
                         slot.Player.Stop();
                         slot.VoiceId = 0u;
                         break;
-                    case MetaAudioControlAction.Pause:
-                    case MetaAudioControlAction.PauseBus:
+                    case SkollaAudioControlAction.Pause:
+                    case SkollaAudioControlAction.PauseBus:
                         slot.Player.StreamPaused = true;
                         break;
-                    case MetaAudioControlAction.Resume:
-                    case MetaAudioControlAction.ResumeBus:
+                    case SkollaAudioControlAction.Resume:
+                    case SkollaAudioControlAction.ResumeBus:
                         slot.Player.StreamPaused = false;
                         break;
-                    case MetaAudioControlAction.SetVolume:
+                    case SkollaAudioControlAction.SetVolume:
                         slot.BaseVolume = req.Value;
                         slot.Player.VolumeDb = LinearToDbSafe(req.Value);
                         break;
-                    case MetaAudioControlAction.SetPitch:
+                    case SkollaAudioControlAction.SetPitch:
                         slot.Player.PitchScale = Mathf.Clamp(req.Value, 0.1f, 3f);
                         break;
                 }
             }
         }
 
-        private void OnAudioBusVolume(MetaAudioBusVolumeRequest req)
+        private void OnAudioBusVolume(SkollaAudioBusVolumeRequest req)
         {
             int idx = AudioServer.GetBusIndex(BusName(req.Bus));
             if (idx < 0) return;

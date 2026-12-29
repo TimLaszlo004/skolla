@@ -1,67 +1,67 @@
-# Meta-Game Engine — Top-to-Bottom Function Reference
+# Skolla-Game Engine — Top-to-Bottom Function Reference
 
 A file-by-file walkthrough of `include/` and `src/` (C-ABI v2). For diagrams,
 ownership, and threading contracts see `docs/architecture.md`.
 
 ---
 
-## Public Headers (`include/meta_engine/`)
+## Public Headers (`include/skolla_engine/`)
 
-### `meta_engine_c_api.h` — C-ABI v2 Boundary
+### `skolla_engine_c_api.h` — C-ABI v2 Boundary
 
-Strict ISO C11 / C++20 boundary exporting exactly **6 symbols** via `META_API`
+Strict ISO C11 / C++20 boundary exporting exactly **6 symbols** via `SKOLLA_API`
 (`__declspec(dllexport)` on Windows, `visibility("default")` on POSIX; all
 internal C++ symbols hidden).
 
-* **Versioning & Diagnostics** — `META_ENGINE_ABI_VERSION` (`2u`), `MetaResult`
-  (`META_OK`, `META_ERR_INVALID_ARGUMENT`, `META_ERR_ABI_MISMATCH`,
-  `META_ERR_OUT_OF_MEMORY`, `META_ERR_QUEUE_FULL`, `META_ERR_INTERNAL`),
-  `MetaLogLevel`, `MetaLogCallback`, `MetaEngineConfigFlags`
-  (`META_CONFIG_NONE`, `META_CONFIG_ASYNC_SIM_THREAD`), and `MetaEngineConfig`
+* **Versioning & Diagnostics** — `SKOLLA_ENGINE_ABI_VERSION` (`2u`), `SkollaResult`
+  (`SKOLLA_OK`, `SKOLLA_ERR_INVALID_ARGUMENT`, `SKOLLA_ERR_ABI_MISMATCH`,
+  `SKOLLA_ERR_OUT_OF_MEMORY`, `SKOLLA_ERR_QUEUE_FULL`, `SKOLLA_ERR_INTERNAL`),
+  `SkollaLogLevel`, `SkollaLogCallback`, `SkollaEngineConfigFlags`
+  (`SKOLLA_CONFIG_NONE`, `SKOLLA_CONFIG_ASYNC_SIM_THREAD`), and `SkollaEngineConfig`
   (validates `abi_version`, `struct_size`, and `flags`; optional host log sink).
 * **Hot-Path & Rendering Structs**
-  * `MetaRenderFlags` — `META_RENDER_VISIBLE`, `META_RENDER_DIRTY`,
-    `META_RENDER_CAST_SHADOWS`, `META_RENDER_SKINNED`.
-  * `MetaRenderTransform` (64 B, 16 B aligned — 1 cache line) — RH Y-Up world
+  * `SkollaRenderFlags` — `SKOLLA_RENDER_VISIBLE`, `SKOLLA_RENDER_DIRTY`,
+    `SKOLLA_RENDER_CAST_SHADOWS`, `SKOLLA_RENDER_SKINNED`.
+  * `SkollaRenderTransform` (64 B, 16 B aligned — 1 cache line) — RH Y-Up world
     position, unit quaternion, scale, `asset_id`, `flags`, `render_handle`,
     `bone_offset`, `bone_count`.
-  * `MetaRenderBatch` (16 B, 16 B aligned) — contiguous slice of `transforms`
+  * `SkollaRenderBatch` (16 B, 16 B aligned) — contiguous slice of `transforms`
     grouped by `(asset_id, cast_shadows, skinned)`.
-  * `MetaBoneMatrix` (64 B, 16 B aligned) — column-major mat4 (Phase 4).
-  * `MetaUIVertex` (20 B) & `MetaUIDrawCommand` (28 B) — RmlUi overlay buffers
+  * `SkollaBoneMatrix` (64 B, 16 B aligned) — column-major mat4 (Phase 4).
+  * `SkollaUIVertex` (20 B) & `SkollaUIDrawCommand` (28 B) — RmlUi overlay buffers
     (Phase 4).
 * **Durable Command Structs**
-  * `MetaCommandType` — `REGISTER_ASSET`, `UNREGISTER_ASSET`, `INSTANTIATE`,
+  * `SkollaCommandType` — `REGISTER_ASSET`, `UNREGISTER_ASSET`, `INSTANTIATE`,
     `DESTROY`, `HAPTIC`, `CREATE_TEXTURE`, `RELEASE_TEXTURE`, `UI_VIEWPORT`,
     `UI_STATE`.
-  * `MetaUIStateFlags` — `POINTER_OVER`, `TEXT_FOCUS`.
-  * `MetaHapticSlot` — `LOW_FREQ`, `HIGH_FREQ`, `BOTH`.
-  * `MetaCommand` (16 B) — `type`, `handle_id`, `secondary_id` (asset id or
+  * `SkollaUIStateFlags` — `POINTER_OVER`, `TEXT_FOCUS`.
+  * `SkollaHapticSlot` — `LOW_FREQ`, `HIGH_FREQ`, `BOTH`.
+  * `SkollaCommand` (16 B) — `type`, `handle_id`, `secondary_id` (asset id or
     packed `(slot << 16) | amplitude_u16`), `payload` (UTF-8 `string_arena`
     offset or haptic `duration_ms`).
-* **`MetaFrameSnapshot`** (`8 * sizeof(void*) + 40`, zero padding) — pointers
+* **`SkollaFrameSnapshot`** (`8 * sizeof(void*) + 40`, zero padding) — pointers
   grouped first (`transforms`, `batches`, `bone_matrices`, `ui_*`, `commands`,
   `string_arena`), monotonic `frame_index`, and matching element/byte counts.
-* **The 6 Exported Entry Points** — `meta_engine_create`, `meta_engine_destroy`,
-  `meta_engine_push_input`, `meta_engine_push_poses`, `meta_engine_step`,
-  `meta_engine_swap_and_poll`.
+* **The 6 Exported Entry Points** — `skolla_engine_create`, `skolla_engine_destroy`,
+  `skolla_engine_push_input`, `skolla_engine_push_poses`, `skolla_engine_step`,
+  `skolla_engine_swap_and_poll`.
 
-### `meta_input_event.h` — Canonical Raw Input Schema
+### `skolla_input_event.h` — Canonical Raw Input Schema
 
-* `MetaInputDeviceType` (`KEYBOARD`, `MOUSE`, `GAMEPAD`, `TOUCH`, `VR`, `TEXT`,
-  `VIEWPORT`), `MetaInputUIFlags` (engine-written `ui_flags`), `MetaMouseMotion`,
-  `MetaInputAction` (`RELEASE`, `PRESS`, `REPEAT`, `MOVE`, `SCROLL`),
-  `MetaInputModifier`, and canonical enums (`MetaKeyCode` USB-HID aligned,
-  `MetaMouseButton`, W3C-aligned `MetaGamepadButton`/`MetaGamepadAxis`,
-  `MetaVRButton`/`MetaVRAxis`).
-* `MetaInputEvent` (32 B, 16 B aligned) — includes `device_instance_id` for
+* `SkollaInputDeviceType` (`KEYBOARD`, `MOUSE`, `GAMEPAD`, `TOUCH`, `VR`, `TEXT`,
+  `VIEWPORT`), `SkollaInputUIFlags` (engine-written `ui_flags`), `SkollaMouseMotion`,
+  `SkollaInputAction` (`RELEASE`, `PRESS`, `REPEAT`, `MOVE`, `SCROLL`),
+  `SkollaInputModifier`, and canonical enums (`SkollaKeyCode` USB-HID aligned,
+  `SkollaMouseButton`, W3C-aligned `SkollaGamepadButton`/`SkollaGamepadAxis`,
+  `SkollaVRButton`/`SkollaVRAxis`).
+* `SkollaInputEvent` (32 B, 16 B aligned) — includes `device_instance_id` for
   multi-gamepad, VR hand, and multi-touch finger separation.
 
-### `meta_pose_event.h` — Canonical 6DOF Pose Schema
+### `skolla_pose_event.h` — Canonical 6DOF Pose Schema
 
-* `MetaPoseSlot` (`HEAD`, `LEFT_HAND`, `RIGHT_HAND`, `TRACKER`) and
-  `MetaPoseFlags` (`TRACKED`, `ESTIMATED`, `LOST`).
-* `MetaPoseEvent` (48 B, 16 B aligned) — `device_instance_id`, `pose_slot`,
+* `SkollaPoseSlot` (`HEAD`, `LEFT_HAND`, `RIGHT_HAND`, `TRACKER`) and
+  `SkollaPoseFlags` (`TRACKED`, `ESTIMATED`, `LOST`).
+* `SkollaPoseEvent` (48 B, 16 B aligned) — `device_instance_id`, `pose_slot`,
   RH Y-Up position + unit quaternion, and tracking flags.
 
 ---
@@ -71,7 +71,7 @@ internal C++ symbols hidden).
 ### `log.h` / `log.cpp` — Process-Global Logger
 
 * `ScopedSink(callback, user_data)` — RAII, reference-counted registration.
-  `MetaEngine` holds one, so a throwing constructor cannot leak it. Removing the
+  `SkollaEngine` holds one, so a throwing constructor cannot leak it. Removing the
   last reference waits for calls running on other threads.
 * `emit(...)` / `emit_to(cb, user_data, ...)` — stack-buffered formatting.
   Callbacks run without the logger mutex; a message logged from inside a
@@ -117,7 +117,7 @@ internal C++ symbols hidden).
 
 ### `demo_systems.h` / `demo_systems.cpp` — Phase 1 Placeholder Gameplay
 
-* `update_wave_system` — tracks held canonical `MetaKeyCode` keys from
+* `update_wave_system` — tracks held canonical `SkollaKeyCode` keys from
   `PRESS`/`RELEASE` edge events (ignoring events the UI used), integrates wave `phase += travel_speed * dt`
   incrementally (continuous across speed changes), updates `DemoWave` Y.
 * `update_orbit_system` — advances wrapped `DemoOrbit` angles in local space.
@@ -143,26 +143,26 @@ internal C++ symbols hidden).
 
 ### `simulation_worker.h` / `simulation_worker.cpp` — Dedicated Simulation Thread
 
-* `SimulationWorker` — optional worker thread pacing `MetaEngine`'s internal
+* `SimulationWorker` — optional worker thread pacing `SkollaEngine`'s internal
   step loop at a target frequency via `steady_clock` + condition variable,
   stopping and joining cleanly before teardown.
 
-### `engine.h` / `engine.cpp` — `MetaEngine` Simulation Core
+### `engine.h` / `engine.cpp` — `SkollaEngine` Simulation Core
 
-* `MetaEngine(config)` / `~MetaEngine()` — registers/clears host log callback,
+* `SkollaEngine(config)` / `~SkollaEngine()` — registers/clears host log callback,
   wires `on_destroy<PhysicsBodyHandle>()` for automatic Jolt body cleanup,
-  loads `<project_root>/meta_scene.txt` if present, and starts `SimulationWorker`
-  when `META_CONFIG_ASYNC_SIM_THREAD` is set. Destruction stops `sim_worker_`
+  loads `<project_root>/skolla_scene.txt` if present, and starts `SimulationWorker`
+  when `SKOLLA_CONFIG_ASYNC_SIM_THREAD` is set. Destruction stops `sim_worker_`
   first, then destroys `registry_` before `physics_world_`, and releases
   `log_sink_` last.
 * `push_input` / `push_poses` — batch-stages into lock-free SPSC rings and
-  updates atomic counters; returns `META_ERR_QUEUE_FULL` on overflow.
+  updates atomic counters; returns `SKOLLA_ERR_QUEUE_FULL` on overflow.
 * `step(delta_time)` — rejects calls while the async worker is running, rejects
   `NaN`/`Inf`/negative `dt`, clamps spikes to `0.25s`, drains input & pose
   rings, runs systems, propagates hierarchy, executes the double-precision
   fixed-timestep accumulator (`60 Hz` default) driving `EnTT <-> Jolt` two-way
   sync, builds interpolated `RenderPose`s, flattens visible renderables into
-  deterministic `MetaRenderBatch` slices, and commits to `SnapshotManager`.
+  deterministic `SkollaRenderBatch` slices, and commits to `SnapshotManager`.
 * `swap_and_poll(out)` — acquires latest snapshot and drains durable commands.
 * Internal authoring, physics & WASM API: `create_entity`, `attach`, `detach`,
   `destroy_entity`, `set_local_transform`, `register_asset`, `unregister_asset`,
@@ -182,7 +182,7 @@ internal C++ symbols hidden).
 
 ### `components.h`
 
-* `render_flags` (aliases `MetaRenderFlags`), `RootTag` (O(1) empty tag),
+* `render_flags` (aliases `SkollaRenderFlags`), `RootTag` (O(1) empty tag),
   `LocalTransform`, `WorldTransform`, `PrevWorldTransform`,
   `PrevLocalTransform`, `RenderPose`, `HierarchyNode`,
   `Renderable`, `RenderHandle`, `BodyMotionType`, `ColliderShapeType`,
@@ -232,11 +232,11 @@ internal C++ symbols hidden).
 
 * pImpl-isolated `PhysicsWorld` (zero Jolt headers exposed to engine/ECS/tests)
   with process-wide ref-counted `JoltGlobalGuard`, `NonMoving`/`Moving` object
-  and broadphase layers, `MetaTempAllocator` (pre-allocated stack arena sized
+  and broadphase layers, `SkollaTempAllocator` (pre-allocated stack arena sized
   from `max_contact_constraints`, with graceful fallback counter),
   `JobSystemThreadPool` / single-threaded job system, a shared shape cache,
-  `MetaSleepListener`, `MetaCarrierGroupFilter`, and an opt-in
-  `MetaContactListener` (`collect_contact_stats`).
+  `SkollaSleepListener`, `SkollaCarrierGroupFilter`, and an opt-in
+  `SkollaContactListener` (`collect_contact_stats`).
 * `sync_spawns` (batched body creation, or a single entity; sets `LinearCast`
   for `continuous_collision`), `refresh_composition`, `update_compounds`,
   `apply_pose_changes` (teleports + moved Static bodies),
@@ -262,11 +262,11 @@ internal C++ symbols hidden).
 
 ### `wasm_abi.h` — Guest/Host Linear-Memory POD ABI
 
-* Pure ISO C11/C++20 structs with compile-time size pins (`META_WASM_ABI_VERSION = 1u`):
-  `MetaWasmComponentBit`, `MetaWasmSystemFlags`, `MetaWasmTransform` (40 B),
-  `MetaWasmRenderable` (8 B), `MetaWasmPhysicsBody` (32 B),
-  `MetaWasmScriptData` (64 B), `MetaWasmSystemDesc` (96 B),
-  `MetaWasmFrameContext` (80 B), `MetaWasmCommandType`, and `MetaWasmCommand`
+* Pure ISO C11/C++20 structs with compile-time size pins (`SKOLLA_WASM_ABI_VERSION = 1u`):
+  `SkollaWasmComponentBit`, `SkollaWasmSystemFlags`, `SkollaWasmTransform` (40 B),
+  `SkollaWasmRenderable` (8 B), `SkollaWasmPhysicsBody` (32 B),
+  `SkollaWasmScriptData` (64 B), `SkollaWasmSystemDesc` (96 B),
+  `SkollaWasmFrameContext` (80 B), `SkollaWasmCommandType`, and `SkollaWasmCommand`
   (64 B).
 
 ### `dependency_graph.h` / `dependency_graph.cpp` — Component-Dependency Graph
@@ -278,13 +278,13 @@ internal C++ symbols hidden).
   deterministically by `(priority, index)` using incremental transitive closure
   (never introduces false cycles), and produces conflict-free `ScheduleWave`s.
 * `load_baked_schedule(path, systems, out_schedule)` — parses and validates a
-  precalculated `meta_systems.graph` table (version, system bijection, mask
+  precalculated `skolla_systems.graph` table (version, system bijection, mask
   parity, conflict-free waves, explicit ordering); `load_or_build_schedule()`
   falls back cleanly to `build_runtime_schedule()` when absent or stale.
   `wave` lines describe the variable stage, `fixed_wave` lines the fixed one
   (`graph_has_fixed_waves()`); each stage is validated on its own.
 * `serialize_schedule(schedule, systems)` / `serialize_schedules(...)` (both
-  stages) — emit canonical `meta_systems.graph` text for offline baking.
+  stages) — emit canonical `skolla_systems.graph` text for offline baking.
 
 ### `wasm_runtime.h` / `wasm_runtime.cpp` — Encapsulated WAMR Host
 
@@ -293,7 +293,7 @@ internal C++ symbols hidden).
   dynamic/guest-alloc transfer arenas, bulk EnTT -> linear-memory gather,
   single-call `wasm_system_update(dt, entity_count)`, post-call base-pointer
   refresh (safe across guest `memory.grow`), `write_mask`-only scatter with
-  finiteness checks, trap containment, and bulk deferred `MetaWasmCommand`
+  finiteness checks, trap containment, and bulk deferred `SkollaWasmCommand`
   execution. Component storages are resolved once per stage and each scan is
   driven by the smallest one; bit-identical records are not scattered.
   Repeating faults are logged on the first and every 600th occurrence. In
@@ -302,16 +302,16 @@ internal C++ symbols hidden).
   loading), keeping running instances; all or nothing.
 * Guest calls run under `WasmSystemConfig::instruction_budget` (scene token
   `instruction_budget`): WAMR instruction metering when interpreted, the
-  `meta.fuel` global for AOT. An exhausted system is disabled
+  `skolla.fuel` global for AOT. An exhausted system is disabled
   (`WasmRuntimeStats::budget_exhausted`). For bytecode, the start function,
   `__post_instantiate` and `__wasm_call_ctors` are taken over from WAMR
   (`defer_load_hooks`) so that they run under the budget too.
 
-### `tools/meta_aotc.py` — AOT Compiler Wrapper
+### `tools/skolla_aotc.py` — AOT Compiler Wrapper
 
 * Adds bounds-check flags, injects fuel checks at every function entry and loop
   header, adds an unused `memory.size` (otherwise wamrc freezes the memory size
-  and the host cannot grow its transfer arena), and stamps the `meta.aot`
+  and the host cannot grow its transfer arena), and stamps the `skolla.aot`
   section the runtime requires.
 
 ---
@@ -347,17 +347,17 @@ internal C++ symbols hidden).
 
 ## Unity Bindings (`bindings/unity/`)
 
-* `MetaNative.cs` — C-ABI mirror. `MetaHost.cs` — engine lifetime, `Frame()`,
+* `SkollaNative.cs` — C-ABI mirror. `SkollaHost.cs` — engine lifetime, `Frame()`,
   command handling and UI state.
-* `MetaInputForwarder.cs` — Input System to `MetaInputEvent`.
-* `MetaInstancedRenderer.cs` — batched instance drawing.
-* `MetaUIRenderer.cs` + `Resources/MetaUI.shader` — UI overlay drawing.
-* `MetaUnityDemo.cs`, `meta_scene.txt`, `hud.rml` — the demo.
+* `SkollaInputForwarder.cs` — Input System to `SkollaInputEvent`.
+* `SkollaInstancedRenderer.cs` — batched instance drawing.
+* `SkollaUIRenderer.cs` + `Resources/SkollaUI.shader` — UI overlay drawing.
+* `SkollaUnityDemo.cs`, `skolla_scene.txt`, `hud.rml` — the demo.
 
 ---
 
-## API Shim (`src/api/meta_engine_c_api.cpp`)
+## API Shim (`src/api/skolla_engine_c_api.cpp`)
 
-* Implements the 6 exported `META_API` `noexcept` C-ABI functions, validating
+* Implements the 6 exported `SKOLLA_API` `noexcept` C-ABI functions, validating
   null handles, `abi_version`, `struct_size`, and `event_stride`, and catching
-  all C++ exceptions into `MetaResult` codes.
+  all C++ exceptions into `SkollaResult` codes.

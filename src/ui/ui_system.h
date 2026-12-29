@@ -6,19 +6,19 @@
  * units stay completely decoupled from RmlUi internals.
  *
  * Data flow:
- *  - Consumes canonical MetaInputEvent records (keyboard, mouse move/button/scroll,
- *    multi-touch, viewport size, and META_INPUT_TEXT UTF-32 codepoints) and
- *    annotates each with MetaInputUIFlags; nothing is filtered out.
+ *  - Consumes canonical SkollaInputEvent records (keyboard, mouse move/button/scroll,
+ *    multi-touch, viewport size, and SKOLLA_INPUT_TEXT UTF-32 codepoints) and
+ *    annotates each with SkollaInputUIFlags; nothing is filtered out.
  *  - Evaluates HTML/CSS (RML/RCSS) layout and emits flat screen-space
- *    MetaUIVertex (20 B), uint32_t indices, and coalesced MetaUIDrawCommand (28 B)
+ *    SkollaUIVertex (20 B), uint32_t indices, and coalesced SkollaUIDrawCommand (28 B)
  *    batches directly into SnapshotManager::FrameBuffer.
  *  - Uses an embedded zero-dependency bitmap FontEngineInterface so text layout,
  *    measurement, wrapping, text input, and atlas-mapped glyph quads work
  *    identically across desktop, Android, iOS, and WebGL.
  */
 
-#ifndef META_ENGINE_UI_UI_SYSTEM_H
-#define META_ENGINE_UI_UI_SYSTEM_H
+#ifndef SKOLLA_ENGINE_UI_UI_SYSTEM_H
+#define SKOLLA_ENGINE_UI_UI_SYSTEM_H
 
 #include <cstdint>
 #include <functional>
@@ -27,11 +27,11 @@
 #include <string_view>
 #include <vector>
 
-#include "meta_engine/meta_engine_c_api.h"
-#include "meta_engine/meta_input_event.h"
+#include "skolla_engine/skolla_engine_c_api.h"
+#include "skolla_engine/skolla_input_event.h"
 #include "wasm/wasm_abi.h"
 
-namespace meta::ui {
+namespace skolla::ui {
 
 /** @brief CPU-side copy of an RmlUi-generated texture (e.g. glyph atlas). */
 struct UiTextureData {
@@ -74,9 +74,9 @@ using UiDocumentHandle = void*;
  * @brief Owns a per-engine RmlUi Context, custom RenderInterface, and DOM bindings.
  *
  * @note Thread-safety: all methods run on the simulation/authoring thread for a
- *       given MetaEngine instance. Global RmlUi initialization, shutdown, and
+ *       given SkollaEngine instance. Global RmlUi initialization, shutdown, and
  *       internal singleton state are reference-counted and mutex-guarded across
- *       concurrent MetaEngine instances.
+ *       concurrent SkollaEngine instances.
  */
 class UiSystem {
 public:
@@ -160,7 +160,7 @@ public:
     void blur_focus();
 
     /** @brief Drains accumulated bubbling click/change/submit DOM events for WASM systems. */
-    void drain_wasm_events(std::vector<MetaWasmUiEvent>& out);
+    void drain_wasm_events(std::vector<SkollaWasmUiEvent>& out);
 
     /** @brief Reads scrollLeft / scrollTop of an element matching `element_id`. */
     bool get_element_scroll(const std::string& element_id,
@@ -173,11 +173,11 @@ public:
     bool bind_event(const std::string& element_id, const std::string& event_type);
 
     /**
-     * @brief Translates and dispatches a frame's canonical MetaInputEvent batch into RmlUi
+     * @brief Translates and dispatches a frame's canonical SkollaInputEvent batch into RmlUi
      *        (keyboard, mouse move/button/scroll, touch, gamepad navigation, viewport,
-     *        and META_INPUT_TEXT) and sets each event's ui_flags.
+     *        and SKOLLA_INPUT_TEXT) and sets each event's ui_flags.
      */
-    void process_inputs(std::vector<MetaInputEvent>& events);
+    void process_inputs(std::vector<SkollaInputEvent>& events);
 
     /** @brief Releases every held key, button and finger without triggering clicks
      *         (used after input events were lost). */
@@ -186,7 +186,7 @@ public:
     /** @brief Id of the element with focus (empty if none or it has no id). */
     [[nodiscard]] std::string focused_element_id() const;
 
-    /** @brief Current MetaUIStateFlags, refreshed by process_inputs/update_and_render. */
+    /** @brief Current SkollaUIStateFlags, refreshed by process_inputs/update_and_render. */
     [[nodiscard]] uint32_t input_state() const noexcept;
 
     /**
@@ -194,9 +194,9 @@ public:
      *        screen-space UI geometry directly into the snapshot frame buffer vectors.
      */
     void update_and_render(float delta_time,
-                           std::vector<MetaUIVertex>& out_vertices,
+                           std::vector<SkollaUIVertex>& out_vertices,
                            std::vector<uint32_t>& out_indices,
-                           std::vector<MetaUIDrawCommand>& out_commands);
+                           std::vector<SkollaUIDrawCommand>& out_commands);
 
     /** @brief Retrieves RGBA premultiplied pixel data of a generated texture (e.g. font atlas). */
     [[nodiscard]] bool get_generated_texture(uint32_t texture_id, UiTextureData& out) const;
@@ -209,6 +209,6 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace meta::ui
+} // namespace skolla::ui
 
-#endif /* META_ENGINE_UI_UI_SYSTEM_H */
+#endif /* SKOLLA_ENGINE_UI_UI_SYSTEM_H */

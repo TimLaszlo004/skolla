@@ -2,7 +2,7 @@
  * @file ui_system.cpp
  * @brief Headless RmlUi backend (custom RenderInterface, embedded 8x8 bitmap
  *        FontEngineInterface, deterministic SystemInterface, and canonical
- *        MetaInputEvent routing), completely isolated behind pImpl.
+ *        SkollaInputEvent routing), completely isolated behind pImpl.
  */
 
 #include "ui/ui_system.h"
@@ -36,7 +36,7 @@
 
 #include "core/log.h"
 
-namespace meta::ui {
+namespace skolla::ui {
 
 namespace {
 
@@ -258,94 +258,94 @@ bool peek_image_dimensions(const std::string& path, int32_t& out_w, int32_t& out
     return false;
 }
 
-/** @brief Translates MetaInputModifier bitmask into Rml::Input::KeyModifier. */
-int translate_modifiers(uint32_t meta_mods) noexcept {
+/** @brief Translates SkollaInputModifier bitmask into Rml::Input::KeyModifier. */
+int translate_modifiers(uint32_t skolla_mods) noexcept {
     int out = 0;
-    if ((meta_mods & META_MOD_SHIFT) != 0u)   out |= Rml::Input::KM_SHIFT;
-    if ((meta_mods & META_MOD_CTRL) != 0u)    out |= Rml::Input::KM_CTRL;
-    if ((meta_mods & META_MOD_ALT) != 0u)     out |= Rml::Input::KM_ALT;
-    if ((meta_mods & META_MOD_META) != 0u)    out |= Rml::Input::KM_META;
-    if ((meta_mods & META_MOD_NUMLOCK) != 0u) out |= Rml::Input::KM_NUMLOCK;
+    if ((skolla_mods & SKOLLA_MOD_SHIFT) != 0u)   out |= Rml::Input::KM_SHIFT;
+    if ((skolla_mods & SKOLLA_MOD_CTRL) != 0u)    out |= Rml::Input::KM_CTRL;
+    if ((skolla_mods & SKOLLA_MOD_ALT) != 0u)     out |= Rml::Input::KM_ALT;
+    if ((skolla_mods & SKOLLA_MOD_META) != 0u)    out |= Rml::Input::KM_META;
+    if ((skolla_mods & SKOLLA_MOD_NUMLOCK) != 0u) out |= Rml::Input::KM_NUMLOCK;
     return out;
 }
 
-/** @brief Translates canonical USB-HID MetaKeyCode into Rml::Input::KeyIdentifier. */
+/** @brief Translates canonical USB-HID SkollaKeyCode into Rml::Input::KeyIdentifier. */
 Rml::Input::KeyIdentifier translate_key(uint32_t code) noexcept {
     using namespace Rml::Input;
-    switch (static_cast<MetaKeyCode>(code)) {
-        case META_KEY_A: return KI_A;
-        case META_KEY_B: return KI_B;
-        case META_KEY_C: return KI_C;
-        case META_KEY_D: return KI_D;
-        case META_KEY_E: return KI_E;
-        case META_KEY_F: return KI_F;
-        case META_KEY_G: return KI_G;
-        case META_KEY_H: return KI_H;
-        case META_KEY_I: return KI_I;
-        case META_KEY_J: return KI_J;
-        case META_KEY_K: return KI_K;
-        case META_KEY_L: return KI_L;
-        case META_KEY_M: return KI_M;
-        case META_KEY_N: return KI_N;
-        case META_KEY_O: return KI_O;
-        case META_KEY_P: return KI_P;
-        case META_KEY_Q: return KI_Q;
-        case META_KEY_R: return KI_R;
-        case META_KEY_S: return KI_S;
-        case META_KEY_T: return KI_T;
-        case META_KEY_U: return KI_U;
-        case META_KEY_V: return KI_V;
-        case META_KEY_W: return KI_W;
-        case META_KEY_X: return KI_X;
-        case META_KEY_Y: return KI_Y;
-        case META_KEY_Z: return KI_Z;
-        case META_KEY_0: return KI_0;
-        case META_KEY_1: return KI_1;
-        case META_KEY_2: return KI_2;
-        case META_KEY_3: return KI_3;
-        case META_KEY_4: return KI_4;
-        case META_KEY_5: return KI_5;
-        case META_KEY_6: return KI_6;
-        case META_KEY_7: return KI_7;
-        case META_KEY_8: return KI_8;
-        case META_KEY_9: return KI_9;
-        case META_KEY_ENTER:       return KI_RETURN;
-        case META_KEY_ESCAPE:      return KI_ESCAPE;
-        case META_KEY_BACKSPACE:   return KI_BACK;
-        case META_KEY_TAB:         return KI_TAB;
-        case META_KEY_SPACE:       return KI_SPACE;
-        case META_KEY_F1:          return KI_F1;
-        case META_KEY_F2:          return KI_F2;
-        case META_KEY_F3:          return KI_F3;
-        case META_KEY_F4:          return KI_F4;
-        case META_KEY_F5:          return KI_F5;
-        case META_KEY_F6:          return KI_F6;
-        case META_KEY_F7:          return KI_F7;
-        case META_KEY_F8:          return KI_F8;
-        case META_KEY_F9:          return KI_F9;
-        case META_KEY_F10:         return KI_F10;
-        case META_KEY_F11:         return KI_F11;
-        case META_KEY_F12:         return KI_F12;
-        case META_KEY_INSERT:      return KI_INSERT;
-        case META_KEY_HOME:        return KI_HOME;
-        case META_KEY_PAGE_UP:     return KI_PRIOR;
-        case META_KEY_DELETE:      return KI_DELETE;
-        case META_KEY_END:         return KI_END;
-        case META_KEY_PAGE_DOWN:   return KI_NEXT;
-        case META_KEY_KP_ENTER:    return KI_NUMPADENTER;
-        case META_KEY_RIGHT:       return KI_RIGHT;
-        case META_KEY_LEFT:        return KI_LEFT;
-        case META_KEY_DOWN:        return KI_DOWN;
-        case META_KEY_UP:          return KI_UP;
-        case META_KEY_LEFT_CTRL:   return KI_LCONTROL;
-        case META_KEY_LEFT_SHIFT:  return KI_LSHIFT;
-        case META_KEY_LEFT_ALT:    return KI_LMENU;
-        case META_KEY_LEFT_META:   return KI_LMETA;
-        case META_KEY_RIGHT_CTRL:  return KI_RCONTROL;
-        case META_KEY_RIGHT_SHIFT: return KI_RSHIFT;
-        case META_KEY_RIGHT_ALT:   return KI_RMENU;
-        case META_KEY_RIGHT_META:  return KI_RMETA;
-        case META_KEY_UNKNOWN:
+    switch (static_cast<SkollaKeyCode>(code)) {
+        case SKOLLA_KEY_A: return KI_A;
+        case SKOLLA_KEY_B: return KI_B;
+        case SKOLLA_KEY_C: return KI_C;
+        case SKOLLA_KEY_D: return KI_D;
+        case SKOLLA_KEY_E: return KI_E;
+        case SKOLLA_KEY_F: return KI_F;
+        case SKOLLA_KEY_G: return KI_G;
+        case SKOLLA_KEY_H: return KI_H;
+        case SKOLLA_KEY_I: return KI_I;
+        case SKOLLA_KEY_J: return KI_J;
+        case SKOLLA_KEY_K: return KI_K;
+        case SKOLLA_KEY_L: return KI_L;
+        case SKOLLA_KEY_M: return KI_M;
+        case SKOLLA_KEY_N: return KI_N;
+        case SKOLLA_KEY_O: return KI_O;
+        case SKOLLA_KEY_P: return KI_P;
+        case SKOLLA_KEY_Q: return KI_Q;
+        case SKOLLA_KEY_R: return KI_R;
+        case SKOLLA_KEY_S: return KI_S;
+        case SKOLLA_KEY_T: return KI_T;
+        case SKOLLA_KEY_U: return KI_U;
+        case SKOLLA_KEY_V: return KI_V;
+        case SKOLLA_KEY_W: return KI_W;
+        case SKOLLA_KEY_X: return KI_X;
+        case SKOLLA_KEY_Y: return KI_Y;
+        case SKOLLA_KEY_Z: return KI_Z;
+        case SKOLLA_KEY_0: return KI_0;
+        case SKOLLA_KEY_1: return KI_1;
+        case SKOLLA_KEY_2: return KI_2;
+        case SKOLLA_KEY_3: return KI_3;
+        case SKOLLA_KEY_4: return KI_4;
+        case SKOLLA_KEY_5: return KI_5;
+        case SKOLLA_KEY_6: return KI_6;
+        case SKOLLA_KEY_7: return KI_7;
+        case SKOLLA_KEY_8: return KI_8;
+        case SKOLLA_KEY_9: return KI_9;
+        case SKOLLA_KEY_ENTER:       return KI_RETURN;
+        case SKOLLA_KEY_ESCAPE:      return KI_ESCAPE;
+        case SKOLLA_KEY_BACKSPACE:   return KI_BACK;
+        case SKOLLA_KEY_TAB:         return KI_TAB;
+        case SKOLLA_KEY_SPACE:       return KI_SPACE;
+        case SKOLLA_KEY_F1:          return KI_F1;
+        case SKOLLA_KEY_F2:          return KI_F2;
+        case SKOLLA_KEY_F3:          return KI_F3;
+        case SKOLLA_KEY_F4:          return KI_F4;
+        case SKOLLA_KEY_F5:          return KI_F5;
+        case SKOLLA_KEY_F6:          return KI_F6;
+        case SKOLLA_KEY_F7:          return KI_F7;
+        case SKOLLA_KEY_F8:          return KI_F8;
+        case SKOLLA_KEY_F9:          return KI_F9;
+        case SKOLLA_KEY_F10:         return KI_F10;
+        case SKOLLA_KEY_F11:         return KI_F11;
+        case SKOLLA_KEY_F12:         return KI_F12;
+        case SKOLLA_KEY_INSERT:      return KI_INSERT;
+        case SKOLLA_KEY_HOME:        return KI_HOME;
+        case SKOLLA_KEY_PAGE_UP:     return KI_PRIOR;
+        case SKOLLA_KEY_DELETE:      return KI_DELETE;
+        case SKOLLA_KEY_END:         return KI_END;
+        case SKOLLA_KEY_PAGE_DOWN:   return KI_NEXT;
+        case SKOLLA_KEY_KP_ENTER:    return KI_NUMPADENTER;
+        case SKOLLA_KEY_RIGHT:       return KI_RIGHT;
+        case SKOLLA_KEY_LEFT:        return KI_LEFT;
+        case SKOLLA_KEY_DOWN:        return KI_DOWN;
+        case SKOLLA_KEY_UP:          return KI_UP;
+        case SKOLLA_KEY_LEFT_CTRL:   return KI_LCONTROL;
+        case SKOLLA_KEY_LEFT_SHIFT:  return KI_LSHIFT;
+        case SKOLLA_KEY_LEFT_ALT:    return KI_LMENU;
+        case SKOLLA_KEY_LEFT_META:   return KI_LMETA;
+        case SKOLLA_KEY_RIGHT_CTRL:  return KI_RCONTROL;
+        case SKOLLA_KEY_RIGHT_SHIFT: return KI_RSHIFT;
+        case SKOLLA_KEY_RIGHT_ALT:   return KI_RMENU;
+        case SKOLLA_KEY_RIGHT_META:  return KI_RMETA;
+        case SKOLLA_KEY_UNKNOWN:
         default:
             return KI_UNKNOWN;
     }
@@ -353,18 +353,18 @@ Rml::Input::KeyIdentifier translate_key(uint32_t code) noexcept {
 
 /** @brief True if a key pressed while typing belongs to the focused text field. */
 bool key_belongs_to_text_field(uint32_t code, uint32_t mods) noexcept {
-    if (code >= META_KEY_LEFT_CTRL && code <= META_KEY_RIGHT_META) {
+    if (code >= SKOLLA_KEY_LEFT_CTRL && code <= SKOLLA_KEY_RIGHT_META) {
         return true;
     }
-    const bool command = (mods & (META_MOD_CTRL | META_MOD_META)) != 0u;
-    const bool alt = (mods & META_MOD_ALT) != 0u;
+    const bool command = (mods & (SKOLLA_MOD_CTRL | SKOLLA_MOD_META)) != 0u;
+    const bool alt = (mods & SKOLLA_MOD_ALT) != 0u;
     if (command && !alt) { // Ctrl+Alt is AltGr, i.e. typing
         switch (code) {
-            case META_KEY_A: case META_KEY_C: case META_KEY_V: case META_KEY_X:
-            case META_KEY_Y: case META_KEY_Z:
-            case META_KEY_BACKSPACE: case META_KEY_DELETE:
-            case META_KEY_HOME: case META_KEY_END:
-            case META_KEY_LEFT: case META_KEY_RIGHT: case META_KEY_UP: case META_KEY_DOWN:
+            case SKOLLA_KEY_A: case SKOLLA_KEY_C: case SKOLLA_KEY_V: case SKOLLA_KEY_X:
+            case SKOLLA_KEY_Y: case SKOLLA_KEY_Z:
+            case SKOLLA_KEY_BACKSPACE: case SKOLLA_KEY_DELETE:
+            case SKOLLA_KEY_HOME: case SKOLLA_KEY_END:
+            case SKOLLA_KEY_LEFT: case SKOLLA_KEY_RIGHT: case SKOLLA_KEY_UP: case SKOLLA_KEY_DOWN:
                 return true;
             default:
                 return false; // game/application shortcut
@@ -374,7 +374,7 @@ bool key_belongs_to_text_field(uint32_t code, uint32_t mods) noexcept {
         return false;
     }
     // USB HID: letters..CapsLock and Insert..keypad; function keys stay out.
-    return (code >= META_KEY_A && code <= 57u) || (code >= META_KEY_INSERT && code <= 100u);
+    return (code >= SKOLLA_KEY_A && code <= 57u) || (code >= SKOLLA_KEY_INSERT && code <= 100u);
 }
 
 // ---------------------------------------------------------------------------
@@ -385,16 +385,16 @@ bool key_belongs_to_text_field(uint32_t code, uint32_t mods) noexcept {
 std::mutex g_rml_mutex;
 
 struct PendingLog {
-    MetaLogLevel level;
+    SkollaLogLevel level;
     std::string  message;
 };
 thread_local std::vector<PendingLog>* t_pending_logs = nullptr;
 
-void emit_log(MetaLogLevel level, const std::string& message) noexcept {
-    ::meta::log::emit(level, __FILE__, __LINE__, "%s", message.c_str());
+void emit_log(SkollaLogLevel level, const std::string& message) noexcept {
+    ::skolla::log::emit(level, __FILE__, __LINE__, "%s", message.c_str());
 }
 
-void ui_log(MetaLogLevel level, const std::string& message) noexcept {
+void ui_log(SkollaLogLevel level, const std::string& message) noexcept {
     if (t_pending_logs == nullptr) {
         emit_log(level, message);
         return;
@@ -427,25 +427,25 @@ private:
 // Process-global RmlUi interfaces (guarded by g_rml_mutex).
 // ---------------------------------------------------------------------------
 
-class MetaSystemInterface final : public Rml::SystemInterface {
+class SkollaSystemInterface final : public Rml::SystemInterface {
 public:
     double elapsed_time = 0.0;
 
     double GetElapsedTime() override { return elapsed_time; }
 
     bool LogMessage(Rml::Log::Type type, const Rml::String& message) override {
-        MetaLogLevel level = META_LOG_LEVEL_INFO;
+        SkollaLogLevel level = SKOLLA_LOG_LEVEL_INFO;
         if (type == Rml::Log::LT_ERROR || type == Rml::Log::LT_ASSERT) {
-            level = META_LOG_LEVEL_ERROR;
+            level = SKOLLA_LOG_LEVEL_ERROR;
         } else if (type == Rml::Log::LT_WARNING) {
-            level = META_LOG_LEVEL_WARN;
+            level = SKOLLA_LOG_LEVEL_WARN;
         }
         ui_log(level, "rmlui: " + message);
         return true; // never break into debugger in headless library
     }
 };
 
-class MetaFileInterface final : public Rml::FileInterface {
+class SkollaFileInterface final : public Rml::FileInterface {
 public:
     Rml::FileHandle Open(const Rml::String& path) override {
         const std::u8string u8_path(reinterpret_cast<const char8_t*>(path.data()), path.size());
@@ -665,21 +665,21 @@ private:
 // Process-wide RmlUi lifecycle state.
 uint32_t                             g_rml_ref_count = 0u;
 uint64_t                             g_next_context_id = 1u;
-std::unique_ptr<MetaSystemInterface> g_system_interface;
-std::unique_ptr<MetaFileInterface>   g_file_interface;
+std::unique_ptr<SkollaSystemInterface> g_system_interface;
+std::unique_ptr<SkollaFileInterface>   g_file_interface;
 std::unique_ptr<HeadlessFontEngine>  g_font_engine;
 
 // ---------------------------------------------------------------------------
 // Per-engine custom Rml::RenderInterface writing directly into FrameBuffer.
 // ---------------------------------------------------------------------------
 
-// Rml::Vertex and MetaUIVertex are both {float2, RGBA8, float2}, and on
+// Rml::Vertex and SkollaUIVertex are both {float2, RGBA8, float2}, and on
 // little-endian targets the RGBA bytes already read as 0xAABBGGRR.
 static_assert(std::endian::native == std::endian::little);
 static_assert(std::is_trivially_copyable_v<Rml::Vertex>);
-static_assert(sizeof(Rml::Vertex) == sizeof(MetaUIVertex));
-static_assert(offsetof(Rml::Vertex, colour) == offsetof(MetaUIVertex, rgba));
-static_assert(offsetof(Rml::Vertex, tex_coord) == offsetof(MetaUIVertex, u));
+static_assert(sizeof(Rml::Vertex) == sizeof(SkollaUIVertex));
+static_assert(offsetof(Rml::Vertex, colour) == offsetof(SkollaUIVertex, rgba));
+static_assert(offsetof(Rml::Vertex, tex_coord) == offsetof(SkollaUIVertex, u));
 
 /** @brief Signed area of (a, b, p); >= 0 means p is inside edge a->b of a hull. */
 float edge_side(Rml::Vector2f a, Rml::Vector2f b, float px, float py) noexcept {
@@ -711,18 +711,18 @@ void convex_hull(std::vector<Rml::Vector2f>& points, std::vector<Rml::Vector2f>&
     out.pop_back(); // the last point repeats the first
 }
 
-MetaUIVertex lerp_vertex(const MetaUIVertex& a, const MetaUIVertex& b, float t) noexcept {
+SkollaUIVertex lerp_vertex(const SkollaUIVertex& a, const SkollaUIVertex& b, float t) noexcept {
     uint32_t rgba = 0u;
     for (uint32_t shift = 0u; shift < 32u; shift += 8u) {
         const float ca = static_cast<float>((a.rgba >> shift) & 0xFFu);
         const float cb = static_cast<float>((b.rgba >> shift) & 0xFFu);
         rgba |= static_cast<uint32_t>(std::lround(ca + (cb - ca) * t)) << shift;
     }
-    return MetaUIVertex{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, rgba,
+    return SkollaUIVertex{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, rgba,
                         a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t};
 }
 
-class MetaRenderInterface final : public Rml::RenderInterface {
+class SkollaRenderInterface final : public Rml::RenderInterface {
 public:
     struct RegisteredTextureMeta {
         uint32_t asset_id = 0;
@@ -731,7 +731,7 @@ public:
     };
 
     struct CompiledGeom {
-        std::vector<MetaUIVertex> vertices;
+        std::vector<SkollaUIVertex> vertices;
         std::vector<uint32_t>     indices;
     };
 
@@ -756,9 +756,9 @@ public:
         registered_meta_[uri] = RegisteredTextureMeta{asset_id, width, height};
     }
 
-    void begin_frame(std::vector<MetaUIVertex>& vertices,
+    void begin_frame(std::vector<SkollaUIVertex>& vertices,
                      std::vector<uint32_t>& indices,
-                     std::vector<MetaUIDrawCommand>& commands) noexcept {
+                     std::vector<SkollaUIDrawCommand>& commands) noexcept {
         out_vertices_ = &vertices;
         out_indices_ = &indices;
         out_commands_ = &commands;
@@ -804,7 +804,7 @@ public:
         }
         CompiledGeom geom;
         geom.vertices.resize(vertices.size());
-        std::memcpy(geom.vertices.data(), vertices.data(), vertices.size() * sizeof(MetaUIVertex));
+        std::memcpy(geom.vertices.data(), vertices.data(), vertices.size() * sizeof(SkollaUIVertex));
         geom.indices.reserve(indices.size());
         for (int idx : indices) {
             if (idx < 0 || static_cast<size_t>(idx) >= geom.vertices.size()) {
@@ -846,7 +846,7 @@ public:
 
         // Coalesce adjacent draw calls sharing identical texture & scissor state.
         if (!out_commands_->empty()) {
-            MetaUIDrawCommand& prev = out_commands_->back();
+            SkollaUIDrawCommand& prev = out_commands_->back();
             if (prev.texture_id == tex_id &&
                 prev.scissor_x == sx && prev.scissor_y == sy &&
                 prev.scissor_w == sw && prev.scissor_h == sh &&
@@ -855,7 +855,7 @@ public:
                 return;
             }
         }
-        out_commands_->push_back(MetaUIDrawCommand{
+        out_commands_->push_back(SkollaUIDrawCommand{
             index_offset,
             index_count,
             tex_id,
@@ -879,13 +879,13 @@ public:
 
         uint32_t id = 0u;
         // 1) Check explicitly pre-registered texture metadata first (zero disk I/O).
-        auto meta_it = registered_meta_.find(source);
-        if (meta_it == registered_meta_.end()) {
-            meta_it = registered_meta_.find(uri);
+        auto skolla_it = registered_meta_.find(source);
+        if (skolla_it == registered_meta_.end()) {
+            skolla_it = registered_meta_.find(uri);
         }
-        if (meta_it != registered_meta_.end()) {
-            texture_dimensions = Rml::Vector2i{meta_it->second.width, meta_it->second.height};
-            id = meta_it->second.asset_id;
+        if (skolla_it != registered_meta_.end()) {
+            texture_dimensions = Rml::Vector2i{skolla_it->second.width, skolla_it->second.height};
+            id = skolla_it->second.asset_id;
         } else {
             // 2) Lightweight header peek on disk (PNG / BMP) to stay non-blocking.
             int32_t w = 0;
@@ -935,7 +935,7 @@ public:
                 try {
                     release(id);
                 } catch (...) {
-                    ui_log(META_LOG_LEVEL_ERROR, "ui: failed to queue a texture release");
+                    ui_log(SKOLLA_LOG_LEVEL_ERROR, "ui: failed to queue a texture release");
                 }
             }
         }
@@ -982,7 +982,7 @@ public:
         clip_source_ = it->second.vertices;
         transform_vertices_(clip_source_.data(), clip_source_.size(), translation);
         hull_points_.clear();
-        for (const MetaUIVertex& v : clip_source_) {
+        for (const SkollaUIVertex& v : clip_source_) {
             hull_points_.push_back(Rml::Vector2f{v.x, v.y});
         }
         if (clip_polygons_.size() == clip_count_) {
@@ -1018,14 +1018,14 @@ private:
             }
             texture.announced = true;
         } catch (...) { // retried by the next frame that draws it
-            ui_log(META_LOG_LEVEL_ERROR, "ui: failed to queue a texture for the host");
+            ui_log(SKOLLA_LOG_LEVEL_ERROR, "ui: failed to queue a texture for the host");
         }
     }
 
-    void transform_vertices_(MetaUIVertex* vertices, size_t count,
+    void transform_vertices_(SkollaUIVertex* vertices, size_t count,
                              Rml::Vector2f translation) const noexcept {
         for (size_t i = 0; i < count; ++i) {
-            MetaUIVertex& v = vertices[i];
+            SkollaUIVertex& v = vertices[i];
             v.x += translation.x;
             v.y += translation.y;
             if (has_transform_) {
@@ -1071,8 +1071,8 @@ private:
                     const Rml::Vector2f b = hull[(e + 1u) % hull.size()];
                     clipped_.clear();
                     for (size_t i = 0; i < poly_.size(); ++i) {
-                        const MetaUIVertex& cur = poly_[i];
-                        const MetaUIVertex& next = poly_[(i + 1u) % poly_.size()];
+                        const SkollaUIVertex& cur = poly_[i];
+                        const SkollaUIVertex& next = poly_[(i + 1u) % poly_.size()];
                         const float d_cur = edge_side(a, b, cur.x, cur.y);
                         const float d_next = edge_side(a, b, next.x, next.y);
                         if (d_cur >= 0.0f) {
@@ -1098,9 +1098,9 @@ private:
         }
     }
 
-    std::vector<MetaUIVertex>*      out_vertices_{nullptr};
+    std::vector<SkollaUIVertex>*      out_vertices_{nullptr};
     std::vector<uint32_t>*          out_indices_{nullptr};
-    std::vector<MetaUIDrawCommand>* out_commands_{nullptr};
+    std::vector<SkollaUIDrawCommand>* out_commands_{nullptr};
 
     bool          scissor_enabled_{false};
     int32_t       scissor_x_{0};
@@ -1114,9 +1114,9 @@ private:
     size_t                                  clip_count_{0};
     std::vector<std::vector<Rml::Vector2f>> clip_polygons_; // first clip_count_ are active
     std::vector<Rml::Vector2f>              hull_points_;
-    std::vector<MetaUIVertex>               clip_source_;
-    std::vector<MetaUIVertex>               poly_;
-    std::vector<MetaUIVertex>               clipped_;
+    std::vector<SkollaUIVertex>               clip_source_;
+    std::vector<SkollaUIVertex>               poly_;
+    std::vector<SkollaUIVertex>               clipped_;
 
     Rml::CompiledGeometryHandle                                next_geom_handle_{1};
     std::unordered_map<Rml::CompiledGeometryHandle, CompiledGeom> compiled_geom_;
@@ -1215,10 +1215,10 @@ private:
 }
 
 // Captures bubbling click/change/submit events on the context root so any
-// element with an `id` automatically delivers MetaWasmUiEvent records to WASM.
+// element with an `id` automatically delivers SkollaWasmUiEvent records to WASM.
 class WasmUiEventCapture final : public Rml::EventListener {
 public:
-    explicit WasmUiEventCapture(std::vector<MetaWasmUiEvent>& queue) : queue_(queue) {}
+    explicit WasmUiEventCapture(std::vector<SkollaWasmUiEvent>& queue) : queue_(queue) {}
 
     /** @brief Ignore events while the engine itself is writing a control. */
     void set_muted(bool muted) noexcept { muted_ = muted; }
@@ -1228,13 +1228,13 @@ public:
             return;
         }
         const Rml::String& type = event.GetType();
-        uint32_t ev_type = META_WASM_UI_EVENT_NONE;
+        uint32_t ev_type = SKOLLA_WASM_UI_EVENT_NONE;
         if (type == "click") {
-            ev_type = META_WASM_UI_EVENT_CLICK;
+            ev_type = SKOLLA_WASM_UI_EVENT_CLICK;
         } else if (type == "change") {
-            ev_type = META_WASM_UI_EVENT_CHANGE;
+            ev_type = SKOLLA_WASM_UI_EVENT_CHANGE;
         } else if (type == "submit") {
-            ev_type = META_WASM_UI_EVENT_SUBMIT;
+            ev_type = SKOLLA_WASM_UI_EVENT_SUBMIT;
         } else {
             return;
         }
@@ -1245,7 +1245,7 @@ public:
         }
 
         const Rml::String& id = el->GetId();
-        MetaWasmUiEvent out{};
+        SkollaWasmUiEvent out{};
         out.event_type = ev_type;
         out.element_id_hash = fnv1a_u32(std::string_view(id.data(), id.size()));
         const size_t copy_len = std::min(id.size(), sizeof(out.element_id) - 1u);
@@ -1259,15 +1259,15 @@ public:
             val = el->GetAttribute<Rml::String>("value", "");
         }
         if (el->HasAttribute("checked")) {
-            out.flags |= META_WASM_UI_FLAG_CHECKED;
+            out.flags |= SKOLLA_WASM_UI_FLAG_CHECKED;
         }
         float parsed = 0.0f;
         if (parse_ui_float(val, parsed)) {
             out.float_value = parsed;
-            out.flags |= META_WASM_UI_FLAG_HAS_FLOAT;
-        } else if ((out.flags & META_WASM_UI_FLAG_CHECKED) != 0u) {
+            out.flags |= SKOLLA_WASM_UI_FLAG_HAS_FLOAT;
+        } else if ((out.flags & SKOLLA_WASM_UI_FLAG_CHECKED) != 0u) {
             out.float_value = 1.0f;
-            out.flags |= META_WASM_UI_FLAG_HAS_FLOAT;
+            out.flags |= SKOLLA_WASM_UI_FLAG_HAS_FLOAT;
         }
 
         constexpr size_t kMaxWasmUiEvents = 256u;
@@ -1277,7 +1277,7 @@ public:
     }
 
 private:
-    std::vector<MetaWasmUiEvent>& queue_;
+    std::vector<SkollaWasmUiEvent>& queue_;
     bool                          muted_{false};
 };
 
@@ -1295,7 +1295,7 @@ struct UiSystem::Impl {
         uint32_t flags;
     };
 
-    std::unique_ptr<MetaRenderInterface> render_interface;
+    std::unique_ptr<SkollaRenderInterface> render_interface;
     Rml::Context*                        context{nullptr};
     std::string                          context_name;
 
@@ -1306,7 +1306,7 @@ struct UiSystem::Impl {
 
     std::vector<BoundListener>                      listeners;
     DeferredEventListener::Queue                    pending_events;
-    std::vector<MetaWasmUiEvent>                    pending_wasm_events;
+    std::vector<SkollaWasmUiEvent>                    pending_wasm_events;
     std::unique_ptr<WasmUiEventCapture>             wasm_capture;
     UiEventCallback                                 event_callback;
     UiStats                                         stats{};
@@ -1352,14 +1352,14 @@ struct UiSystem::Impl {
           dp_ratio((std::isfinite(dp) && dp > 0.0f) ? dp : 1.0f) {
         RmlLock lock;
         if (g_rml_ref_count == 0u) {
-            g_system_interface = std::make_unique<MetaSystemInterface>();
-            g_file_interface = std::make_unique<MetaFileInterface>();
+            g_system_interface = std::make_unique<SkollaSystemInterface>();
+            g_file_interface = std::make_unique<SkollaFileInterface>();
             g_font_engine = std::make_unique<HeadlessFontEngine>();
             Rml::SetSystemInterface(g_system_interface.get());
             Rml::SetFileInterface(g_file_interface.get());
             Rml::SetFontEngineInterface(g_font_engine.get());
             if (!Rml::Initialise()) {
-                ui_log(META_LOG_LEVEL_ERROR, "rmlui: Rml::Initialise() failed");
+                ui_log(SKOLLA_LOG_LEVEL_ERROR, "rmlui: Rml::Initialise() failed");
                 g_font_engine.reset();
                 g_file_interface.reset();
                 g_system_interface.reset();
@@ -1368,12 +1368,12 @@ struct UiSystem::Impl {
         }
         ++g_rml_ref_count;
 
-        render_interface = std::make_unique<MetaRenderInterface>();
-        context_name = "meta_ui_" + std::to_string(g_next_context_id++);
+        render_interface = std::make_unique<SkollaRenderInterface>();
+        context_name = "skolla_ui_" + std::to_string(g_next_context_id++);
         context = Rml::CreateContext(context_name, Rml::Vector2i{viewport_w, viewport_h},
                                      render_interface.get());
         if (context == nullptr) {
-            ui_log(META_LOG_LEVEL_ERROR, "rmlui: Rml::CreateContext('" + context_name + "') failed");
+            ui_log(SKOLLA_LOG_LEVEL_ERROR, "rmlui: Rml::CreateContext('" + context_name + "') failed");
         } else {
             context->SetDensityIndependentPixelRatio(dp_ratio);
             context->SetDefaultScrollBehavior(Rml::ScrollBehavior::Instant, 1.0f);
@@ -1505,12 +1505,12 @@ struct UiSystem::Impl {
 
     /**
      * @brief Does the UI occupy this point? Full-screen transparent bodies and
-     *        layout wrappers do not; meta-pointer="block|pass" overrides.
+     *        layout wrappers do not; skolla-pointer="block|pass" overrides.
      */
     bool is_solid(Rml::Element* element) const {
         const Rml::Element* root = context->GetRootElement();
         for (; element != nullptr && element != root; element = element->GetParentNode()) {
-            const Rml::String mode = element->GetAttribute<Rml::String>("meta-pointer", "");
+            const Rml::String mode = element->GetAttribute<Rml::String>("skolla-pointer", "");
             if (mode == "block") return true;
             if (mode == "pass") return false;
             if (paints_or_reacts(element)) return true;
@@ -1728,7 +1728,7 @@ struct UiSystem::Impl {
         }
     }
 
-    uint32_t route_stick(const MetaInputEvent& ev) {
+    uint32_t route_stick(const SkollaInputEvent& ev) {
         if (!std::isfinite(ev.analog_x) || !std::isfinite(ev.analog_y)) {
             return 0u;
         }
@@ -1766,25 +1766,25 @@ struct UiSystem::Impl {
             navigate(direction);
             start_repeat(kStickSource | device, direction);
         }
-        return META_INPUT_UI_HANDLED;
+        return SKOLLA_INPUT_UI_HANDLED;
     }
 
-    uint32_t route_gamepad(const MetaInputEvent& ev) {
-        if (ev.action == META_INPUT_ACTION_MOVE) {
+    uint32_t route_gamepad(const SkollaInputEvent& ev) {
+        if (ev.action == SKOLLA_INPUT_ACTION_MOVE) {
             ++stats.events_processed;
-            return ev.code == META_GP_AXIS_LEFT_STICK ? route_stick(ev) : 0u;
+            return ev.code == SKOLLA_GP_AXIS_LEFT_STICK ? route_stick(ev) : 0u;
         }
         const uint32_t id = (ev.device_instance_id << 8u) | (ev.code & 0xFFu);
-        if (ev.action == META_INPUT_ACTION_RELEASE) {
+        if (ev.action == SKOLLA_INPUT_ACTION_RELEASE) {
             stop_repeat(id);
             const uint32_t flags = take(pad_buttons, id);
-            if (ev.code == META_GP_SOUTH && flags != 0u) {
+            if (ev.code == SKOLLA_GP_SOUTH && flags != 0u) {
                 context->ProcessKeyUp(Rml::Input::KI_RETURN, 0);
             }
             ++stats.events_processed;
             return flags;
         }
-        if (ev.action != META_INPUT_ACTION_PRESS) {
+        if (ev.action != SKOLLA_INPUT_ACTION_PRESS) {
             return 0u;
         }
         ++stats.events_processed;
@@ -1795,26 +1795,26 @@ struct UiSystem::Impl {
         uint32_t flags = 0u;
         Direction direction = Direction::None;
         switch (ev.code) {
-            case META_GP_DPAD_UP:    direction = Direction::Up; break;
-            case META_GP_DPAD_DOWN:  direction = Direction::Down; break;
-            case META_GP_DPAD_LEFT:  direction = Direction::Left; break;
-            case META_GP_DPAD_RIGHT: direction = Direction::Right; break;
-            case META_GP_SOUTH:
+            case SKOLLA_GP_DPAD_UP:    direction = Direction::Up; break;
+            case SKOLLA_GP_DPAD_DOWN:  direction = Direction::Down; break;
+            case SKOLLA_GP_DPAD_LEFT:  direction = Direction::Left; break;
+            case SKOLLA_GP_DPAD_RIGHT: direction = Direction::Right; break;
+            case SKOLLA_GP_SOUTH:
                 if (Rml::Element* target = navigation_target()) {
                     if (!reveal_focus(target)) {
                         context->ProcessKeyDown(Rml::Input::KI_RETURN, 0); // clicks it
                     }
-                    flags = META_INPUT_UI_HANDLED;
+                    flags = SKOLLA_INPUT_UI_HANDLED;
                 }
                 break;
-            case META_GP_EAST:
+            case SKOLLA_GP_EAST:
                 if (text_field_focused()) {
                     blur_text_field();
-                    flags = META_INPUT_UI_HANDLED;
+                    flags = SKOLLA_INPUT_UI_HANDLED;
                 } else if (navigation_target() != nullptr) {
                     // "Back" stays the game's decision unless the UI uses it.
                     if (!context->ProcessKeyDown(Rml::Input::KI_ESCAPE, 0)) {
-                        flags = META_INPUT_UI_HANDLED;
+                        flags = SKOLLA_INPUT_UI_HANDLED;
                     }
                     context->ProcessKeyUp(Rml::Input::KI_ESCAPE, 0);
                 }
@@ -1823,7 +1823,7 @@ struct UiSystem::Impl {
                 break;
         }
         if (direction != Direction::None && navigate(direction)) {
-            flags = META_INPUT_UI_HANDLED;
+            flags = SKOLLA_INPUT_UI_HANDLED;
             start_repeat(id, direction);
         }
         return hold(pad_buttons, id, flags);
@@ -1867,39 +1867,39 @@ struct UiSystem::Impl {
         return flags;
     }
 
-    // ---- Input routing: each returns the event's MetaInputUIFlags ----
+    // ---- Input routing: each returns the event's SkollaInputUIFlags ----
 
-    uint32_t route_key(const MetaInputEvent& ev) {
+    uint32_t route_key(const SkollaInputEvent& ev) {
         const Rml::Input::KeyIdentifier key = translate_key(ev.code);
         const int mods = translate_modifiers(ev.modifiers);
-        if (ev.action == META_INPUT_ACTION_RELEASE) {
+        if (ev.action == SKOLLA_INPUT_ACTION_RELEASE) {
             context->ProcessKeyUp(key, mods);
             ++stats.events_processed;
             return take(held_keys, ev.code);
         }
-        if (ev.action != META_INPUT_ACTION_PRESS && ev.action != META_INPUT_ACTION_REPEAT) {
+        if (ev.action != SKOLLA_INPUT_ACTION_PRESS && ev.action != SKOLLA_INPUT_ACTION_REPEAT) {
             return 0u;
         }
         pad_driving = false;
         const bool typing = text_field_focused();
-        const bool escape = ev.code == META_KEY_ESCAPE;
+        const bool escape = ev.code == SKOLLA_KEY_ESCAPE;
         // As with the gamepad's A: Enter, Space or Tab on a focus that is not
         // shown only shows it.
-        if (ev.action == META_INPUT_ACTION_PRESS && !typing &&
-            (ev.code == META_KEY_ENTER || ev.code == META_KEY_KP_ENTER ||
-             ev.code == META_KEY_SPACE || ev.code == META_KEY_TAB)) {
+        if (ev.action == SKOLLA_INPUT_ACTION_PRESS && !typing &&
+            (ev.code == SKOLLA_KEY_ENTER || ev.code == SKOLLA_KEY_KP_ENTER ||
+             ev.code == SKOLLA_KEY_SPACE || ev.code == SKOLLA_KEY_TAB)) {
             Rml::Element* target = navigation_target();
             if (target != nullptr && target == context->GetFocusElement() && reveal_focus(target)) {
                 ++stats.events_processed;
-                return hold(held_keys, ev.code, META_INPUT_UI_HANDLED);
+                return hold(held_keys, ev.code, SKOLLA_INPUT_UI_HANDLED);
             }
         }
         uint32_t flags = 0u;
         if (typing && (escape || key_belongs_to_text_field(ev.code, ev.modifiers))) {
-            flags |= META_INPUT_UI_TEXT;
+            flags |= SKOLLA_INPUT_UI_TEXT;
         }
         if (!context->ProcessKeyDown(key, mods)) {
-            flags |= META_INPUT_UI_HANDLED;
+            flags |= SKOLLA_INPUT_UI_HANDLED;
         }
         if (typing && escape) {
             blur_text_field(); // Escape leaves the text box
@@ -1908,25 +1908,25 @@ struct UiSystem::Impl {
         return hold(held_keys, ev.code, flags);
     }
 
-    uint32_t route_text(const MetaInputEvent& ev) {
+    uint32_t route_text(const SkollaInputEvent& ev) {
         const uint32_t cp = ev.code;
         if (cp == 0u || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
             return 0u;
         }
-        uint32_t flags = text_field_focused() ? uint32_t{META_INPUT_UI_TEXT} : 0u;
+        uint32_t flags = text_field_focused() ? uint32_t{SKOLLA_INPUT_UI_TEXT} : 0u;
         if (!context->ProcessTextInput(static_cast<Rml::Character>(cp))) {
-            flags |= META_INPUT_UI_HANDLED;
+            flags |= SKOLLA_INPUT_UI_HANDLED;
         }
         ++stats.events_processed;
         return flags;
     }
 
-    uint32_t route_mouse(const MetaInputEvent& ev) {
+    uint32_t route_mouse(const SkollaInputEvent& ev) {
         const int mods = translate_modifiers(ev.modifiers);
         const bool finite = std::isfinite(ev.analog_x) && std::isfinite(ev.analog_y);
         switch (ev.action) {
-            case META_INPUT_ACTION_MOVE: {
-                if (!finite || ev.code == META_MOUSE_MOTION_RELATIVE) {
+            case SKOLLA_INPUT_ACTION_MOVE: {
+                if (!finite || ev.code == SKOLLA_MOUSE_MOTION_RELATIVE) {
                     return 0u;
                 }
                 const int x = static_cast<int>(std::lround(ev.analog_x));
@@ -1942,9 +1942,9 @@ struct UiSystem::Impl {
                 if (!held_buttons.empty()) {
                     return union_flags(held_buttons); // a drag stays with its owner
                 }
-                return mouse_over_ui() ? uint32_t{META_INPUT_UI_POINTER} : 0u;
+                return mouse_over_ui() ? uint32_t{SKOLLA_INPUT_UI_POINTER} : 0u;
             }
-            case META_INPUT_ACTION_PRESS: {
+            case SKOLLA_INPUT_ACTION_PRESS: {
                 hide_focus_highlight();
                 const bool over = mouse_over_ui();
                 context->ProcessMouseButtonDown(static_cast<int>(ev.code), mods);
@@ -1954,20 +1954,20 @@ struct UiSystem::Impl {
                     release_focus(); // clicking the game world leaves menus and text boxes
                 }
                 ++stats.events_processed;
-                return hold(held_buttons, ev.code, over ? uint32_t{META_INPUT_UI_POINTER} : 0u);
+                return hold(held_buttons, ev.code, over ? uint32_t{SKOLLA_INPUT_UI_POINTER} : 0u);
             }
-            case META_INPUT_ACTION_RELEASE: {
+            case SKOLLA_INPUT_ACTION_RELEASE: {
                 context->ProcessMouseButtonUp(static_cast<int>(ev.code), mods);
                 ++stats.events_processed;
                 return take(held_buttons, ev.code);
             }
-            case META_INPUT_ACTION_SCROLL: {
+            case SKOLLA_INPUT_ACTION_SCROLL: {
                 if (!finite) {
                     return 0u;
                 }
-                uint32_t flags = mouse_over_ui() ? uint32_t{META_INPUT_UI_POINTER} : 0u;
+                uint32_t flags = mouse_over_ui() ? uint32_t{SKOLLA_INPUT_UI_POINTER} : 0u;
                 if (!context->ProcessMouseWheel(Rml::Vector2f{ev.analog_x, ev.analog_y}, mods)) {
-                    flags |= META_INPUT_UI_HANDLED;
+                    flags |= SKOLLA_INPUT_UI_HANDLED;
                 }
                 ++stats.events_processed;
                 return flags;
@@ -1979,7 +1979,7 @@ struct UiSystem::Impl {
 
     // RmlUi emulates one mouse from touches, so only fingers that start on the
     // UI are forwarded: a second finger on the game cannot disturb a UI gesture.
-    uint32_t route_touch(const MetaInputEvent& ev) {
+    uint32_t route_touch(const SkollaInputEvent& ev) {
         if (!std::isfinite(ev.analog_x) || !std::isfinite(ev.analog_y)) {
             return 0u;
         }
@@ -1988,7 +1988,7 @@ struct UiSystem::Impl {
         const Rml::TouchList list{Rml::Touch{static_cast<Rml::TouchId>(finger),
                                              Rml::Vector2f{ev.analog_x, ev.analog_y}}};
         const Held* held = find_held(touches, finger);
-        if (ev.action == META_INPUT_ACTION_PRESS && held == nullptr) {
+        if (ev.action == SKOLLA_INPUT_ACTION_PRESS && held == nullptr) {
             hide_focus_highlight();
             const bool over = solid_at(ev.analog_x, ev.analog_y);
             if (over) {
@@ -1998,12 +1998,12 @@ struct UiSystem::Impl {
                 release_focus();
             }
             ++stats.events_processed;
-            return hold(touches, finger, over ? uint32_t{META_INPUT_UI_POINTER} : 0u);
+            return hold(touches, finger, over ? uint32_t{SKOLLA_INPUT_UI_POINTER} : 0u);
         }
         if (held == nullptr) {
             return 0u;
         }
-        if (ev.action == META_INPUT_ACTION_RELEASE) {
+        if (ev.action == SKOLLA_INPUT_ACTION_RELEASE) {
             const uint32_t flags = take(touches, finger);
             if (flags != 0u) {
                 context->ProcessTouchEnd(list, mods);
@@ -2026,13 +2026,13 @@ struct UiSystem::Impl {
         uint32_t state = 0u;
         if (union_flags(held_buttons) != 0u || union_flags(touches) != 0u ||
             (held_buttons.empty() && mouse_over_ui())) {
-            state |= META_UI_POINTER_OVER;
+            state |= SKOLLA_UI_POINTER_OVER;
         }
         if (text_field_focused()) {
-            state |= META_UI_TEXT_FOCUS;
+            state |= SKOLLA_UI_TEXT_FOCUS;
         }
         if (navigation_target() != nullptr) {
-            state |= META_UI_NAV_FOCUS;
+            state |= SKOLLA_UI_NAV_FOCUS;
         }
         input_state = state;
     }
@@ -2054,7 +2054,7 @@ UiSystem::~UiSystem() = default;
 void UiSystem::set_viewport(int32_t width, int32_t height, float dp_ratio) {
     if (width <= 0 || height <= 0 || width > 0xFFFF || height > 0xFFFF ||
         !std::isfinite(dp_ratio) || !(dp_ratio > 0.0f)) {
-        META_LOG_WARN("ui: rejected invalid viewport (%d x %d, dp=%f)", width, height,
+        SKOLLA_LOG_WARN("ui: rejected invalid viewport (%d x %d, dp=%f)", width, height,
                       static_cast<double>(dp_ratio));
         return;
     }
@@ -2106,7 +2106,7 @@ UiDocumentHandle UiSystem::open_document_file(const std::string& path) {
     g_system_interface->elapsed_time = impl_->elapsed_time;
     Rml::ElementDocument* doc = impl_->context->LoadDocument(path);
     if (doc == nullptr) {
-        ui_log(META_LOG_LEVEL_ERROR, "ui: failed to load RML document '" + path + "'");
+        ui_log(SKOLLA_LOG_LEVEL_ERROR, "ui: failed to load RML document '" + path + "'");
         return nullptr;
     }
     impl_->stats.document_count = static_cast<uint32_t>(impl_->context->GetNumDocuments());
@@ -2149,7 +2149,7 @@ bool UiSystem::load_document_rml(const std::string& rml, const std::string& sour
     g_system_interface->elapsed_time = impl_->elapsed_time;
     Rml::ElementDocument* doc = impl_->context->LoadDocumentFromMemory(rml, source_url);
     if (doc == nullptr) {
-        ui_log(META_LOG_LEVEL_ERROR, "ui: failed to parse RML document '" + source_url + "'");
+        ui_log(SKOLLA_LOG_LEVEL_ERROR, "ui: failed to parse RML document '" + source_url + "'");
         return false;
     }
     if (show) {
@@ -2267,7 +2267,7 @@ void UiSystem::blur_focus() {
     impl_->refresh_input_state_locked();
 }
 
-void UiSystem::drain_wasm_events(std::vector<MetaWasmUiEvent>& out) {
+void UiSystem::drain_wasm_events(std::vector<SkollaWasmUiEvent>& out) {
     RmlLock lock;
     if (!impl_->pending_wasm_events.empty()) {
         out.insert(out.end(), impl_->pending_wasm_events.begin(), impl_->pending_wasm_events.end());
@@ -2308,7 +2308,7 @@ bool UiSystem::bind_event(const std::string& element_id, const std::string& even
     return true;
 }
 
-void UiSystem::process_inputs(std::vector<MetaInputEvent>& events) {
+void UiSystem::process_inputs(std::vector<SkollaInputEvent>& events) {
     if (events.empty()) {
         return;
     }
@@ -2322,22 +2322,22 @@ void UiSystem::process_inputs(std::vector<MetaInputEvent>& events) {
         }
         g_system_interface->elapsed_time = impl_->elapsed_time;
 
-        for (MetaInputEvent& ev : events) {
+        for (SkollaInputEvent& ev : events) {
             ev.ui_flags = 0u;
-            switch (static_cast<MetaInputDeviceType>(ev.device_type)) {
-                case META_INPUT_KEYBOARD:
+            switch (static_cast<SkollaInputDeviceType>(ev.device_type)) {
+                case SKOLLA_INPUT_KEYBOARD:
                     ev.ui_flags = impl_->route_key(ev);
                     break;
-                case META_INPUT_TEXT:
+                case SKOLLA_INPUT_TEXT:
                     ev.ui_flags = impl_->route_text(ev);
                     break;
-                case META_INPUT_MOUSE:
+                case SKOLLA_INPUT_MOUSE:
                     ev.ui_flags = impl_->route_mouse(ev);
                     break;
-                case META_INPUT_TOUCH:
+                case SKOLLA_INPUT_TOUCH:
                     ev.ui_flags = impl_->route_touch(ev);
                     break;
-                case META_INPUT_VIEWPORT:
+                case SKOLLA_INPUT_VIEWPORT:
                     if (ev.analog_x >= 1.0f && ev.analog_x <= 65535.0f &&
                         ev.analog_y >= 1.0f && ev.analog_y <= 65535.0f) {
                         impl_->set_viewport_locked(
@@ -2348,10 +2348,10 @@ void UiSystem::process_inputs(std::vector<MetaInputEvent>& events) {
                         impl_->context->Update(); // later events hit-test the new layout
                     }
                     break;
-                case META_INPUT_GAMEPAD:
+                case SKOLLA_INPUT_GAMEPAD:
                     ev.ui_flags = impl_->route_gamepad(ev);
                     break;
-                case META_INPUT_VR:
+                case SKOLLA_INPUT_VR:
                 default:
                     break;
             }
@@ -2391,7 +2391,7 @@ void UiSystem::release_all_inputs() {
         }
     }
     for (const Impl::Held& button : impl_->pad_buttons) {
-        if ((button.id & 0xFFu) == META_GP_SOUTH && button.flags != 0u) {
+        if ((button.id & 0xFFu) == SKOLLA_GP_SOUTH && button.flags != 0u) {
             impl_->context->ProcessKeyUp(Rml::Input::KI_RETURN, 0);
         }
     }
@@ -2418,9 +2418,9 @@ uint32_t UiSystem::input_state() const noexcept {
 }
 
 void UiSystem::update_and_render(float delta_time,
-                                 std::vector<MetaUIVertex>& out_vertices,
+                                 std::vector<SkollaUIVertex>& out_vertices,
                                  std::vector<uint32_t>& out_indices,
-                                 std::vector<MetaUIDrawCommand>& out_commands) {
+                                 std::vector<SkollaUIDrawCommand>& out_commands) {
     DeferredEventListener::Queue local_events;
     UiEventCallback cb_copy;
     {
@@ -2470,4 +2470,4 @@ UiStats UiSystem::stats() const noexcept {
     return impl_->stats;
 }
 
-} // namespace meta::ui
+} // namespace skolla::ui

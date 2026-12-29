@@ -7,8 +7,8 @@
  * Jolt's global allocator registration.
  */
 
-#ifndef META_ENGINE_CORE_WORKER_POOL_H
-#define META_ENGINE_CORE_WORKER_POOL_H
+#ifndef SKOLLA_ENGINE_CORE_WORKER_POOL_H
+#define SKOLLA_ENGINE_CORE_WORKER_POOL_H
 
 #include <atomic>
 #include <condition_variable>
@@ -18,7 +18,7 @@
 #include <thread>
 #include <vector>
 
-namespace meta {
+namespace skolla {
 
 class WorkerPool {
 public:
@@ -73,6 +73,6 @@ private:
     std::vector<std::thread> threads_;
 };
 
-} // namespace meta
+} // namespace skolla
 
-#endif /* META_ENGINE_CORE_WORKER_POOL_H */
+#endif /* SKOLLA_ENGINE_CORE_WORKER_POOL_H */

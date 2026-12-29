@@ -30,8 +30,8 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
-    if !pkg.join("meta_scene.txt").is_file() {
-        eprintln!("error: no meta_scene.txt in {}", pkg.display());
+    if !pkg.join("skolla_scene.txt").is_file() {
+        eprintln!("error: no skolla_scene.txt in {}", pkg.display());
         return ExitCode::from(1);
     }
     let out = out.unwrap_or_else(|| pkg.join("build"));
@@ -55,7 +55,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let mut ok = true;
 
-    for file in ["meta_scene.txt", "meta_package.json"] {
+    for file in ["skolla_scene.txt", "skolla_package.json"] {
         let src = pkg.join(file);
         if src.is_file() {
             copy_file(&src, &out.join(file));
@@ -110,7 +110,7 @@ pub fn run(args: &[String]) -> ExitCode {
     if !ok {
         return ExitCode::from(1);
     }
-    println!("next: meta serve {}", out.display());
+    println!("next: skolla serve {}", out.display());
     ExitCode::SUCCESS
 }
 
@@ -156,7 +156,7 @@ fn compile_system(pkg: &Path, wasm_out: &Path) -> bool {
 
     if c.is_file() {
         let Some(engine_root) = find_engine_root(pkg) else {
-            eprintln!("error: cannot locate the engine repository for wasm_abi.h (set META_ENGINE_ROOT)");
+            eprintln!("error: cannot locate the engine repository for wasm_abi.h (set SKOLLA_ENGINE_ROOT)");
             return false;
         };
         let output = Command::new("clang")
@@ -192,7 +192,7 @@ fn compile_system(pkg: &Path, wasm_out: &Path) -> bool {
     }
 
     if py.is_file() {
-        eprintln!("warning: Python -> wasm32 compilation is not available yet; see docs/meta-platform-todo.md");
+        eprintln!("warning: Python -> wasm32 compilation is not available yet; see docs/skolla-platform-todo.md");
         return false;
     }
 
@@ -201,7 +201,7 @@ fn compile_system(pkg: &Path, wasm_out: &Path) -> bool {
 }
 
 fn find_engine_root(pkg: &Path) -> Option<PathBuf> {
-    if let Ok(root) = std::env::var("META_ENGINE_ROOT") {
+    if let Ok(root) = std::env::var("SKOLLA_ENGINE_ROOT") {
         let root = PathBuf::from(root);
         if root.join("src/wasm/wasm_abi.h").is_file() {
             return Some(root);

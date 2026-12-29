@@ -1,4 +1,4 @@
-// MetaGodotAssetLoader.cs (Godot 4.x C# binding)
+// SkollaGodotAssetLoader.cs (Godot 4.x C# binding)
 //
 // Generic runtime loader for .glb 3D assets (via Godot's built-in GltfDocument)
 // and .wav audio streams (direct PCM parser -> AudioStreamWav). Works cleanly
@@ -9,9 +9,9 @@ using System.Collections.Generic;
 using System.IO;
 using Godot;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public static class MetaGodotAssetLoader
+    public static class SkollaGodotAssetLoader
     {
         public static bool TryLoadGlbMeshes(string fullPath, out Mesh[] meshes)
         {
@@ -23,7 +23,7 @@ namespace MetaEngine
             Error err = doc.AppendFromFile(fullPath, state);
             if (err != Error.Ok)
             {
-                GD.PushWarning($"MetaGodotAssetLoader: GltfDocument failed on '{fullPath}': {err}");
+                GD.PushWarning($"SkollaGodotAssetLoader: GltfDocument failed on '{fullPath}': {err}");
                 return false;
             }
 

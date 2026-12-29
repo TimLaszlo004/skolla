@@ -1,7 +1,7 @@
-// MetaGodotRunner.cs (Godot 4.x C# binding)
+// SkollaGodotRunner.cs (Godot 4.x C# binding)
 //
-// Pure generic Meta-Engine host runner for Godot 4 (ZERO game-specific code).
-// Boots MetaHost against `res://game/meta_scene.txt`, resolves .glb 3D models,
+// Pure generic Skolla host runner for Godot 4 (ZERO game-specific code).
+// Boots SkollaHost against `res://game/skolla_scene.txt`, resolves .glb 3D models,
 // .wav audio, and RmlUi overlays strictly from C-ABI commands, applies the
 // engine-driven Camera3D (native RH Y-up), forwards raw input, and renders an
 // optional toggleable (F3) performance stats overlay.
@@ -12,19 +12,19 @@ using System.Diagnostics;
 using System.IO;
 using Godot;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public partial class MetaGodotRunner : Node3D
+    public partial class SkollaGodotRunner : Node3D
     {
         [Export] public string GameDirectory = "res://game";
         [Export] public bool ShowPerformanceStats = true;
 
-        private MetaHost _host;
+        private SkollaHost _host;
         private string _projectRoot;
-        private MetaGodotRenderer _renderer;
-        private MetaGodotUIRenderer _ui;
-        private MetaGodotAudioPlayer _audio;
-        private MetaGodotInputForwarder _input;
+        private SkollaGodotRenderer _renderer;
+        private SkollaGodotUIRenderer _ui;
+        private SkollaGodotAudioPlayer _audio;
+        private SkollaGodotInputForwarder _input;
         private Camera3D _camera;
         private bool _reloadRequested;
 
@@ -52,7 +52,7 @@ namespace MetaEngine
             EnsureDefaultLighting();
             BuildPerfStatsOverlay();
 
-            _renderer = new MetaGodotRenderer(this);
+            _renderer = new SkollaGodotRenderer(this);
             _projectRoot = ResolveGameDirectory();
 
             CreateHost();
@@ -61,7 +61,7 @@ namespace MetaEngine
         private string ResolveGameDirectory()
         {
             string global = ProjectSettings.GlobalizePath(GameDirectory);
-            if (Directory.Exists(global) && File.Exists(Path.Combine(global, "meta_scene.txt")))
+            if (Directory.Exists(global) && File.Exists(Path.Combine(global, "skolla_scene.txt")))
             {
                 return global;
             }
@@ -104,7 +104,7 @@ namespace MetaEngine
 
         private void BuildPerfStatsOverlay()
         {
-            _statsLayer = new CanvasLayer { Name = "MetaPerfStatsLayer", Layer = 110 };
+            _statsLayer = new CanvasLayer { Name = "SkollaPerfStatsLayer", Layer = 110 };
             AddChild(_statsLayer);
 
             _statsPanel = new PanelContainer
@@ -150,17 +150,17 @@ namespace MetaEngine
             _host?.Dispose();
 
             // A new engine knows nothing yet: the forwarder resends the viewport.
-            _input = new MetaGodotInputForwarder();
+            _input = new SkollaGodotInputForwarder();
 
-            _host = new MetaHost(_projectRoot, compiledMode: false);
+            _host = new SkollaHost(_projectRoot, compiledMode: false);
             _host.OnAssetRegistered += OnAssetRegistered;
             _host.OnAssetUnregistered += id => _renderer.RemoveVisual(id);
             _host.OnHostAction += OnHostAction;
 
-            _ui = new MetaGodotUIRenderer(_host, _projectRoot, this);
-            _audio = new MetaGodotAudioPlayer(_host, _projectRoot, this);
+            _ui = new SkollaGodotUIRenderer(_host, _projectRoot, this);
+            _audio = new SkollaGodotAudioPlayer(_host, _projectRoot, this);
 
-            GD.Print($"[MetaHost] Godot engine created (ABI v{MetaAbi.Version}), root: {_projectRoot}");
+            GD.Print($"[SkollaHost] Godot engine created (ABI v{SkollaAbi.Version}), root: {_projectRoot}");
         }
 
         public override void _ExitTree()
@@ -190,7 +190,7 @@ namespace MetaEngine
             _input?.OnInputEvent(@event);
         }
 
-        private void OnAssetRegistered(MetaAsset asset)
+        private void OnAssetRegistered(SkollaAsset asset)
         {
             string ext = Path.GetExtension(asset.Name).ToLowerInvariant();
             if (ext != ".glb") return;
@@ -200,9 +200,9 @@ namespace MetaEngine
                 string fullPath = Path.IsPathRooted(asset.Name)
                     ? asset.Name
                     : Path.Combine(_projectRoot, asset.Name);
-                if (!MetaGodotAssetLoader.TryLoadGlbMeshes(fullPath, out meshes))
+                if (!SkollaGodotAssetLoader.TryLoadGlbMeshes(fullPath, out meshes))
                 {
-                    GD.PushWarning($"[MetaHost] failed to load 3D asset '{fullPath}' (id {asset.Id})");
+                    GD.PushWarning($"[SkollaHost] failed to load 3D asset '{fullPath}' (id {asset.Id})");
                     return;
                 }
                 _meshCache[asset.Name] = meshes;
@@ -212,11 +212,11 @@ namespace MetaEngine
 
         private void OnHostAction(uint action)
         {
-            if (action == MetaHostAction.Quit)
+            if (action == SkollaHostAction.Quit)
             {
                 GetTree().Quit();
             }
-            else if (action == MetaHostAction.Reload)
+            else if (action == SkollaHostAction.Reload)
             {
                 _reloadRequested = true;
             }
@@ -234,7 +234,7 @@ namespace MetaEngine
             }
 
             float dt = (float)delta;
-            List<MetaInputEvent> events = _input.DrainEvents(GetViewport());
+            List<SkollaInputEvent> events = _input.DrainEvents(GetViewport());
             _host.PushInputs(events);
             _input.Clear();
 
@@ -262,7 +262,7 @@ namespace MetaEngine
                 if (ShowPerformanceStats && _statsLabel != null)
                 {
                     _statsLabel.Text =
-                        $"META-ENGINE v{MetaAbi.Version} (Godot)  [F3 Stats]\n" +
+                        $"SKOLLA v{SkollaAbi.Version} (Godot)  [F3 Stats]\n" +
                         $"FPS: {_fps:0.0} ({_frameMs:0.00} ms) | Frame: {_host.FrameIndex}\n" +
                         $"Sim: {_host.LastStepMs:0.00} ms | Poll: {_host.LastPollMs:0.00} ms | Pack: {_renderer.PackMs:0.00} ms\n" +
                         $"Transforms: {_host.TransformCount} | Batches: {_host.BatchCount} | Draws: {_renderer.DrawCalls}\n" +
@@ -272,15 +272,15 @@ namespace MetaEngine
             }
         }
 
-        private void ApplyEngineCamera(ref MetaCameraState cam)
+        private void ApplyEngineCamera(ref SkollaCameraState cam)
         {
-            if ((cam.flags & MetaCameraFlags.Active) == 0u || _camera == null) return;
+            if ((cam.flags & SkollaCameraFlags.Active) == 0u || _camera == null) return;
 
             // Godot is natively Right-Handed Y-up (-Z forward) — zero conversion!
             _camera.Position = new Vector3(cam.px, cam.py, cam.pz);
             _camera.Quaternion = new Quaternion(cam.qx, cam.qy, cam.qz, cam.qw);
 
-            bool ortho = (cam.flags & MetaCameraFlags.Orthographic) != 0u;
+            bool ortho = (cam.flags & SkollaCameraFlags.Orthographic) != 0u;
             if (ortho)
             {
                 _camera.Projection = Camera3D.ProjectionType.Orthogonal;

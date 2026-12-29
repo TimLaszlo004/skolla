@@ -9,7 +9,7 @@
 
 #include "ecs/components.h"
 
-namespace meta::demo {
+namespace skolla::demo {
 
 namespace {
 constexpr double kTwoPi = 6.28318530717958647692;
@@ -23,40 +23,40 @@ constexpr uint32_t kFastKeys  = 0xC0u; // D, Right
 
 uint32_t key_to_bit(uint32_t code) noexcept {
     switch (code) {
-    case META_KEY_W:     return 1u << 0;
-    case META_KEY_UP:    return 1u << 1;
-    case META_KEY_S:     return 1u << 2;
-    case META_KEY_DOWN:  return 1u << 3;
-    case META_KEY_A:     return 1u << 4;
-    case META_KEY_LEFT:  return 1u << 5;
-    case META_KEY_D:     return 1u << 6;
-    case META_KEY_RIGHT: return 1u << 7;
+    case SKOLLA_KEY_W:     return 1u << 0;
+    case SKOLLA_KEY_UP:    return 1u << 1;
+    case SKOLLA_KEY_S:     return 1u << 2;
+    case SKOLLA_KEY_DOWN:  return 1u << 3;
+    case SKOLLA_KEY_A:     return 1u << 4;
+    case SKOLLA_KEY_LEFT:  return 1u << 5;
+    case SKOLLA_KEY_D:     return 1u << 6;
+    case SKOLLA_KEY_RIGHT: return 1u << 7;
     default:             return 0u;
     }
 }
 } // namespace
 
 void update_wave_system(entt::registry& registry, DemoState& state, float dt,
-                         const std::vector<MetaInputEvent>& input_events) {
+                         const std::vector<SkollaInputEvent>& input_events) {
     state.time += static_cast<double>(dt);
 
     // Track key state from canonical PRESS / RELEASE edge events (and ensure
     // a quick press+release within the same frame still registers once).
     uint32_t pressed_this_frame = 0u;
-    for (const MetaInputEvent& e : input_events) {
+    for (const SkollaInputEvent& e : input_events) {
         // Ignore keys the UI used (typing, activating a button). Releases
         // carry their press's flags, so this never leaves a key held.
-        if (e.device_type != META_INPUT_KEYBOARD || e.ui_flags != 0u) {
+        if (e.device_type != SKOLLA_INPUT_KEYBOARD || e.ui_flags != 0u) {
             continue;
         }
         const uint32_t bit = key_to_bit(e.code);
         if (bit == 0u) {
             continue;
         }
-        if (e.action == META_INPUT_ACTION_PRESS || e.action == META_INPUT_ACTION_REPEAT) {
+        if (e.action == SKOLLA_INPUT_ACTION_PRESS || e.action == SKOLLA_INPUT_ACTION_REPEAT) {
             state.held_mask |= bit;
             pressed_this_frame |= bit;
-        } else if (e.action == META_INPUT_ACTION_RELEASE) {
+        } else if (e.action == SKOLLA_INPUT_ACTION_RELEASE) {
             state.held_mask &= ~bit;
         }
     }
@@ -110,4 +110,4 @@ void update_orbit_system(entt::registry& registry, float dt) {
     }
 }
 
-} // namespace meta::demo
+} // namespace skolla::demo

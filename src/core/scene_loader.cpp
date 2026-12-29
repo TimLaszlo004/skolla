@@ -23,7 +23,7 @@
 #include "ui/ui_system.h"
 #include "wasm/wasm_runtime.h"
 
-namespace meta::scene {
+namespace skolla::scene {
 
 namespace {
 
@@ -200,7 +200,7 @@ std::string asset_uri(const std::string& line) {
  */
 bool parse_float(const std::string& tok, float& out, const std::string& path, size_t line_no) {
     if (tok.empty()) {
-        META_LOG_ERROR("scene %s:%zu: empty float token", path.c_str(), line_no);
+        SKOLLA_LOG_ERROR("scene %s:%zu: empty float token", path.c_str(), line_no);
         return false;
     }
     float value = 0.0f;
@@ -217,7 +217,7 @@ bool parse_float(const std::string& tok, float& out, const std::string& path, si
         valid = valid && (!nonzero || std::isnormal(value));
     }
     if (!valid) {
-        META_LOG_ERROR("scene %s:%zu: '%s' is not a valid finite number", path.c_str(), line_no,
+        SKOLLA_LOG_ERROR("scene %s:%zu: '%s' is not a valid finite number", path.c_str(), line_no,
                        tok.c_str());
         return false;
     }
@@ -228,7 +228,7 @@ bool parse_float(const std::string& tok, float& out, const std::string& path, si
 /** @brief Strictly parses a uint32_t via std::from_chars (rejects negatives, overflow, trailing junk). */
 bool parse_u32(const std::string& tok, uint32_t& out, const std::string& path, size_t line_no) {
     if (tok.empty()) {
-        META_LOG_ERROR("scene %s:%zu: empty integer token", path.c_str(), line_no);
+        SKOLLA_LOG_ERROR("scene %s:%zu: empty integer token", path.c_str(), line_no);
         return false;
     }
     uint32_t value = 0;
@@ -236,7 +236,7 @@ bool parse_u32(const std::string& tok, uint32_t& out, const std::string& path, s
     const char* end = tok.data() + tok.size();
     const auto [ptr, ec] = std::from_chars(begin, end, value);
     if (ec != std::errc{} || ptr != end) {
-        META_LOG_ERROR("scene %s:%zu: '%s' is not a valid unsigned 32-bit integer", path.c_str(),
+        SKOLLA_LOG_ERROR("scene %s:%zu: '%s' is not a valid unsigned 32-bit integer", path.c_str(),
                        line_no, tok.c_str());
         return false;
     }
@@ -247,7 +247,7 @@ bool parse_u32(const std::string& tok, uint32_t& out, const std::string& path, s
 /** @brief Strictly parses a signed int32_t via std::from_chars. */
 bool parse_i32(const std::string& tok, int32_t& out, const std::string& path, size_t line_no) {
     if (tok.empty()) {
-        META_LOG_ERROR("scene %s:%zu: empty integer token", path.c_str(), line_no);
+        SKOLLA_LOG_ERROR("scene %s:%zu: empty integer token", path.c_str(), line_no);
         return false;
     }
     int32_t value = 0;
@@ -255,7 +255,7 @@ bool parse_i32(const std::string& tok, int32_t& out, const std::string& path, si
     const char* end = tok.data() + tok.size();
     const auto [ptr, ec] = std::from_chars(begin, end, value);
     if (ec != std::errc{} || ptr != end) {
-        META_LOG_ERROR("scene %s:%zu: '%s' is not a valid signed 32-bit integer", path.c_str(),
+        SKOLLA_LOG_ERROR("scene %s:%zu: '%s' is not a valid signed 32-bit integer", path.c_str(),
                        line_no, tok.c_str());
         return false;
     }
@@ -299,7 +299,7 @@ bool read_bone_list(const std::string& path, std::vector<std::string>& out) {
 
 } // namespace
 
-uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
+uint32_t load_scene_file(SkollaEngine& engine, const std::string& path) {
     // Interpret `path` explicitly as UTF-8 so non-ASCII project roots work on
     // Windows as well as POSIX (narrow std::ifstream uses the ANSI code page
     // on Windows).
@@ -308,7 +308,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     const std::filesystem::path scene_dir = scene_fs_path.parent_path();
     std::ifstream file{scene_fs_path};
     if (!file.is_open()) {
-        META_LOG_WARN("scene file not found (API-driven mode assumed): %s", path.c_str());
+        SKOLLA_LOG_WARN("scene file not found (API-driven mode assumed): %s", path.c_str());
         return 0u;
     }
 
@@ -332,7 +332,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     float ui_dp_ratio = 1.0f;
     std::vector<ParsedUiDoc> parsed_ui_documents;
     bool have_camera = false;
-    MetaCameraState parsed_camera{};
+    SkollaCameraState parsed_camera{};
     std::vector<ParsedWaveGrid> parsed_grids;
     std::vector<ParsedEntity> parsed_entities;
     std::unordered_map<std::string, int32_t> name_to_index;
@@ -377,7 +377,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             if (limits[0] == 0u || limits[0] > kMaxPhysicsBodies ||
                 limits[1] < kMinPhysicsContactSpace || limits[1] > kMaxPhysicsBodyPairs ||
                 limits[2] < kMinPhysicsContactSpace || limits[2] > kMaxPhysicsContacts) {
-                META_LOG_ERROR("scene %s:%zu: physics_limits out of range (bodies 1..%u, "
+                SKOLLA_LOG_ERROR("scene %s:%zu: physics_limits out of range (bodies 1..%u, "
                                "body pairs %u..%u, contacts %u..%u)",
                                path.c_str(), line_no, kMaxPhysicsBodies, kMinPhysicsContactSpace,
                                kMaxPhysicsBodyPairs, kMinPhysicsContactSpace, kMaxPhysicsContacts);
@@ -395,7 +395,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 break;
             }
             if (!asset_ids.insert(id).second) {
-                META_LOG_ERROR("scene %s:%zu: duplicate asset id %u", path.c_str(), line_no, id);
+                SKOLLA_LOG_ERROR("scene %s:%zu: duplicate asset id %u", path.c_str(), line_no, id);
                 failed = true;
                 break;
             }
@@ -431,7 +431,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     ws.config.run_before.push_back(t[i + 1]);
                     i += 2;
                 } else {
-                    META_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in wasm_system",
+                    SKOLLA_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in wasm_system",
                                    path.c_str(), line_no, t[i].c_str());
                     failed = true;
                     break;
@@ -451,7 +451,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
 
         if (t[0] == "skeleton" && (t.size() == 3 || t.size() == 4)) {
             if (!skeleton_names.insert(t[1]).second) {
-                META_LOG_ERROR("scene %s:%zu: duplicate skeleton name '%s'", path.c_str(), line_no,
+                SKOLLA_LOG_ERROR("scene %s:%zu: duplicate skeleton name '%s'", path.c_str(), line_no,
                                t[1].c_str());
                 failed = true;
                 break;
@@ -464,7 +464,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
 
         if (t[0] == "animation" && t.size() == 3) {
             if (!animation_names.insert(t[1]).second) {
-                META_LOG_ERROR("scene %s:%zu: duplicate animation name '%s'", path.c_str(), line_no,
+                SKOLLA_LOG_ERROR("scene %s:%zu: duplicate animation name '%s'", path.c_str(), line_no,
                                t[1].c_str());
                 failed = true;
                 break;
@@ -481,7 +481,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             if (!parse_i32(t[1], w, path, line_no) || !parse_i32(t[2], h, path, line_no) ||
                 (t.size() == 4 && !parse_float(t[3], dp, path, line_no)) ||
                 w <= 0 || h <= 0 || !(dp > 0.0f)) {
-                META_LOG_ERROR("scene %s:%zu: invalid ui_viewport dimensions", path.c_str(), line_no);
+                SKOLLA_LOG_ERROR("scene %s:%zu: invalid ui_viewport dimensions", path.c_str(), line_no);
                 failed = true;
                 break;
             }
@@ -545,7 +545,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     }
                     i += 2;
                 } else {
-                    META_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in camera",
+                    SKOLLA_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in camera",
                                    path.c_str(), line_no, t[i].c_str());
                     failed = true;
                     break;
@@ -553,14 +553,14 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             }
             if (failed || !got_pos) {
                 if (!failed) {
-                    META_LOG_ERROR("scene %s:%zu: camera requires 'pos x y z'", path.c_str(),
+                    SKOLLA_LOG_ERROR("scene %s:%zu: camera requires 'pos x y z'", path.c_str(),
                                    line_no);
                 }
                 failed = true;
                 break;
             }
             const math::Quat q = got_look ? quat_look_at_rh(pos, look) : math::quat_identity();
-            parsed_camera = MetaCameraState{};
+            parsed_camera = SkollaCameraState{};
             parsed_camera.px = pos.x;
             parsed_camera.py = pos.y;
             parsed_camera.pz = pos.z;
@@ -572,7 +572,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             parsed_camera.near_plane = near_p;
             parsed_camera.far_plane = far_p;
             parsed_camera.ortho_size = 10.0f;
-            parsed_camera.flags = META_CAMERA_ACTIVE;
+            parsed_camera.flags = SKOLLA_CAMERA_ACTIVE;
             have_camera = true;
             continue;
         }
@@ -589,7 +589,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             const uint64_t total = static_cast<uint64_t>(grid.nx) * static_cast<uint64_t>(grid.ny);
             if (grid.nx == 0u || grid.ny == 0u || !(grid.spacing > 0.0f) ||
                 total > kMaxWaveGridEntities) {
-                META_LOG_ERROR("scene %s:%zu: invalid wave_grid geometry (%ux%u, spacing=%f)",
+                SKOLLA_LOG_ERROR("scene %s:%zu: invalid wave_grid geometry (%ux%u, spacing=%f)",
                                path.c_str(), line_no, grid.nx, grid.ny,
                                static_cast<double>(grid.spacing));
                 failed = true;
@@ -609,7 +609,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 if (t[i] == "parent" && i + 1 < t.size()) {
                     const auto it = name_to_index.find(t[i + 1]);
                     if (it == name_to_index.end()) {
-                        META_LOG_ERROR("scene %s:%zu: entity '%s' references unknown parent '%s'",
+                        SKOLLA_LOG_ERROR("scene %s:%zu: entity '%s' references unknown parent '%s'",
                                        path.c_str(), line_no, ent.name.c_str(), t[i + 1].c_str());
                         failed = true;
                         break;
@@ -713,7 +713,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     if (!parse_u32(t[i + 1], slot, path, line_no) || slot >= 12u ||
                         !parse_float(t[i + 2], val, path, line_no)) {
                         if (slot >= 12u) {
-                            META_LOG_ERROR("scene %s:%zu: script_f slot %u out of range [0..11]",
+                            SKOLLA_LOG_ERROR("scene %s:%zu: script_f slot %u out of range [0..11]",
                                            path.c_str(), line_no, slot);
                         }
                         failed = true;
@@ -723,7 +723,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     i += 3;
                 } else if (t[i] == "skeleton" && i + 1 < t.size()) {
                     if (skeleton_names.count(t[i + 1]) == 0u) {
-                        META_LOG_ERROR("scene %s:%zu: entity '%s' references unknown skeleton '%s'",
+                        SKOLLA_LOG_ERROR("scene %s:%zu: entity '%s' references unknown skeleton '%s'",
                                        path.c_str(), line_no, ent.name.c_str(), t[i + 1].c_str());
                         failed = true;
                         break;
@@ -733,7 +733,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     i += 2;
                 } else if (t[i] == "anim" && i + 1 < t.size()) {
                     if (animation_names.count(t[i + 1]) == 0u) {
-                        META_LOG_ERROR("scene %s:%zu: entity '%s' references unknown animation '%s'",
+                        SKOLLA_LOG_ERROR("scene %s:%zu: entity '%s' references unknown animation '%s'",
                                        path.c_str(), line_no, ent.name.c_str(), t[i + 1].c_str());
                         failed = true;
                         break;
@@ -751,7 +751,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 } else if (t[i] == "anim_loop" && i + 1 < t.size()) {
                     uint32_t lv = 0u;
                     if (!parse_u32(t[i + 1], lv, path, line_no) || lv > 1u) {
-                        META_LOG_ERROR("scene %s:%zu: anim_loop must be 0 or 1",
+                        SKOLLA_LOG_ERROR("scene %s:%zu: anim_loop must be 0 or 1",
                                        path.c_str(), line_no);
                         failed = true;
                         break;
@@ -767,7 +767,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     } else if (t[i + 1] == "dynamic") {
                         ent.body.motion_type = BodyMotionType::Dynamic;
                     } else {
-                        META_LOG_ERROR("scene %s:%zu: unknown body motion type '%s'",
+                        SKOLLA_LOG_ERROR("scene %s:%zu: unknown body motion type '%s'",
                                        path.c_str(), line_no, t[i + 1].c_str());
                         failed = true;
                         break;
@@ -781,7 +781,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     ent.have_physics_param = true;
                     if (!parse_float(t[i + 1], ent.body.mass, path, line_no) ||
                         !(ent.body.mass > 0.0f)) {
-                        META_LOG_ERROR("scene %s:%zu: mass must be > 0", path.c_str(), line_no);
+                        SKOLLA_LOG_ERROR("scene %s:%zu: mass must be > 0", path.c_str(), line_no);
                         failed = true;
                         break;
                     }
@@ -795,7 +795,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                             !(ent.collider.half_extents.x > 0.0f) ||
                             !(ent.collider.half_extents.y > 0.0f) ||
                             !(ent.collider.half_extents.z > 0.0f)) {
-                            META_LOG_ERROR("scene %s:%zu: invalid box collider half-extents",
+                            SKOLLA_LOG_ERROR("scene %s:%zu: invalid box collider half-extents",
                                            path.c_str(), line_no);
                             failed = true;
                             break;
@@ -805,7 +805,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                         ent.collider.shape = ColliderShapeType::Sphere;
                         if (!parse_float(t[i + 2], ent.collider.half_extents.x, path, line_no) ||
                             !(ent.collider.half_extents.x > 0.0f)) {
-                            META_LOG_ERROR("scene %s:%zu: invalid sphere collider radius",
+                            SKOLLA_LOG_ERROR("scene %s:%zu: invalid sphere collider radius",
                                            path.c_str(), line_no);
                             failed = true;
                             break;
@@ -817,14 +817,14 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                             !parse_float(t[i + 3], ent.collider.half_extents.y, path, line_no) ||
                             !(ent.collider.half_extents.x > 0.0f) ||
                             !(ent.collider.half_extents.y > 0.0f)) {
-                            META_LOG_ERROR("scene %s:%zu: invalid capsule collider dimensions",
+                            SKOLLA_LOG_ERROR("scene %s:%zu: invalid capsule collider dimensions",
                                            path.c_str(), line_no);
                             failed = true;
                             break;
                         }
                         i += 4;
                     } else {
-                        META_LOG_ERROR("scene %s:%zu: invalid collider directive in entity '%s'",
+                        SKOLLA_LOG_ERROR("scene %s:%zu: invalid collider directive in entity '%s'",
                                        path.c_str(), line_no, ent.name.c_str());
                         failed = true;
                         break;
@@ -838,7 +838,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     ent.have_physics_param = true;
                     if (!parse_float(t[i + 1], ent.collider.friction, path, line_no) ||
                         ent.collider.friction < 0.0f) {
-                        META_LOG_ERROR("scene %s:%zu: friction must be >= 0", path.c_str(), line_no);
+                        SKOLLA_LOG_ERROR("scene %s:%zu: friction must be >= 0", path.c_str(), line_no);
                         failed = true;
                         break;
                     }
@@ -847,14 +847,14 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     ent.have_physics_param = true;
                     if (!parse_float(t[i + 1], ent.collider.restitution, path, line_no) ||
                         ent.collider.restitution < 0.0f || ent.collider.restitution > 1.0f) {
-                        META_LOG_ERROR("scene %s:%zu: restitution must be in [0, 1]",
+                        SKOLLA_LOG_ERROR("scene %s:%zu: restitution must be in [0, 1]",
                                        path.c_str(), line_no);
                         failed = true;
                         break;
                     }
                     i += 2;
                 } else {
-                    META_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in entity '%s'",
+                    SKOLLA_LOG_ERROR("scene %s:%zu: unknown or truncated token '%s' in entity '%s'",
                                    path.c_str(), line_no, t[i].c_str(), ent.name.c_str());
                     failed = true;
                     break;
@@ -864,32 +864,32 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 break;
             }
             if (!have_asset) {
-                META_LOG_ERROR("scene %s:%zu: entity '%s' has no asset id", path.c_str(), line_no,
+                SKOLLA_LOG_ERROR("scene %s:%zu: entity '%s' has no asset id", path.c_str(), line_no,
                                ent.name.c_str());
                 failed = true;
                 break;
             }
             if (ent.have_script_param && !ent.have_script) {
-                META_LOG_ERROR("scene %s:%zu: entity '%s' has script_f/script_flags without 'script'",
+                SKOLLA_LOG_ERROR("scene %s:%zu: entity '%s' has script_f/script_flags without 'script'",
                                path.c_str(), line_no, ent.name.c_str());
                 failed = true;
                 break;
             }
             if (ent.have_anim_param && !ent.have_skeleton) {
-                META_LOG_ERROR("scene %s:%zu: entity '%s' has anim parameters without 'skeleton'",
+                SKOLLA_LOG_ERROR("scene %s:%zu: entity '%s' has anim parameters without 'skeleton'",
                                path.c_str(), line_no, ent.name.c_str());
                 failed = true;
                 break;
             }
             if (ent.have_physics_param && !ent.have_physics) {
-                META_LOG_ERROR("scene %s:%zu: entity '%s' has physics parameters but no body/collider",
+                SKOLLA_LOG_ERROR("scene %s:%zu: entity '%s' has physics parameters but no body/collider",
                                path.c_str(), line_no, ent.name.c_str());
                 failed = true;
                 break;
             }
             if (ent.body.continuous_collision != 0u &&
                 (!ent.have_physics || ent.body.motion_type != BodyMotionType::Dynamic)) {
-                META_LOG_ERROR("scene %s:%zu: entity '%s': ccd requires 'body dynamic'",
+                SKOLLA_LOG_ERROR("scene %s:%zu: entity '%s': ccd requires 'body dynamic'",
                                path.c_str(), line_no, ent.name.c_str());
                 failed = true;
                 break;
@@ -901,7 +901,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                     ent.local.scale);
             }
             if (name_to_index.count(ent.name) != 0u) {
-                META_LOG_ERROR("scene %s:%zu: duplicate entity name '%s'", path.c_str(), line_no,
+                SKOLLA_LOG_ERROR("scene %s:%zu: duplicate entity name '%s'", path.c_str(), line_no,
                                ent.name.c_str());
                 failed = true;
                 break;
@@ -913,7 +913,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             continue;
         }
 
-        META_LOG_ERROR("scene %s:%zu: unrecognized or malformed directive '%s' - aborting load",
+        SKOLLA_LOG_ERROR("scene %s:%zu: unrecognized or malformed directive '%s' - aborting load",
                        path.c_str(), line_no, t[0].c_str());
         failed = true;
         break;
@@ -922,7 +922,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     // getline() swallows allocation and I/O errors into badbit; without this
     // check a half-read scene would be committed.
     if (!failed && file.bad()) {
-        META_LOG_ERROR("scene %s: read failed after line %zu", path.c_str(), line_no);
+        SKOLLA_LOG_ERROR("scene %s: read failed after line %zu", path.c_str(), line_no);
         failed = true;
     }
 
@@ -935,7 +935,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         staged_wasm = std::make_unique<wasm::WasmRuntime>(engine.is_compiled_mode());
         for (const ParsedWasmSystem& ws : parsed_wasm_systems) {
             if (!staged_wasm->load_system_file(ws.path, ws.config)) {
-                META_LOG_ERROR("scene %s: failed to load wasm_system '%s'", path.c_str(),
+                SKOLLA_LOG_ERROR("scene %s: failed to load wasm_system '%s'", path.c_str(),
                                ws.path.c_str());
                 failed = true;
                 break;
@@ -944,9 +944,9 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         if (!failed) {
             staged_graph = parsed_wasm_graph;
             if (staged_graph.empty()) {
-                // Auto-discover default baked schedule alongside meta_scene.txt.
+                // Auto-discover default baked schedule alongside skolla_scene.txt.
                 const std::string default_graph =
-                    resolve_relative_to_scene(scene_dir, "meta_systems.graph");
+                    resolve_relative_to_scene(scene_dir, "skolla_systems.graph");
                 const std::u8string u8_def(reinterpret_cast<const char8_t*>(default_graph.data()),
                                            default_graph.size());
                 std::error_code ec;
@@ -957,7 +957,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             // With systems already running, the union is scheduled on commit:
             // these may depend on those.
             if (!engine.has_wasm_systems() && !staged_wasm->rebuild_schedule(staged_graph)) {
-                META_LOG_ERROR("scene %s: invalid WASM system dependency schedule", path.c_str());
+                SKOLLA_LOG_ERROR("scene %s: invalid WASM system dependency schedule", path.c_str());
                 failed = true;
             }
         }
@@ -975,7 +975,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         for (const ParsedNamedPath& s : parsed_skeletons) {
             const uint32_t sid = staged_anim->load_skeleton_file(s.path);
             if (sid == 0u) {
-                META_LOG_ERROR("scene %s: failed to load skeleton '%s' (%s)", path.c_str(),
+                SKOLLA_LOG_ERROR("scene %s: failed to load skeleton '%s' (%s)", path.c_str(),
                                s.name.c_str(), s.path.c_str());
                 failed = true;
                 break;
@@ -983,7 +983,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             std::vector<std::string> bones;
             if (!s.bones_path.empty() &&
                 (!read_bone_list(s.bones_path, bones) || !staged_anim->set_bone_order(sid, bones))) {
-                META_LOG_ERROR("scene %s: invalid bone list '%s' for skeleton '%s'", path.c_str(),
+                SKOLLA_LOG_ERROR("scene %s: invalid bone list '%s' for skeleton '%s'", path.c_str(),
                                s.bones_path.c_str(), s.name.c_str());
                 failed = true;
                 break;
@@ -994,7 +994,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
             for (const ParsedNamedPath& a : parsed_animations) {
                 const uint32_t aid = staged_anim->load_animation_file(a.path);
                 if (aid == 0u) {
-                    META_LOG_ERROR("scene %s: failed to load animation '%s' (%s)", path.c_str(),
+                    SKOLLA_LOG_ERROR("scene %s: failed to load animation '%s' (%s)", path.c_str(),
                                    a.name.c_str(), a.path.c_str());
                     failed = true;
                     break;
@@ -1007,7 +1007,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
                 if (!ent.anim_name.empty() &&
                     !staged_anim->is_compatible(staged_skel_ids.at(ent.skeleton_name),
                                                 staged_anim_ids.at(ent.anim_name))) {
-                    META_LOG_ERROR("scene %s: entity '%s': animation '%s' does not fit skeleton '%s'",
+                    SKOLLA_LOG_ERROR("scene %s: entity '%s': animation '%s' does not fit skeleton '%s'",
                                    path.c_str(), ent.name.c_str(), ent.anim_name.c_str(),
                                    ent.skeleton_name.c_str());
                     failed = true;
@@ -1030,7 +1030,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         for (const ParsedUiDoc& doc_spec : parsed_ui_documents) {
             const ui::UiDocumentHandle document = ui_target->open_document_file(doc_spec.path);
             if (document == nullptr) {
-                META_LOG_ERROR("scene %s: failed to load ui_document '%s'", path.c_str(),
+                SKOLLA_LOG_ERROR("scene %s: failed to load ui_document '%s'", path.c_str(),
                                doc_spec.path.c_str());
                 failed = true;
                 break;
@@ -1045,7 +1045,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     }
 
     if (failed) {
-        META_LOG_ERROR("scene load aborted (rolled back): %s", path.c_str());
+        SKOLLA_LOG_ERROR("scene load aborted (rolled back): %s", path.c_str());
         return 0u;
     }
 
@@ -1057,7 +1057,7 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
         for (const ui::UiDocumentHandle document : documents) {
             ui_target->close_document(document);
         }
-        META_LOG_ERROR("scene load aborted (rolled back): %s", path.c_str());
+        SKOLLA_LOG_ERROR("scene load aborted (rolled back): %s", path.c_str());
         return 0u;
     }
     if (staged_anim) {
@@ -1150,4 +1150,4 @@ uint32_t load_scene_file(MetaEngine& engine, const std::string& path) {
     return created;
 }
 
-} // namespace meta::scene
+} // namespace skolla::scene

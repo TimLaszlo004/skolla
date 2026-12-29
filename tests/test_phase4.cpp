@@ -5,8 +5,8 @@
  *        archive round-trip, batch separation, zero steady-state allocations,
  *        RmlUi custom RenderInterface (vertices/indices/commands, 0xAABBGGRR
  *        color packing, draw coalescing, scissor rects, CSS transforms, glyph
- *        atlas), canonical mouse/keyboard/scroll/META_INPUT_TEXT input routing,
- *        external texture META_CMD_REGISTER_ASSET, transactional scene loading,
+ *        atlas), canonical mouse/keyboard/scroll/SKOLLA_INPUT_TEXT input routing,
+ *        external texture SKOLLA_CMD_REGISTER_ASSET, transactional scene loading,
  *        and multi-engine + SimulationWorker TSan concurrency.
  */
 
@@ -30,15 +30,15 @@
 #include "animation/animation_system.h"
 #include "core/engine.h"
 #include "core/scene_loader.h"
-#include "core/simulation_worker.h" // META_HAS_THREADS
+#include "core/simulation_worker.h" // SKOLLA_HAS_THREADS
 #include "ecs/components.h"
-#include "meta_engine/meta_engine_c_api.h"
-#include "meta_engine/meta_input_event.h"
+#include "skolla_engine/skolla_engine_c_api.h"
+#include "skolla_engine/skolla_input_event.h"
 #include "ui/ui_system.h"
 
 // Track steady-state C++ heap allocations on non-sanitizer builds.
 #if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
-#define META_TEST_TRACK_ALLOCS 1
+#define SKOLLA_TEST_TRACK_ALLOCS 1
 namespace {
 std::atomic<bool>     g_track_allocs{false};
 std::atomic<uint64_t> g_alloc_count{0};
@@ -59,14 +59,14 @@ void* operator new(std::size_t size) {
 }
 
 #if defined(__GNUC__)
-#define META_TEST_NOINLINE __attribute__((noinline))
+#define SKOLLA_TEST_NOINLINE __attribute__((noinline))
 #else
-#define META_TEST_NOINLINE
+#define SKOLLA_TEST_NOINLINE
 #endif
-META_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
-META_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+SKOLLA_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
+SKOLLA_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 #else
-#define META_TEST_TRACK_ALLOCS 0
+#define SKOLLA_TEST_TRACK_ALLOCS 0
 #endif
 
 namespace {
@@ -97,10 +97,10 @@ int g_failures = 0;
 
 void silent_log(uint32_t /*level*/, const char* /*message*/, void* /*user_data*/) {}
 
-MetaEngineConfig make_config(const char* project_root = nullptr, uint32_t flags = 0u) {
-    MetaEngineConfig cfg{};
-    cfg.abi_version = META_ENGINE_ABI_VERSION;
-    cfg.struct_size = static_cast<uint32_t>(sizeof(MetaEngineConfig));
+SkollaEngineConfig make_config(const char* project_root = nullptr, uint32_t flags = 0u) {
+    SkollaEngineConfig cfg{};
+    cfg.abi_version = SKOLLA_ENGINE_ABI_VERSION;
+    cfg.struct_size = static_cast<uint32_t>(sizeof(SkollaEngineConfig));
     cfg.project_root_path = project_root;
     cfg.is_compiled_mode = 0u;
     cfg.flags = flags;
@@ -108,8 +108,8 @@ MetaEngineConfig make_config(const char* project_root = nullptr, uint32_t flags 
     return cfg;
 }
 
-/** @brief Transforms a 3D point (x, y, z, 1) by a column-major MetaBoneMatrix. */
-meta::math::Vec3 mul_point(const MetaBoneMatrix& mat, const meta::math::Vec3& p) {
+/** @brief Transforms a 3D point (x, y, z, 1) by a column-major SkollaBoneMatrix. */
+skolla::math::Vec3 mul_point(const SkollaBoneMatrix& mat, const skolla::math::Vec3& p) {
     return {
         mat.m[0] * p.x + mat.m[4] * p.y + mat.m[8]  * p.z + mat.m[12],
         mat.m[1] * p.x + mat.m[5] * p.y + mat.m[9]  * p.z + mat.m[13],
@@ -118,97 +118,97 @@ meta::math::Vec3 mul_point(const MetaBoneMatrix& mat, const meta::math::Vec3& p)
 }
 
 /** @brief Builds a simple 3-joint vertical chain: root(0,0,0) -> mid(0,1,0) -> tip(0,1,0). */
-meta::animation::SkeletonDesc make_chain_skeleton_desc() {
-    meta::animation::SkeletonDesc desc;
-    desc.joints.push_back({"root", -1, meta::math::TRS{{0.0f, 0.0f, 0.0f}}});
-    desc.joints.push_back({"mid",   0, meta::math::TRS{{0.0f, 1.0f, 0.0f}}});
-    desc.joints.push_back({"tip",   1, meta::math::TRS{{0.0f, 1.0f, 0.0f}}});
+skolla::animation::SkeletonDesc make_chain_skeleton_desc() {
+    skolla::animation::SkeletonDesc desc;
+    desc.joints.push_back({"root", -1, skolla::math::TRS{{0.0f, 0.0f, 0.0f}}});
+    desc.joints.push_back({"mid",   0, skolla::math::TRS{{0.0f, 1.0f, 0.0f}}});
+    desc.joints.push_back({"tip",   1, skolla::math::TRS{{0.0f, 1.0f, 0.0f}}});
     return desc;
 }
 
 /** @brief Builds a 1s clip rotating root from 0 to +90 deg CCW around +Z (RH Y-up). */
-meta::animation::AnimationClipDesc make_rotate_z90_clip() {
+skolla::animation::AnimationClipDesc make_rotate_z90_clip() {
     constexpr float kHalfPi = 1.57079632679f;
-    meta::animation::AnimationClipDesc clip;
+    skolla::animation::AnimationClipDesc clip;
     clip.name = "rotate_z90";
     clip.duration = 1.0f;
     clip.tracks.resize(3);
 
     clip.tracks[0].translations = {{0.0f, {0.0f, 0.0f, 0.0f}}, {1.0f, {0.0f, 0.0f, 0.0f}}};
     clip.tracks[0].rotations = {
-        {0.0f, meta::math::quat_identity()},
-        {1.0f, meta::math::quat_from_axis_angle({0.0f, 0.0f, 1.0f}, kHalfPi)},
+        {0.0f, skolla::math::quat_identity()},
+        {1.0f, skolla::math::quat_from_axis_angle({0.0f, 0.0f, 1.0f}, kHalfPi)},
     };
     clip.tracks[0].scales = {{0.0f, {1.0f, 1.0f, 1.0f}}, {1.0f, {1.0f, 1.0f, 1.0f}}};
 
     clip.tracks[1].translations = {{0.0f, {0.0f, 1.0f, 0.0f}}, {1.0f, {0.0f, 1.0f, 0.0f}}};
-    clip.tracks[1].rotations = {{0.0f, meta::math::quat_identity()}};
+    clip.tracks[1].rotations = {{0.0f, skolla::math::quat_identity()}};
     clip.tracks[1].scales = {{0.0f, {1.0f, 1.0f, 1.0f}}};
 
     clip.tracks[2].translations = {{0.0f, {0.0f, 1.0f, 0.0f}}, {1.0f, {0.0f, 1.0f, 0.0f}}};
-    clip.tracks[2].rotations = {{0.0f, meta::math::quat_identity()}};
+    clip.tracks[2].rotations = {{0.0f, skolla::math::quat_identity()}};
     clip.tracks[2].scales = {{0.0f, {1.0f, 1.0f, 1.0f}}};
     return clip;
 }
 
 /** @brief Builds a 1s clip translating root to `target_pos` (constant). */
-meta::animation::AnimationClipDesc make_translate_clip(const char* name, meta::math::Vec3 pos) {
-    meta::animation::AnimationClipDesc clip;
+skolla::animation::AnimationClipDesc make_translate_clip(const char* name, skolla::math::Vec3 pos) {
+    skolla::animation::AnimationClipDesc clip;
     clip.name = name;
     clip.duration = 1.0f;
     clip.tracks.resize(3);
     clip.tracks[0].translations = {{0.0f, pos}, {1.0f, pos}};
-    clip.tracks[0].rotations = {{0.0f, meta::math::quat_identity()}};
+    clip.tracks[0].rotations = {{0.0f, skolla::math::quat_identity()}};
     clip.tracks[0].scales = {{0.0f, {1.0f, 1.0f, 1.0f}}};
     clip.tracks[1].translations = {{0.0f, {0.0f, 1.0f, 0.0f}}};
-    clip.tracks[1].rotations = {{0.0f, meta::math::quat_identity()}};
+    clip.tracks[1].rotations = {{0.0f, skolla::math::quat_identity()}};
     clip.tracks[1].scales = {{0.0f, {1.0f, 1.0f, 1.0f}}};
     clip.tracks[2].translations = {{0.0f, {0.0f, 1.0f, 0.0f}}};
-    clip.tracks[2].rotations = {{0.0f, meta::math::quat_identity()}};
+    clip.tracks[2].rotations = {{0.0f, skolla::math::quat_identity()}};
     clip.tracks[2].scales = {{0.0f, {1.0f, 1.0f, 1.0f}}};
     return clip;
 }
 
-MetaInputEvent make_mouse_move(float x, float y) {
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_MOUSE;
-    ev.action = META_INPUT_ACTION_MOVE;
+SkollaInputEvent make_mouse_move(float x, float y) {
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_MOUSE;
+    ev.action = SKOLLA_INPUT_ACTION_MOVE;
     ev.analog_x = x;
     ev.analog_y = y;
     return ev;
 }
 
-MetaInputEvent make_mouse_button(MetaMouseButton btn, MetaInputAction action) {
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_MOUSE;
+SkollaInputEvent make_mouse_button(SkollaMouseButton btn, SkollaInputAction action) {
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_MOUSE;
     ev.code = static_cast<uint32_t>(btn);
     ev.action = static_cast<uint32_t>(action);
     return ev;
 }
 
-MetaInputEvent make_mouse_scroll(float dx, float dy) {
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_MOUSE;
-    ev.action = META_INPUT_ACTION_SCROLL;
+SkollaInputEvent make_mouse_scroll(float dx, float dy) {
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_MOUSE;
+    ev.action = SKOLLA_INPUT_ACTION_SCROLL;
     ev.analog_x = dx;
     ev.analog_y = dy;
     return ev;
 }
 
-MetaInputEvent make_key(MetaKeyCode key, MetaInputAction action, uint32_t mods = 0u) {
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_KEYBOARD;
+SkollaInputEvent make_key(SkollaKeyCode key, SkollaInputAction action, uint32_t mods = 0u) {
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_KEYBOARD;
     ev.code = static_cast<uint32_t>(key);
     ev.action = static_cast<uint32_t>(action);
     ev.modifiers = mods;
     return ev;
 }
 
-MetaInputEvent make_text(uint32_t codepoint) {
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_TEXT;
+SkollaInputEvent make_text(uint32_t codepoint) {
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_TEXT;
     ev.code = codepoint;
-    ev.action = META_INPUT_ACTION_PRESS;
+    ev.action = SKOLLA_INPUT_ACTION_PRESS;
     return ev;
 }
 
@@ -216,26 +216,26 @@ MetaInputEvent make_text(uint32_t codepoint) {
 // 1. ozz-animation: Rest Pose & Skinning Identity vs Raw Model Matrices
 // ---------------------------------------------------------------------------
 void test_skeleton_rest_pose_and_skinning_identity() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     const uint32_t skel_id = engine.create_skeleton(make_chain_skeleton_desc());
     CHECK(skel_id != 0u);
     CHECK(engine.skeleton_joint_count(skel_id) == 3u);
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 10u);
-    meta::SkinnedMesh sm{};
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 10u);
+    skolla::SkinnedMesh sm{};
     sm.skeleton_id = skel_id;
     sm.layer_count = 0u; // evaluate rest pose directly
     sm.apply_inverse_bind = 1u;
     CHECK(engine.attach_skinned_mesh(e, sm));
 
-    CHECK(engine.step(0.016f) == META_OK);
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
 
     CHECK(snap.transform_count == 1u);
     CHECK(snap.batch_count == 1u);
-    CHECK((snap.transforms[0].flags & META_RENDER_SKINNED) != 0u);
-    CHECK((snap.batches[0].flags & META_RENDER_SKINNED) != 0u);
+    CHECK((snap.transforms[0].flags & SKOLLA_RENDER_SKINNED) != 0u);
+    CHECK((snap.batches[0].flags & SKOLLA_RENDER_SKINNED) != 0u);
     CHECK(snap.transforms[0].bone_offset == 0u);
     CHECK(snap.transforms[0].bone_count == 3u);
     CHECK(snap.bone_matrix_count == 3u);
@@ -243,7 +243,7 @@ void test_skeleton_rest_pose_and_skinning_identity() {
 
     // At rest pose, skinning matrix (model * inv_bind) must be Identity for every joint.
     for (uint32_t j = 0; j < 3u; ++j) {
-        const MetaBoneMatrix& m = snap.bone_matrices[j];
+        const SkollaBoneMatrix& m = snap.bone_matrices[j];
         for (int c = 0; c < 4; ++c) {
             for (int r = 0; r < 4; ++r) {
                 const float expected = (c == r) ? 1.0f : 0.0f;
@@ -253,9 +253,9 @@ void test_skeleton_rest_pose_and_skinning_identity() {
     }
 
     // With apply_inverse_bind = 0, raw model matrices carry joint rest positions (0, 0, 0), (0, 1, 0), (0, 2, 0).
-    engine.registry().get<meta::SkinnedMesh>(e).apply_inverse_bind = 0u;
-    CHECK(engine.step(0.016f) == META_OK);
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    engine.registry().get<skolla::SkinnedMesh>(e).apply_inverse_bind = 0u;
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.bone_matrix_count == 3u);
     CHECK_NEAR(snap.bone_matrices[0].m[13], 0.0f, 1e-4f);
     CHECK_NEAR(snap.bone_matrices[1].m[13], 1.0f, 1e-4f);
@@ -266,14 +266,14 @@ void test_skeleton_rest_pose_and_skinning_identity() {
 // 2. ozz-animation: Sampling, RH Y-Up Rotation Math, Clamping & Looping
 // ---------------------------------------------------------------------------
 void test_animation_sampling_and_skinning_math() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     const uint32_t skel_id = engine.create_skeleton(make_chain_skeleton_desc());
     const uint32_t clip_id = engine.create_animation(make_rotate_z90_clip());
     CHECK(skel_id != 0u && clip_id != 0u);
     CHECK_NEAR(engine.animation_duration(clip_id), 1.0f, 1e-5f);
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 11u);
-    meta::SkinnedMesh sm{};
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 11u);
+    skolla::SkinnedMesh sm{};
     sm.skeleton_id = skel_id;
     sm.layer_count = 1u;
     sm.layers[0].clip_id = clip_id;
@@ -287,33 +287,33 @@ void test_animation_sampling_and_skinning_math() {
 
     // Advance 4 x 0.25s = 1.0s (step clamps dt <= 0.25s).
     for (int i = 0; i < 4; ++i) {
-        CHECK(engine.step(0.25f) == META_OK);
+        CHECK(engine.step(0.25f) == SKOLLA_OK);
     }
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.bone_matrix_count == 3u);
 
     // A bind-pose vertex attached to tip joint at (0, 2, 0) rotated +90 deg CCW
     // around +Z in RH Y-up must land at (-2, 0, 0).
-    const meta::math::Vec3 skinned_v = mul_point(snap.bone_matrices[2], {0.0f, 2.0f, 0.0f});
+    const skolla::math::Vec3 skinned_v = mul_point(snap.bone_matrices[2], {0.0f, 2.0f, 0.0f});
     CHECK_NEAR(skinned_v.x, -2.0f, 2e-2f);
     CHECK_NEAR(skinned_v.y,  0.0f, 2e-2f);
     CHECK_NEAR(skinned_v.z,  0.0f, 2e-2f);
 
     // Clamped non-looping clip stays at t=1.0s even after extra steps.
-    CHECK(engine.step(0.25f) == META_OK);
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
-    const meta::math::Vec3 clamped_v = mul_point(snap.bone_matrices[2], {0.0f, 2.0f, 0.0f});
+    CHECK(engine.step(0.25f) == SKOLLA_OK);
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
+    const skolla::math::Vec3 clamped_v = mul_point(snap.bone_matrices[2], {0.0f, 2.0f, 0.0f});
     CHECK_NEAR(clamped_v.x, -2.0f, 2e-2f);
 
     // Enable looping and play backward by 0.5s -> t = 0.5s (45 deg CCW around +Z).
-    auto& comp = engine.registry().get<meta::SkinnedMesh>(e);
+    auto& comp = engine.registry().get<skolla::SkinnedMesh>(e);
     comp.layers[0].loop = 1u;
     comp.layers[0].speed = -1.0f;
-    CHECK(engine.step(0.25f) == META_OK);
-    CHECK(engine.step(0.25f) == META_OK);
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
-    const meta::math::Vec3 mid_v = mul_point(snap.bone_matrices[2], {0.0f, 2.0f, 0.0f});
+    CHECK(engine.step(0.25f) == SKOLLA_OK);
+    CHECK(engine.step(0.25f) == SKOLLA_OK);
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
+    const skolla::math::Vec3 mid_v = mul_point(snap.bone_matrices[2], {0.0f, 2.0f, 0.0f});
     const float expected_45 = std::sqrt(2.0f);
     CHECK_NEAR(mid_v.x, -expected_45, 2e-2f);
     CHECK_NEAR(mid_v.y,  expected_45, 2e-2f);
@@ -324,14 +324,14 @@ void test_animation_sampling_and_skinning_math() {
 // 3. ozz-animation: Multi-Layer Blending (BlendingJob)
 // ---------------------------------------------------------------------------
 void test_animation_multi_layer_blending() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     const uint32_t skel_id = engine.create_skeleton(make_chain_skeleton_desc());
     const uint32_t clip_x = engine.create_animation(make_translate_clip("move_x", {2.0f, 0.0f, 0.0f}));
     const uint32_t clip_z = engine.create_animation(make_translate_clip("move_z", {0.0f, 0.0f, 2.0f}));
     CHECK(skel_id != 0u && clip_x != 0u && clip_z != 0u);
 
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 12u);
-    meta::SkinnedMesh sm{};
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 12u);
+    skolla::SkinnedMesh sm{};
     sm.skeleton_id = skel_id;
     sm.layer_count = 2u;
     sm.layers[0] = {clip_x, 0.5f, 0.0f, 0.5f, 1u, 0u};
@@ -339,9 +339,9 @@ void test_animation_multi_layer_blending() {
     sm.apply_inverse_bind = 0u;
     CHECK(engine.attach_skinned_mesh(e, sm));
 
-    CHECK(engine.step(0.016f) == META_OK);
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.bone_matrix_count == 3u);
 
     // 50% (+2,0,0) + 50% (0,0,+2) = (+1, 0, +1).
@@ -358,26 +358,26 @@ void test_animation_multi_layer_blending() {
 // 4. ozz-animation: Multi-Entity Flattening, Batch Separation & Destroy Cleanup
 // ---------------------------------------------------------------------------
 void test_multiple_skinned_entities_and_batch_separation() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     const uint32_t skel3 = engine.create_skeleton(make_chain_skeleton_desc());
 
-    meta::animation::SkeletonDesc desc2;
-    desc2.joints.push_back({"base", -1, meta::math::TRS{}});
-    desc2.joints.push_back({"head",  0, meta::math::TRS{{0.0f, 0.5f, 0.0f}}});
+    skolla::animation::SkeletonDesc desc2;
+    desc2.joints.push_back({"base", -1, skolla::math::TRS{}});
+    desc2.joints.push_back({"head",  0, skolla::math::TRS{{0.0f, 0.5f, 0.0f}}});
     const uint32_t skel2 = engine.create_skeleton(desc2);
     CHECK(skel3 != 0u && skel2 != 0u);
 
     // Same asset_id = 50: one rigid, two skinned (one hidden), one skinned with 2-joint rig.
-    const entt::entity rigid = engine.create_entity(meta::math::TRS{}, 50u);
-    const entt::entity skinned_a = engine.create_entity(meta::math::TRS{{1.0f, 0.0f, 0.0f}}, 50u);
-    const entt::entity skinned_b = engine.create_entity(meta::math::TRS{{2.0f, 0.0f, 0.0f}}, 50u);
+    const entt::entity rigid = engine.create_entity(skolla::math::TRS{}, 50u);
+    const entt::entity skinned_a = engine.create_entity(skolla::math::TRS{{1.0f, 0.0f, 0.0f}}, 50u);
+    const entt::entity skinned_b = engine.create_entity(skolla::math::TRS{{2.0f, 0.0f, 0.0f}}, 50u);
     const entt::entity skinned_hidden = engine.create_entity(
-        meta::math::TRS{{3.0f, 0.0f, 0.0f}}, 50u, meta::render_flags::kCastShadows); // not visible
+        skolla::math::TRS{{3.0f, 0.0f, 0.0f}}, 50u, skolla::render_flags::kCastShadows); // not visible
 
-    meta::SkinnedMesh sm3{};
+    skolla::SkinnedMesh sm3{};
     sm3.skeleton_id = skel3;
     sm3.layer_count = 0u;
-    meta::SkinnedMesh sm2{};
+    skolla::SkinnedMesh sm2{};
     sm2.skeleton_id = skel2;
     sm2.layer_count = 0u;
     CHECK(engine.attach_skinned_mesh(skinned_a, sm3));
@@ -385,9 +385,9 @@ void test_multiple_skinned_entities_and_batch_separation() {
     CHECK(engine.attach_skinned_mesh(skinned_hidden, sm3));
     (void)rigid;
 
-    CHECK(engine.step(0.016f) == META_OK);
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
 
     // 3 visible transforms: 1 unskinned batch + 1 skinned batch (2 skinned instances).
     CHECK(snap.transform_count == 3u);
@@ -397,9 +397,9 @@ void test_multiple_skinned_entities_and_batch_separation() {
     uint32_t rigid_batches = 0u;
     uint32_t skinned_batches = 0u;
     for (uint32_t b = 0; b < snap.batch_count; ++b) {
-        const MetaRenderBatch& batch = snap.batches[b];
+        const SkollaRenderBatch& batch = snap.batches[b];
         CHECK(batch.asset_id == 50u);
-        if ((batch.flags & META_RENDER_SKINNED) != 0u) {
+        if ((batch.flags & SKOLLA_RENDER_SKINNED) != 0u) {
             ++skinned_batches;
             CHECK(batch.transform_count == 2u);
         } else {
@@ -412,8 +412,8 @@ void test_multiple_skinned_entities_and_batch_separation() {
     // Verify non-overlapping bone slices within [0, bone_matrix_count).
     std::vector<uint8_t> covered(snap.bone_matrix_count, 0u);
     for (uint32_t i = 0; i < snap.transform_count; ++i) {
-        const MetaRenderTransform& t = snap.transforms[i];
-        if ((t.flags & META_RENDER_SKINNED) != 0u) {
+        const SkollaRenderTransform& t = snap.transforms[i];
+        if ((t.flags & SKOLLA_RENDER_SKINNED) != 0u) {
             CHECK(t.bone_count == 2u || t.bone_count == 3u);
             CHECK(t.bone_offset + t.bone_count <= snap.bone_matrix_count);
             for (uint32_t j = 0; j < t.bone_count; ++j) {
@@ -430,8 +430,8 @@ void test_multiple_skinned_entities_and_batch_separation() {
 
     // Destroying skinned_a cleans up its context and drops its 3 bones on next step.
     engine.destroy_entity(skinned_a);
-    CHECK(engine.step(0.016f) == META_OK);
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.bone_matrix_count == 2u);
 }
 
@@ -440,14 +440,14 @@ void test_multiple_skinned_entities_and_batch_separation() {
 // ---------------------------------------------------------------------------
 void test_ozz_binary_archive_roundtrip_and_invalid_inputs() {
     const std::filesystem::path tmp_dir =
-        std::filesystem::temp_directory_path() / "meta_engine_phase4_ozz_test";
+        std::filesystem::temp_directory_path() / "skolla_engine_phase4_ozz_test";
     std::filesystem::remove_all(tmp_dir);
     std::filesystem::create_directories(tmp_dir);
     const std::string skel_path = (tmp_dir / "rig.ozz").string();
     const std::string anim_path = (tmp_dir / "rot.ozz").string();
 
     {
-        meta::MetaEngine writer(make_config());
+        skolla::SkollaEngine writer(make_config());
         const uint32_t s = writer.create_skeleton(make_chain_skeleton_desc());
         const uint32_t a = writer.create_animation(make_rotate_z90_clip());
         CHECK(s != 0u && a != 0u);
@@ -455,24 +455,24 @@ void test_ozz_binary_archive_roundtrip_and_invalid_inputs() {
         CHECK(writer.save_animation_file(a, anim_path));
     }
 
-    meta::MetaEngine reader(make_config());
+    skolla::SkollaEngine reader(make_config());
     const uint32_t s_loaded = reader.load_skeleton_file(skel_path);
     const uint32_t a_loaded = reader.load_animation_file(anim_path);
     CHECK(s_loaded != 0u && a_loaded != 0u);
     CHECK(reader.skeleton_joint_count(s_loaded) == 3u);
     CHECK_NEAR(reader.animation_duration(a_loaded), 1.0f, 1e-5f);
 
-    const entt::entity e = reader.create_entity(meta::math::TRS{}, 1u);
-    meta::SkinnedMesh sm{};
+    const entt::entity e = reader.create_entity(skolla::math::TRS{}, 1u);
+    skolla::SkinnedMesh sm{};
     sm.skeleton_id = s_loaded;
     sm.layer_count = 1u;
     sm.layers[0] = {a_loaded, 1.0f, 0.0f, 1.0f, 0u, 0u};
     CHECK(reader.attach_skinned_mesh(e, sm));
-    CHECK(reader.step(0.016f) == META_OK);
-    MetaFrameSnapshot snap{};
-    CHECK(reader.swap_and_poll(&snap) == META_OK);
+    CHECK(reader.step(0.016f) == SKOLLA_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(reader.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.bone_matrix_count == 3u);
-    const meta::math::Vec3 v = mul_point(snap.bone_matrices[2], {0.0f, 2.0f, 0.0f});
+    const skolla::math::Vec3 v = mul_point(snap.bone_matrices[2], {0.0f, 2.0f, 0.0f});
     CHECK_NEAR(v.x, -2.0f, 2e-2f);
     CHECK_NEAR(v.y,  0.0f, 2e-2f);
 
@@ -485,9 +485,9 @@ void test_ozz_binary_archive_roundtrip_and_invalid_inputs() {
     CHECK(reader.load_animation_file((tmp_dir / "nonexistent.ozz").string()) == 0u);
 
     // Cyclic skeleton must be rejected.
-    meta::animation::SkeletonDesc cyclic;
-    cyclic.joints.push_back({"a", 1, meta::math::TRS{}});
-    cyclic.joints.push_back({"b", 0, meta::math::TRS{}});
+    skolla::animation::SkeletonDesc cyclic;
+    cyclic.joints.push_back({"a", 1, skolla::math::TRS{}});
+    cyclic.joints.push_back({"b", 0, skolla::math::TRS{}});
     CHECK(reader.create_skeleton(cyclic) == 0u);
 
     std::filesystem::remove_all(tmp_dir);
@@ -497,15 +497,15 @@ void test_ozz_binary_archive_roundtrip_and_invalid_inputs() {
 // 6. ozz-animation: Zero Steady-State Heap Allocations
 // ---------------------------------------------------------------------------
 void test_animation_zero_steady_state_allocations() {
-#if META_TEST_TRACK_ALLOCS
-    meta::MetaEngine engine(make_config());
+#if SKOLLA_TEST_TRACK_ALLOCS
+    skolla::SkollaEngine engine(make_config());
     const uint32_t skel_id = engine.create_skeleton(make_chain_skeleton_desc());
     const uint32_t clip_id = engine.create_animation(make_rotate_z90_clip());
     CHECK(skel_id != 0u && clip_id != 0u);
 
     for (int i = 0; i < 8; ++i) {
-        const entt::entity e = engine.create_entity(meta::math::TRS{{static_cast<float>(i), 0.0f, 0.0f}}, 7u);
-        meta::SkinnedMesh sm{};
+        const entt::entity e = engine.create_entity(skolla::math::TRS{{static_cast<float>(i), 0.0f, 0.0f}}, 7u);
+        skolla::SkinnedMesh sm{};
         sm.skeleton_id = skel_id;
         sm.layer_count = 1u;
         sm.layers[0] = {clip_id, static_cast<float>(i) * 0.1f, 1.0f, 1.0f, 1u, 1u};
@@ -513,17 +513,17 @@ void test_animation_zero_steady_state_allocations() {
     }
 
     // Warm all 3 triple-buffer slots + sampling contexts.
-    MetaFrameSnapshot snap{};
+    SkollaFrameSnapshot snap{};
     for (int i = 0; i < 6; ++i) {
-        CHECK(engine.step(1.0f / 60.0f) == META_OK);
-        CHECK(engine.swap_and_poll(&snap) == META_OK);
+        CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
+        CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     }
 
     g_alloc_count.store(0u, std::memory_order_relaxed);
     g_track_allocs.store(true, std::memory_order_release);
     for (int i = 0; i < 60; ++i) {
-        CHECK(engine.step(1.0f / 60.0f) == META_OK);
-        CHECK(engine.swap_and_poll(&snap) == META_OK);
+        CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
+        CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
         CHECK(snap.bone_matrix_count == 24u);
     }
     g_track_allocs.store(false, std::memory_order_release);
@@ -536,7 +536,7 @@ void test_animation_zero_steady_state_allocations() {
 // 7. RmlUi: Layout Geometry, 0xAABBGGRR Colors, and Draw-Command Coalescing
 // ---------------------------------------------------------------------------
 void test_rmlui_layout_geometry_colors_and_coalescing() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     engine.enable_ui(800, 600, 1.0f);
 
     const std::string rml = R"(
@@ -558,9 +558,9 @@ void test_rmlui_layout_geometry_colors_and_coalescing() {
 )";
     CHECK(engine.load_ui_document_rml(rml, "panels.rml", true));
 
-    CHECK(engine.step(0.016f) == META_OK);
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
 
     CHECK(snap.ui_vertex_count == 12u); // 3 solid quads x 4 verts
     CHECK(snap.ui_index_count == 18u);  // 3 solid quads x 6 indices
@@ -583,7 +583,7 @@ void test_rmlui_layout_geometry_colors_and_coalescing() {
     bool saw_blue = false;
     float min_rx = 1e9f, max_rx = -1e9f, min_ry = 1e9f, max_ry = -1e9f;
     for (uint32_t i = 0; i < snap.ui_vertex_count; ++i) {
-        const MetaUIVertex& v = snap.ui_vertices[i];
+        const SkollaUIVertex& v = snap.ui_vertices[i];
         if (v.rgba == 0xFF0000FFu) {
             saw_red = true;
             min_rx = std::min(min_rx, v.x);
@@ -607,7 +607,7 @@ void test_rmlui_layout_geometry_colors_and_coalescing() {
 // 8. RmlUi: Text Layout, Embedded Bitmap Glyph Atlas & Dynamic DOM Mutation
 // ---------------------------------------------------------------------------
 void test_rmlui_text_and_glyph_atlas() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     engine.enable_ui(640, 480, 1.0f);
 
     const std::string rml = R"(
@@ -623,10 +623,10 @@ void test_rmlui_text_and_glyph_atlas() {
 </rml>
 )";
     CHECK(engine.load_ui_document_rml(rml, "text.rml", true));
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
 
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     // "Hi" has 2 visible characters -> 8 vertices, 12 indices, 1 textured draw command.
     CHECK(snap.ui_vertex_count == 8u);
     CHECK(snap.ui_index_count == 12u);
@@ -634,7 +634,7 @@ void test_rmlui_text_and_glyph_atlas() {
     const uint32_t atlas_id = snap.ui_commands[0].texture_id;
     CHECK(atlas_id != 0u);
 
-    meta::ui::UiTextureData tex{};
+    skolla::ui::UiTextureData tex{};
     CHECK(engine.get_ui_generated_texture(atlas_id, tex));
     CHECK(tex.width == 128u && tex.height == 64u);
     CHECK(tex.rgba_premultiplied.size() == 128u * 64u * 4u);
@@ -649,8 +649,8 @@ void test_rmlui_text_and_glyph_atlas() {
     // Mutate DOM text -> vertex count grows proportionally ("Hello World" = 10 non-space glyphs = 40 verts).
     CHECK(engine.set_ui_element_text("lbl", "Hello World"));
     CHECK(engine.get_ui_element_text("lbl") == "Hello World");
-    CHECK(engine.step(0.016f) == META_OK);
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.ui_vertex_count == 40u);
     CHECK(snap.ui_index_count == 60u);
 }
@@ -659,7 +659,7 @@ void test_rmlui_text_and_glyph_atlas() {
 // 9. RmlUi: Scissor Clipping & CSS Transform Matrix Support
 // ---------------------------------------------------------------------------
 void test_rmlui_scissor_and_css_transform() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     engine.enable_ui(800, 600, 1.0f);
 
     const std::string rml = R"(
@@ -688,16 +688,16 @@ void test_rmlui_scissor_and_css_transform() {
 </rml>
 )";
     CHECK(engine.load_ui_document_rml(rml, "clip_transform.rml", true));
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
 
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.ui_command_count >= 2u);
 
     bool found_scissor = false;
     bool found_unclipped = false;
     for (uint32_t i = 0; i < snap.ui_command_count; ++i) {
-        const MetaUIDrawCommand& c = snap.ui_commands[i];
+        const SkollaUIDrawCommand& c = snap.ui_commands[i];
         if (c.scissor_w >= 0 && c.scissor_h >= 0) {
             CHECK(c.scissor_x == 40);
             CHECK(c.scissor_y == 50);
@@ -715,7 +715,7 @@ void test_rmlui_scissor_and_css_transform() {
     float min_sx = 1e9f, max_sx = -1e9f, min_sy = 1e9f, max_sy = -1e9f;
     bool saw_magenta = false;
     for (uint32_t i = 0; i < snap.ui_vertex_count; ++i) {
-        const MetaUIVertex& v = snap.ui_vertices[i];
+        const SkollaUIVertex& v = snap.ui_vertices[i];
         if (v.rgba == 0xFFFF00FFu) {
             saw_magenta = true;
             min_sx = std::min(min_sx, v.x);
@@ -732,10 +732,10 @@ void test_rmlui_scissor_and_css_transform() {
 }
 
 // ---------------------------------------------------------------------------
-// 10. RmlUi: Canonical Mouse Hover/Click, Keyboard, META_INPUT_TEXT & Scroll
+// 10. RmlUi: Canonical Mouse Hover/Click, Keyboard, SKOLLA_INPUT_TEXT & Scroll
 // ---------------------------------------------------------------------------
 void test_rmlui_canonical_input_events() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     engine.enable_ui(800, 600, 1.0f);
 
     const std::string rml = R"(
@@ -778,44 +778,44 @@ void test_rmlui_canonical_input_events() {
     CHECK(engine.bind_ui_event("btn", "click"));
 
     // Initial layout pass so elements have bounding boxes before hit-testing.
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
 
     // 1) Click button at (100, 70) -> fires "click" on "btn".
-    const MetaInputEvent click_btn[] = {
+    const SkollaInputEvent click_btn[] = {
         make_mouse_move(100.0f, 70.0f),
-        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS),
-        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE),
+        make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_PRESS),
+        make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_RELEASE),
     };
-    CHECK(engine.push_input(click_btn, 3u) == META_OK);
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.push_input(click_btn, 3u) == SKOLLA_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(clicked_ids.size() == 1u && clicked_ids[0] == "btn");
     CHECK(engine.ui_stats().mouse_interacting);
 
     // Clicking outside the button does NOT fire another click on "btn".
-    const MetaInputEvent click_miss[] = {
+    const SkollaInputEvent click_miss[] = {
         make_mouse_move(700.0f, 500.0f),
-        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS),
-        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE),
+        make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_PRESS),
+        make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_RELEASE),
     };
-    CHECK(engine.push_input(click_miss, 3u) == META_OK);
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.push_input(click_miss, 3u) == SKOLLA_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(clicked_ids.size() == 1u);
 
-    // 2) Focus <input id="txt"> at (100, 135), type "Hi!" via META_INPUT_TEXT,
-    //    press BACKSPACE via META_INPUT_KEYBOARD, then type '?'.
-    const MetaInputEvent focus_and_type[] = {
+    // 2) Focus <input id="txt"> at (100, 135), type "Hi!" via SKOLLA_INPUT_TEXT,
+    //    press BACKSPACE via SKOLLA_INPUT_KEYBOARD, then type '?'.
+    const SkollaInputEvent focus_and_type[] = {
         make_mouse_move(100.0f, 135.0f),
-        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS),
-        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE),
+        make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_PRESS),
+        make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_RELEASE),
         make_text('H'),
         make_text('i'),
         make_text('!'),
-        make_key(META_KEY_BACKSPACE, META_INPUT_ACTION_PRESS),
-        make_key(META_KEY_BACKSPACE, META_INPUT_ACTION_RELEASE),
+        make_key(SKOLLA_KEY_BACKSPACE, SKOLLA_INPUT_ACTION_PRESS),
+        make_key(SKOLLA_KEY_BACKSPACE, SKOLLA_INPUT_ACTION_RELEASE),
         make_text('?'),
     };
-    CHECK(engine.push_input(focus_and_type, 9u) == META_OK);
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.push_input(focus_and_type, 9u) == SKOLLA_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(engine.get_ui_input_value("txt") == "Hi?");
 
     // 3) Hover #scroller at (100, 240) and send mouse wheel scroll down (analog_y > 0).
@@ -823,12 +823,12 @@ void test_rmlui_canonical_input_events() {
     CHECK(engine.get_ui_element_scroll("scroller", sl0, st0));
     CHECK_NEAR(st0, 0.0f, 1e-3f);
 
-    const MetaInputEvent scroll_events[] = {
+    const SkollaInputEvent scroll_events[] = {
         make_mouse_move(100.0f, 240.0f),
         make_mouse_scroll(0.0f, 3.0f),
     };
-    CHECK(engine.push_input(scroll_events, 2u) == META_OK);
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.push_input(scroll_events, 2u) == SKOLLA_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
 
     float sl1 = 0.0f, st1 = 0.0f;
     CHECK(engine.get_ui_element_scroll("scroller", sl1, st1));
@@ -836,10 +836,10 @@ void test_rmlui_canonical_input_events() {
 }
 
 // ---------------------------------------------------------------------------
-// 11. RmlUi: External Image Texture Emits Durable META_CMD_REGISTER_ASSET
+// 11. RmlUi: External Image Texture Emits Durable SKOLLA_CMD_REGISTER_ASSET
 // ---------------------------------------------------------------------------
 void test_rmlui_external_texture_register_asset() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     engine.enable_ui(640, 480, 1.0f);
     engine.register_ui_texture_metadata("icons/hud.png", 777u, 64, 64);
 
@@ -857,15 +857,15 @@ void test_rmlui_external_texture_register_asset() {
 </rml>
 )";
     CHECK(engine.load_ui_document_rml(rml, "img.rml", true));
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
 
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
 
     bool found_register_cmd = false;
     for (uint32_t i = 0; i < snap.command_count; ++i) {
-        const MetaCommand& c = snap.commands[i];
-        if (c.type == META_CMD_REGISTER_ASSET && c.handle_id == 777u) {
+        const SkollaCommand& c = snap.commands[i];
+        if (c.type == SKOLLA_CMD_REGISTER_ASSET && c.handle_id == 777u) {
             CHECK(snap.string_arena != nullptr);
             CHECK(c.payload < snap.string_arena_size);
             CHECK(std::string(snap.string_arena + c.payload) == "icons/hud.png");
@@ -888,13 +888,13 @@ void test_rmlui_external_texture_register_asset() {
 // ---------------------------------------------------------------------------
 void test_phase4_scene_loader_and_rollback() {
     const std::filesystem::path tmp_dir =
-        std::filesystem::temp_directory_path() / "meta_engine_phase4_scene_test";
+        std::filesystem::temp_directory_path() / "skolla_engine_phase4_scene_test";
     std::filesystem::remove_all(tmp_dir);
     std::filesystem::create_directories(tmp_dir);
 
     // Author valid .ozz files + .rml file.
     {
-        meta::MetaEngine exporter(make_config());
+        skolla::SkollaEngine exporter(make_config());
         const uint32_t s = exporter.create_skeleton(make_chain_skeleton_desc());
         const uint32_t a = exporter.create_animation(make_rotate_z90_clip());
         CHECK(exporter.save_skeleton_file(s, (tmp_dir / "hero.ozz").string()));
@@ -906,7 +906,7 @@ void test_phase4_scene_loader_and_rollback() {
           << "<body><div id=\"p\">HUD</div></body></rml>\n";
     }
     {
-        std::ofstream f(tmp_dir / "meta_scene.txt");
+        std::ofstream f(tmp_dir / "skolla_scene.txt");
         f << "asset 1 meshes/hero.glb\n"
           << "skeleton hero_rig hero.ozz\n"
           << "animation hero_spin spin.ozz\n"
@@ -915,15 +915,15 @@ void test_phase4_scene_loader_and_rollback() {
           << "entity hero pos 0 0 0 asset 1 skeleton hero_rig anim hero_spin anim_speed 1.0 anim_loop 1\n";
     }
 
-    // Valid scene loads atomically via meta_engine_create(project_root).
+    // Valid scene loads atomically via skolla_engine_create(project_root).
     {
         const std::string root = tmp_dir.string();
-        meta::MetaEngine engine(make_config(root.c_str()));
-        CHECK(engine.step(0.25f) == META_OK);
-        MetaFrameSnapshot snap{};
-        CHECK(engine.swap_and_poll(&snap) == META_OK);
+        skolla::SkollaEngine engine(make_config(root.c_str()));
+        CHECK(engine.step(0.25f) == SKOLLA_OK);
+        SkollaFrameSnapshot snap{};
+        CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
         CHECK(snap.transform_count == 1u);
-        CHECK((snap.transforms[0].flags & META_RENDER_SKINNED) != 0u);
+        CHECK((snap.transforms[0].flags & SKOLLA_RENDER_SKINNED) != 0u);
         CHECK(snap.bone_matrix_count == 3u);
         CHECK(snap.ui_vertex_count > 0u);
         CHECK(snap.ui_command_count > 0u);
@@ -931,7 +931,7 @@ void test_phase4_scene_loader_and_rollback() {
 
     // Bad scene (missing UI document) must roll back completely with zero entities or bones.
     {
-        std::ofstream f(tmp_dir / "meta_scene.txt");
+        std::ofstream f(tmp_dir / "skolla_scene.txt");
         f << "asset 1 meshes/hero.glb\n"
           << "skeleton hero_rig hero.ozz\n"
           << "animation hero_spin spin.ozz\n"
@@ -940,10 +940,10 @@ void test_phase4_scene_loader_and_rollback() {
     }
     {
         const std::string root = tmp_dir.string();
-        meta::MetaEngine engine(make_config(root.c_str()));
-        CHECK(engine.step(0.016f) == META_OK);
-        MetaFrameSnapshot snap{};
-        CHECK(engine.swap_and_poll(&snap) == META_OK);
+        skolla::SkollaEngine engine(make_config(root.c_str()));
+        CHECK(engine.step(0.016f) == SKOLLA_OK);
+        SkollaFrameSnapshot snap{};
+        CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
         CHECK(snap.transform_count == 0u);
         CHECK(snap.bone_matrix_count == 0u);
         CHECK(snap.ui_vertex_count == 0u);
@@ -953,7 +953,7 @@ void test_phase4_scene_loader_and_rollback() {
     std::filesystem::remove_all(tmp_dir);
 }
 
-#if META_HAS_THREADS
+#if SKOLLA_HAS_THREADS
 // ---------------------------------------------------------------------------
 // 13. Multi-Engine + SimulationWorker Concurrency (TSan-clean Verification)
 // ---------------------------------------------------------------------------
@@ -971,11 +971,11 @@ void test_phase4_concurrent_multi_engine_and_sim_worker() {
 )";
 
     // Engine A: SimulationWorker stepping at 120 Hz while host thread pushes inputs & polls.
-    meta::MetaEngine eng_a(make_config());
+    skolla::SkollaEngine eng_a(make_config());
     const uint32_t skel_a = eng_a.create_skeleton(make_chain_skeleton_desc());
     const uint32_t clip_a = eng_a.create_animation(make_rotate_z90_clip());
-    const entt::entity ea = eng_a.create_entity(meta::math::TRS{}, 100u);
-    meta::SkinnedMesh sma{};
+    const entt::entity ea = eng_a.create_entity(skolla::math::TRS{}, 100u);
+    skolla::SkinnedMesh sma{};
     sma.skeleton_id = skel_a;
     sma.layer_count = 1u;
     sma.layers[0] = {clip_a, 0.0f, 1.0f, 1.0f, 1u, 1u};
@@ -984,11 +984,11 @@ void test_phase4_concurrent_multi_engine_and_sim_worker() {
     CHECK(eng_a.load_ui_document_rml(rml, "a.rml", true));
 
     // Engine B: driven on a dedicated thread concurrently with Engine A.
-    meta::MetaEngine eng_b(make_config());
+    skolla::SkollaEngine eng_b(make_config());
     const uint32_t skel_b = eng_b.create_skeleton(make_chain_skeleton_desc());
     const uint32_t clip_b = eng_b.create_animation(make_translate_clip("tb", {1.0f, 0.0f, 0.0f}));
-    const entt::entity eb = eng_b.create_entity(meta::math::TRS{}, 200u);
-    meta::SkinnedMesh smb{};
+    const entt::entity eb = eng_b.create_entity(skolla::math::TRS{}, 200u);
+    skolla::SkinnedMesh smb{};
     smb.skeleton_id = skel_b;
     smb.layer_count = 1u;
     smb.layers[0] = {clip_b, 0.0f, 1.0f, 1.0f, 1u, 1u};
@@ -1000,11 +1000,11 @@ void test_phase4_concurrent_multi_engine_and_sim_worker() {
 
     std::atomic<bool> b_ok{true};
     std::thread thread_b([&]() {
-        MetaFrameSnapshot snap_b{};
+        SkollaFrameSnapshot snap_b{};
         for (int i = 0; i < 40; ++i) {
-            const MetaInputEvent ev = make_mouse_move(static_cast<float>(20 + i), 30.0f);
+            const SkollaInputEvent ev = make_mouse_move(static_cast<float>(20 + i), 30.0f);
             (void)eng_b.push_input(&ev, 1u);
-            if (eng_b.step(1.0f / 60.0f) != META_OK || eng_b.swap_and_poll(&snap_b) != META_OK) {
+            if (eng_b.step(1.0f / 60.0f) != SKOLLA_OK || eng_b.swap_and_poll(&snap_b) != SKOLLA_OK) {
                 b_ok.store(false, std::memory_order_relaxed);
                 return;
             }
@@ -1019,10 +1019,10 @@ void test_phase4_concurrent_multi_engine_and_sim_worker() {
     uint64_t last_frame = 0u;
     uint32_t observed_valid = 0u;
     for (int i = 0; i < 80; ++i) {
-        const MetaInputEvent ev = make_mouse_move(static_cast<float>(30 + i), 35.0f);
+        const SkollaInputEvent ev = make_mouse_move(static_cast<float>(30 + i), 35.0f);
         (void)eng_a.push_input(&ev, 1u);
-        MetaFrameSnapshot snap_a{};
-        CHECK(eng_a.swap_and_poll(&snap_a) == META_OK);
+        SkollaFrameSnapshot snap_a{};
+        CHECK(eng_a.swap_and_poll(&snap_a) == SKOLLA_OK);
         CHECK(snap_a.frame_index >= last_frame);
         last_frame = snap_a.frame_index;
         if (snap_a.frame_index > 0u) {
@@ -1043,7 +1043,7 @@ void test_phase4_concurrent_multi_engine_and_sim_worker() {
     CHECK(b_ok.load(std::memory_order_relaxed));
     CHECK(observed_valid > 0u);
 }
-#endif // META_HAS_THREADS
+#endif // SKOLLA_HAS_THREADS
 
 // ===========================================================================
 // Regression tests
@@ -1072,18 +1072,18 @@ std::string png_header(uint8_t size) {
 }
 
 /** @brief root -> armL(x=-1), armR(x=+1); handL under armL. NOT listed depth-first. */
-meta::animation::SkeletonDesc make_branched_skeleton_desc() {
-    meta::animation::SkeletonDesc desc;
-    desc.joints.push_back({"root", -1, meta::math::TRS{}});
-    desc.joints.push_back({"armL", 0, meta::math::TRS{{-1.0f, 0.0f, 0.0f}}});
-    desc.joints.push_back({"armR", 0, meta::math::TRS{{1.0f, 0.0f, 0.0f}}});
-    desc.joints.push_back({"handL", 1, meta::math::TRS{{-1.0f, 0.0f, 0.0f}}});
+skolla::animation::SkeletonDesc make_branched_skeleton_desc() {
+    skolla::animation::SkeletonDesc desc;
+    desc.joints.push_back({"root", -1, skolla::math::TRS{}});
+    desc.joints.push_back({"armL", 0, skolla::math::TRS{{-1.0f, 0.0f, 0.0f}}});
+    desc.joints.push_back({"armR", 0, skolla::math::TRS{{1.0f, 0.0f, 0.0f}}});
+    desc.joints.push_back({"handL", 1, skolla::math::TRS{{-1.0f, 0.0f, 0.0f}}});
     return desc;
 }
 
 /** @brief Keeps every joint at rest except armR, raised to y=5. */
-meta::animation::AnimationClipDesc make_raise_arm_r_clip(uint32_t skeleton_id) {
-    meta::animation::AnimationClipDesc clip;
+skolla::animation::AnimationClipDesc make_raise_arm_r_clip(uint32_t skeleton_id) {
+    skolla::animation::AnimationClipDesc clip;
     clip.duration = 1.0f;
     clip.skeleton_id = skeleton_id;
     clip.tracks.resize(4);
@@ -1095,18 +1095,18 @@ meta::animation::AnimationClipDesc make_raise_arm_r_clip(uint32_t skeleton_id) {
 }
 
 void test_skeleton_keeps_authoring_joint_order() {
-    TempDir dir("meta_engine_phase4_order");
-    meta::MetaEngine engine(make_config());
+    TempDir dir("skolla_engine_phase4_order");
+    skolla::SkollaEngine engine(make_config());
     const uint32_t skel = engine.create_skeleton(make_branched_skeleton_desc());
     CHECK(skel != 0u);
-    const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u);
-    meta::SkinnedMesh sm{};
+    const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u);
+    skolla::SkinnedMesh sm{};
     sm.skeleton_id = skel;
     sm.layer_count = 0u;
     sm.apply_inverse_bind = 0u;
     CHECK(engine.attach_skinned_mesh(e, sm));
 
-    MetaFrameSnapshot snap{};
+    SkollaFrameSnapshot snap{};
     const auto evaluate = [&] {
         engine.step(0.016f);
         engine.swap_and_poll(&snap);
@@ -1119,7 +1119,7 @@ void test_skeleton_keeps_authoring_joint_order() {
     }
 
     // Tracks authored in desc order reach the right joints.
-    auto& comp = engine.registry().get<meta::SkinnedMesh>(e);
+    auto& comp = engine.registry().get<skolla::SkinnedMesh>(e);
     comp.layer_count = 1u;
     comp.layers[0].clip_id = engine.create_animation(make_raise_arm_r_clip(skel));
     CHECK(comp.layers[0].clip_id != 0u);
@@ -1135,7 +1135,7 @@ void test_skeleton_keeps_authoring_joint_order() {
     CHECK_NEAR(snap.bone_matrices[2].m[13], 0.0f, 1e-3f);
 
     // Inverse binds are given in the same order as the emitted bones.
-    MetaBoneMatrix inverse_binds[4]{};
+    SkollaBoneMatrix inverse_binds[4]{};
     for (auto& m : inverse_binds) {
         m.m[0] = m.m[5] = m.m[10] = m.m[15] = 1.0f;
     }
@@ -1169,7 +1169,7 @@ void test_skeleton_keeps_authoring_joint_order() {
 }
 
 void test_truncated_archives_are_rejected() {
-    meta::animation::AnimationSystem system;
+    skolla::animation::AnimationSystem system;
     const uint32_t chain = system.create_skeleton(make_chain_skeleton_desc());
     const uint32_t branched = system.create_skeleton(make_branched_skeleton_desc());
     const uint32_t clip = system.create_animation(make_rotate_z90_clip());
@@ -1195,12 +1195,12 @@ void test_truncated_archives_are_rejected() {
 }
 
 void test_reloaded_clip_does_not_reuse_sampling_cache() {
-    meta::animation::AnimationSystem system;
-    meta::animation::SkeletonDesc desc;
-    desc.joints.push_back({"root", -1, meta::math::TRS{}});
+    skolla::animation::AnimationSystem system;
+    skolla::animation::SkeletonDesc desc;
+    desc.joints.push_back({"root", -1, skolla::math::TRS{}});
     const uint32_t skel = system.create_skeleton(desc);
     const auto bytes_of = [&](float y) {
-        meta::animation::AnimationClipDesc clip;
+        skolla::animation::AnimationClipDesc clip;
         clip.tracks.resize(1);
         for (int i = 0; i < 64; ++i) {
             clip.tracks[0].translations.push_back({static_cast<float>(i) / 64.0f, {0.0f, y, 0.0f}});
@@ -1213,11 +1213,11 @@ void test_reloaded_clip_does_not_reuse_sampling_cache() {
     };
     const auto one = bytes_of(1.0f);
     const auto seven = bytes_of(7.0f);
-    meta::SkinnedMesh sm{};
+    skolla::SkinnedMesh sm{};
     sm.skeleton_id = skel;
     sm.apply_inverse_bind = 0u;
     sm.layers[0].time = 0.9f;
-    std::vector<MetaBoneMatrix> bones;
+    std::vector<SkollaBoneMatrix> bones;
     bones.reserve(8);
     for (int i = 0; i < 4; ++i) {
         const auto& bytes = (i % 2 == 0) ? one : seven;
@@ -1231,37 +1231,37 @@ void test_reloaded_clip_does_not_reuse_sampling_cache() {
     }
 }
 
-#if META_HAS_THREADS
+#if SKOLLA_HAS_THREADS
 void test_parallel_rig_evaluation_matches_serial() {
     constexpr int kJoints = 64;
     constexpr int kRigs = 48; // 3072 joints: above the parallel threshold
-    meta::animation::SkeletonDesc desc;
-    meta::animation::AnimationClipDesc clip;
+    skolla::animation::SkeletonDesc desc;
+    skolla::animation::AnimationClipDesc clip;
     clip.duration = 1.0f;
     clip.tracks.resize(kJoints);
     for (int j = 0; j < kJoints; ++j) {
-        desc.joints.push_back({"j" + std::to_string(j), j - 1, meta::math::TRS{{0.0f, 0.1f, 0.0f}}});
+        desc.joints.push_back({"j" + std::to_string(j), j - 1, skolla::math::TRS{{0.0f, 0.1f, 0.0f}}});
         clip.tracks[static_cast<size_t>(j)].translations = {{0.0f, {0.0f, 0.1f, 0.0f}}};
         clip.tracks[static_cast<size_t>(j)].rotations = {
-            {0.0f, meta::math::quat_identity()},
-            {1.0f, meta::math::quat_from_axis_angle({0.0f, 0.0f, 1.0f}, 0.05f)}};
+            {0.0f, skolla::math::quat_identity()},
+            {1.0f, skolla::math::quat_from_axis_angle({0.0f, 0.0f, 1.0f}, 0.05f)}};
     }
 
-    const auto run = [&](std::vector<MetaBoneMatrix>& out, bool* ok) {
-        meta::MetaEngine engine(make_config());
+    const auto run = [&](std::vector<SkollaBoneMatrix>& out, bool* ok) {
+        skolla::SkollaEngine engine(make_config());
         const uint32_t skel = engine.create_skeleton(desc);
         const uint32_t anim = engine.create_animation(clip);
         for (int i = 0; i < kRigs; ++i) {
             // Interleaved assets: batching reorders the instances.
-            const entt::entity e = engine.create_entity(meta::math::TRS{}, 1u + (i % 2));
-            meta::SkinnedMesh sm{};
+            const entt::entity e = engine.create_entity(skolla::math::TRS{}, 1u + (i % 2));
+            skolla::SkinnedMesh sm{};
             sm.skeleton_id = skel;
             sm.layers[0].clip_id = anim;
             sm.layers[0].time = static_cast<float>(i) / kRigs;
             sm.layers[0].playing = 0u;
             engine.attach_skinned_mesh(e, sm);
         }
-        MetaFrameSnapshot snap{};
+        SkollaFrameSnapshot snap{};
         for (int frame = 0; frame < 20; ++frame) {
             engine.step(0.016f);
             engine.swap_and_poll(&snap);
@@ -1275,8 +1275,8 @@ void test_parallel_rig_evaluation_matches_serial() {
     };
 
     // Two engines at once also exercises the busy-pool fallback (TSan).
-    std::vector<MetaBoneMatrix> a;
-    std::vector<MetaBoneMatrix> b;
+    std::vector<SkollaBoneMatrix> a;
+    std::vector<SkollaBoneMatrix> b;
     bool ok_a = false;
     bool ok_b = false;
     std::thread other([&] { run(b, &ok_b); });
@@ -1284,14 +1284,14 @@ void test_parallel_rig_evaluation_matches_serial() {
     other.join();
     CHECK(ok_a && ok_b);
     CHECK(a.size() == b.size());
-    CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(MetaBoneMatrix)) == 0);
+    CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(SkollaBoneMatrix)) == 0);
 
     // Against single-rig (serial) evaluation of the same poses.
-    meta::animation::AnimationSystem system;
-    meta::SkinnedMesh sm{};
+    skolla::animation::AnimationSystem system;
+    skolla::SkinnedMesh sm{};
     sm.skeleton_id = system.create_skeleton(desc);
     sm.layers[0].clip_id = system.create_animation(clip);
-    std::vector<MetaBoneMatrix> single;
+    std::vector<SkollaBoneMatrix> single;
     uint32_t checked = 0u;
     for (int i = 0; i < kRigs; ++i) {
         sm.layers[0].time = static_cast<float>(i) / kRigs;
@@ -1300,7 +1300,7 @@ void test_parallel_rig_evaluation_matches_serial() {
         uint32_t count = 0u;
         CHECK(system.evaluate_entity(static_cast<entt::entity>(i), sm, single, offset, count));
         for (size_t at = 0; at + single.size() <= a.size(); at += single.size()) {
-            if (std::memcmp(&a[at], single.data(), single.size() * sizeof(MetaBoneMatrix)) == 0) {
+            if (std::memcmp(&a[at], single.data(), single.size() * sizeof(SkollaBoneMatrix)) == 0) {
                 ++checked;
                 break;
             }
@@ -1308,17 +1308,17 @@ void test_parallel_rig_evaluation_matches_serial() {
     }
     CHECK(checked == kRigs);
 }
-#endif // META_HAS_THREADS
+#endif // SKOLLA_HAS_THREADS
 
 // ---------------------------------------------------------------------------
 // UI helpers
 // ---------------------------------------------------------------------------
 
 struct UiFrame {
-    std::vector<MetaUIVertex> vertices;
+    std::vector<SkollaUIVertex> vertices;
     std::vector<uint32_t> indices;
-    std::vector<MetaUIDrawCommand> commands;
-    void render(meta::ui::UiSystem& ui) {
+    std::vector<SkollaUIDrawCommand> commands;
+    void render(skolla::ui::UiSystem& ui) {
         vertices.clear();
         indices.clear();
         commands.clear();
@@ -1326,9 +1326,9 @@ struct UiFrame {
     }
 };
 
-MetaInputEvent make_touch(uint32_t finger, float x, float y, MetaInputAction action) {
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_TOUCH;
+SkollaInputEvent make_touch(uint32_t finger, float x, float y, SkollaInputAction action) {
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_TOUCH;
     ev.device_instance_id = finger;
     ev.analog_x = x;
     ev.analog_y = y;
@@ -1337,14 +1337,14 @@ MetaInputEvent make_touch(uint32_t finger, float x, float y, MetaInputAction act
 }
 
 /** @brief Sends one event and returns the ui_flags the UI gave it. */
-uint32_t send(meta::ui::UiSystem& ui, MetaInputEvent ev) {
-    std::vector<MetaInputEvent> events{ev};
+uint32_t send(skolla::ui::UiSystem& ui, SkollaInputEvent ev) {
+    std::vector<SkollaInputEvent> events{ev};
     ui.process_inputs(events);
     return events[0].ui_flags;
 }
 
 void test_ui_input_flags_and_ownership() {
-    meta::ui::UiSystem ui(800, 600, 1.0f);
+    skolla::ui::UiSystem ui(800, 600, 1.0f);
     CHECK(ui.load_document_rml(R"(
 <rml><head><style>
   body { display: block; margin: 0; width: 800px; height: 600px; font-size: 16px; }
@@ -1358,8 +1358,8 @@ void test_ui_input_flags_and_ownership() {
   <button id="btn">Go</button>
   <input id="chat" type="text" />
   <div id="label">HP 100</div>
-  <div id="vignette" meta-pointer="pass"></div>
-  <div id="blocker" meta-pointer="block"></div>
+  <div id="vignette" skolla-pointer="pass"></div>
+  <div id="blocker" skolla-pointer="block"></div>
 </body></rml>)"));
     int clicks = 0;
     ui.set_event_callback([&](const std::string&, const std::string&) { ++clicks; });
@@ -1367,14 +1367,14 @@ void test_ui_input_flags_and_ownership() {
     UiFrame frame;
     frame.render(ui);
 
-    const uint32_t pointer = META_INPUT_UI_POINTER;
-    const uint32_t text = META_INPUT_UI_TEXT;
+    const uint32_t pointer = SKOLLA_INPUT_UI_POINTER;
+    const uint32_t text = SKOLLA_INPUT_UI_TEXT;
     const auto move = [&](float x, float y) { return send(ui, make_mouse_move(x, y)); };
     const auto press = [&] {
-        return send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS));
+        return send(ui, make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_PRESS));
     };
     const auto release = [&] {
-        return send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE));
+        return send(ui, make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_RELEASE));
     };
 
     // A full-screen transparent body and plain text do not block the game.
@@ -1382,9 +1382,9 @@ void test_ui_input_flags_and_ownership() {
     CHECK(press() == 0u);
     CHECK(release() == 0u);
     CHECK(move(60, 260) == 0u);
-    CHECK(move(60, 310) == 0u);       // meta-pointer="pass"
-    CHECK(move(60, 360) == pointer);  // meta-pointer="block"
-    CHECK((ui.input_state() & META_UI_POINTER_OVER) != 0u);
+    CHECK(move(60, 310) == 0u);       // skolla-pointer="pass"
+    CHECK(move(60, 360) == pointer);  // skolla-pointer="block"
+    CHECK((ui.input_state() & SKOLLA_UI_POINTER_OVER) != 0u);
 
     // A press on the UI keeps the pointer until released, wherever it goes.
     CHECK(move(100, 65) == pointer);
@@ -1394,74 +1394,74 @@ void test_ui_input_flags_and_ownership() {
     // A game drag stays the game's while crossing the UI, and clicks nothing.
     CHECK(press() == 0u);
     CHECK(move(100, 65) == 0u);
-    CHECK((ui.input_state() & META_UI_POINTER_OVER) == 0u);
+    CHECK((ui.input_state() & SKOLLA_UI_POINTER_OVER) == 0u);
     CHECK(release() == 0u);
     CHECK(clicks == 0);
 
     // A key already held when typing starts is released to the game.
-    const auto key = [&](MetaKeyCode code, MetaInputAction action, uint32_t mods = 0u) {
+    const auto key = [&](SkollaKeyCode code, SkollaInputAction action, uint32_t mods = 0u) {
         return send(ui, make_key(code, action, mods));
     };
-    CHECK(key(META_KEY_W, META_INPUT_ACTION_PRESS) == 0u);
+    CHECK(key(SKOLLA_KEY_W, SKOLLA_INPUT_ACTION_PRESS) == 0u);
     move(100, 165);
     press();
     release();
-    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) != 0u);
-    CHECK((key(META_KEY_W, META_INPUT_ACTION_RELEASE) & text) == 0u);
+    CHECK((ui.input_state() & SKOLLA_UI_TEXT_FOCUS) != 0u);
+    CHECK((key(SKOLLA_KEY_W, SKOLLA_INPUT_ACTION_RELEASE) & text) == 0u);
 
-    CHECK((key(META_KEY_A, META_INPUT_ACTION_PRESS) & text) != 0u);
+    CHECK((key(SKOLLA_KEY_A, SKOLLA_INPUT_ACTION_PRESS) & text) != 0u);
     CHECK((send(ui, make_text('a')) & text) != 0u);
-    CHECK((key(META_KEY_A, META_INPUT_ACTION_RELEASE) & text) != 0u);
-    CHECK((key(META_KEY_F1, META_INPUT_ACTION_PRESS) & text) == 0u);
-    CHECK((key(META_KEY_F1, META_INPUT_ACTION_RELEASE) & text) == 0u);
-    CHECK((key(META_KEY_S, META_INPUT_ACTION_PRESS, META_MOD_CTRL) & text) == 0u);
-    key(META_KEY_S, META_INPUT_ACTION_RELEASE, META_MOD_CTRL);
-    CHECK((key(META_KEY_A, META_INPUT_ACTION_PRESS, META_MOD_CTRL) & text) != 0u);
-    key(META_KEY_A, META_INPUT_ACTION_RELEASE);
+    CHECK((key(SKOLLA_KEY_A, SKOLLA_INPUT_ACTION_RELEASE) & text) != 0u);
+    CHECK((key(SKOLLA_KEY_F1, SKOLLA_INPUT_ACTION_PRESS) & text) == 0u);
+    CHECK((key(SKOLLA_KEY_F1, SKOLLA_INPUT_ACTION_RELEASE) & text) == 0u);
+    CHECK((key(SKOLLA_KEY_S, SKOLLA_INPUT_ACTION_PRESS, SKOLLA_MOD_CTRL) & text) == 0u);
+    key(SKOLLA_KEY_S, SKOLLA_INPUT_ACTION_RELEASE, SKOLLA_MOD_CTRL);
+    CHECK((key(SKOLLA_KEY_A, SKOLLA_INPUT_ACTION_PRESS, SKOLLA_MOD_CTRL) & text) != 0u);
+    key(SKOLLA_KEY_A, SKOLLA_INPUT_ACTION_RELEASE);
 
     // Home + Delete edit the field.
     send(ui, make_text('x'));
     send(ui, make_text('y'));
-    key(META_KEY_HOME, META_INPUT_ACTION_PRESS);
-    key(META_KEY_HOME, META_INPUT_ACTION_RELEASE);
-    key(META_KEY_DELETE, META_INPUT_ACTION_PRESS);
-    key(META_KEY_DELETE, META_INPUT_ACTION_RELEASE);
+    key(SKOLLA_KEY_HOME, SKOLLA_INPUT_ACTION_PRESS);
+    key(SKOLLA_KEY_HOME, SKOLLA_INPUT_ACTION_RELEASE);
+    key(SKOLLA_KEY_DELETE, SKOLLA_INPUT_ACTION_PRESS);
+    key(SKOLLA_KEY_DELETE, SKOLLA_INPUT_ACTION_RELEASE);
     CHECK(ui.get_input_value("chat") == "y"); // Ctrl+A had selected "a"
-    key(META_KEY_END, META_INPUT_ACTION_PRESS);
-    key(META_KEY_END, META_INPUT_ACTION_RELEASE);
+    key(SKOLLA_KEY_END, SKOLLA_INPUT_ACTION_PRESS);
+    key(SKOLLA_KEY_END, SKOLLA_INPUT_ACTION_RELEASE);
     send(ui, make_text('z'));
     CHECK(ui.get_input_value("chat") == "yz");
 
     // Escape leaves the text box; its release matches its press.
-    CHECK((key(META_KEY_ESCAPE, META_INPUT_ACTION_PRESS) & text) != 0u);
-    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) == 0u);
-    CHECK((key(META_KEY_ESCAPE, META_INPUT_ACTION_RELEASE) & text) != 0u);
-    CHECK(key(META_KEY_Q, META_INPUT_ACTION_PRESS) == 0u);
-    key(META_KEY_Q, META_INPUT_ACTION_RELEASE);
+    CHECK((key(SKOLLA_KEY_ESCAPE, SKOLLA_INPUT_ACTION_PRESS) & text) != 0u);
+    CHECK((ui.input_state() & SKOLLA_UI_TEXT_FOCUS) == 0u);
+    CHECK((key(SKOLLA_KEY_ESCAPE, SKOLLA_INPUT_ACTION_RELEASE) & text) != 0u);
+    CHECK(key(SKOLLA_KEY_Q, SKOLLA_INPUT_ACTION_PRESS) == 0u);
+    key(SKOLLA_KEY_Q, SKOLLA_INPUT_ACTION_RELEASE);
 
     // Clicking the game world also leaves it.
     move(100, 165);
     press();
     release();
-    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) != 0u);
+    CHECK((ui.input_state() & SKOLLA_UI_TEXT_FOCUS) != 0u);
     move(600, 500);
     press();
     release();
-    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) == 0u);
+    CHECK((ui.input_state() & SKOLLA_UI_TEXT_FOCUS) == 0u);
 
     // Raw mouse-look motion never belongs to the UI.
     move(100, 65);
-    MetaInputEvent look = make_mouse_move(3.0f, -2.0f);
-    look.code = META_MOUSE_MOTION_RELATIVE;
+    SkollaInputEvent look = make_mouse_move(3.0f, -2.0f);
+    look.code = SKOLLA_MOUSE_MOTION_RELATIVE;
     CHECK(send(ui, look) == 0u);
 
     // Two fingers: one steering the game, one tapping a button.
     move(600, 500);
-    CHECK(send(ui, make_touch(1, 600, 500, META_INPUT_ACTION_PRESS)) == 0u);
-    CHECK(send(ui, make_touch(2, 100, 65, META_INPUT_ACTION_PRESS)) == pointer);
-    CHECK(send(ui, make_touch(1, 620, 480, META_INPUT_ACTION_MOVE)) == 0u);
-    CHECK(send(ui, make_touch(2, 100, 65, META_INPUT_ACTION_RELEASE)) == pointer);
-    CHECK(send(ui, make_touch(1, 620, 480, META_INPUT_ACTION_RELEASE)) == 0u);
+    CHECK(send(ui, make_touch(1, 600, 500, SKOLLA_INPUT_ACTION_PRESS)) == 0u);
+    CHECK(send(ui, make_touch(2, 100, 65, SKOLLA_INPUT_ACTION_PRESS)) == pointer);
+    CHECK(send(ui, make_touch(1, 620, 480, SKOLLA_INPUT_ACTION_MOVE)) == 0u);
+    CHECK(send(ui, make_touch(2, 100, 65, SKOLLA_INPUT_ACTION_RELEASE)) == pointer);
+    CHECK(send(ui, make_touch(1, 620, 480, SKOLLA_INPUT_ACTION_RELEASE)) == 0u);
     CHECK(clicks == 1);
 
     // Lost input releases everything without clicking.
@@ -1469,13 +1469,13 @@ void test_ui_input_flags_and_ownership() {
     CHECK(press() == pointer);
     ui.release_all_inputs();
     frame.render(ui);
-    CHECK(ui.input_state() == META_UI_POINTER_OVER); // the cursor is still on the button
+    CHECK(ui.input_state() == SKOLLA_UI_POINTER_OVER); // the cursor is still on the button
     CHECK(release() == 0u);
     CHECK(clicks == 1);
 }
 
 void test_engine_input_flags_reach_gameplay_and_overflow() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     engine.enable_ui(800, 600, 1.0f);
     CHECK(engine.load_ui_document_rml(
         "<rml><head><style>body{display:block;margin:0;width:800px;height:600px;font-size:16px;}"
@@ -1485,41 +1485,41 @@ void test_engine_input_flags_reach_gameplay_and_overflow() {
     int clicks = 0;
     engine.set_ui_event_callback([&](const std::string&, const std::string&) { ++clicks; });
     CHECK(engine.bind_ui_event("btn", "click"));
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
 
     // The demo gameplay system ignores keys typed into the text box.
     const float amplitude = engine.demo_state().amplitude;
-    const MetaInputEvent typing[] = {
+    const SkollaInputEvent typing[] = {
         make_mouse_move(20.0f, 20.0f),
-        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS),
-        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE),
-        make_key(META_KEY_W, META_INPUT_ACTION_PRESS),
+        make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_PRESS),
+        make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_RELEASE),
+        make_key(SKOLLA_KEY_W, SKOLLA_INPUT_ACTION_PRESS),
     };
-    CHECK(engine.push_input(typing, 4u) == META_OK);
-    CHECK(engine.step(0.1f) == META_OK);
+    CHECK(engine.push_input(typing, 4u) == SKOLLA_OK);
+    CHECK(engine.step(0.1f) == SKOLLA_OK);
     CHECK_NEAR(engine.demo_state().amplitude, amplitude, 1e-6f);
-    CHECK((engine.ui_input_state() & META_UI_TEXT_FOCUS) != 0u);
+    CHECK((engine.ui_input_state() & SKOLLA_UI_TEXT_FOCUS) != 0u);
 
     // Queue overflow: the held button is released without clicking.
-    const MetaInputEvent down[] = {
+    const SkollaInputEvent down[] = {
         make_mouse_move(20.0f, 70.0f),
-        make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS),
+        make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_PRESS),
     };
-    CHECK(engine.push_input(down, 2u) == META_OK);
-    CHECK(engine.step(0.016f) == META_OK);
-    const std::vector<MetaInputEvent> flood(meta::InputQueue::kCapacity + 16u,
+    CHECK(engine.push_input(down, 2u) == SKOLLA_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    const std::vector<SkollaInputEvent> flood(skolla::InputQueue::kCapacity + 16u,
                                             make_mouse_move(20.0f, 70.0f));
     CHECK(engine.push_input(flood.data(), static_cast<uint32_t>(flood.size())) ==
-          META_ERR_QUEUE_FULL);
-    CHECK(engine.step(0.016f) == META_OK);
-    const MetaInputEvent up = make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE);
-    CHECK(engine.push_input(&up, 1u) == META_OK);
-    CHECK(engine.step(0.016f) == META_OK);
+          SKOLLA_ERR_QUEUE_FULL);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    const SkollaInputEvent up = make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_RELEASE);
+    CHECK(engine.push_input(&up, 1u) == SKOLLA_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(clicks == 0);
 }
 
 void test_ui_perspective_and_clip_masks() {
-    meta::ui::UiSystem ui(800, 600, 1.0f);
+    skolla::ui::UiSystem ui(800, 600, 1.0f);
     CHECK(ui.load_document_rml(R"(
 <rml><head><style>
   body { display: block; margin: 0; width: 800px; height: 600px; }
@@ -1541,12 +1541,12 @@ void test_ui_perspective_and_clip_masks() {
     UiFrame frame;
     frame.render(ui);
 
-    std::vector<MetaUIVertex> green;
+    std::vector<SkollaUIVertex> green;
     uint32_t red = 0u;
     uint32_t blue = 0u;
     for (const uint32_t index : frame.indices) {
         CHECK(index < frame.vertices.size());
-        const MetaUIVertex& v = frame.vertices[index];
+        const SkollaUIVertex& v = frame.vertices[index];
         if (v.rgba == 0xFF00FF00u) {
             green.push_back(v);
         } else if (v.rgba == 0xFF0000FFu) {
@@ -1568,13 +1568,13 @@ void test_ui_perspective_and_clip_masks() {
 
     // Perspective divide: the near and far edges differ in height.
     float min_x = 1e9f, max_x = -1e9f;
-    for (const MetaUIVertex& v : green) {
+    for (const SkollaUIVertex& v : green) {
         min_x = std::min(min_x, v.x);
         max_x = std::max(max_x, v.x);
     }
     const auto edge_height = [&](float x) {
         float top = 1e9f, bottom = -1e9f;
-        for (const MetaUIVertex& v : green) {
+        for (const SkollaUIVertex& v : green) {
             if (std::fabs(v.x - x) < 0.5f) {
                 top = std::min(top, v.y);
                 bottom = std::max(bottom, v.y);
@@ -1586,22 +1586,22 @@ void test_ui_perspective_and_clip_masks() {
 }
 
 void test_ui_binding_survives_destroyed_elements() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     engine.enable_ui(640, 480, 1.0f);
     CHECK(engine.load_ui_document_rml(
         "<rml><body><div id=\"panel\"><button id=\"btn\">x</button></div></body></rml>"));
     CHECK(engine.bind_ui_event("btn", "click"));
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(engine.set_ui_element_text("panel", "<button id=\"btn2\">y</button>"));
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     CHECK(engine.bind_ui_event("btn2", "click")); // prunes the dead binding
     CHECK(engine.set_ui_element_text("panel", "gone"));
-    CHECK(engine.step(0.016f) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
     engine.unload_all_ui_documents();             // UBSan verifies no dead element is touched
 }
 
 // The host log callback may call back into the UI: it never runs under its lock.
-meta::ui::UiSystem* g_probe_ui = nullptr;
+skolla::ui::UiSystem* g_probe_ui = nullptr;
 void reentrant_log(uint32_t /*level*/, const char* message, void* user_data) {
     if (g_probe_ui != nullptr && std::strstr(message, "rmlui") != nullptr) {
         (void)g_probe_ui->stats();
@@ -1610,14 +1610,14 @@ void reentrant_log(uint32_t /*level*/, const char* message, void* user_data) {
 }
 
 void test_log_callback_runs_outside_ui_lock() {
-    meta::ui::UiSystem probe;
+    skolla::ui::UiSystem probe;
     g_probe_ui = &probe;
     int messages = 0;
-    MetaEngineConfig config = make_config();
+    SkollaEngineConfig config = make_config();
     config.log_callback = &reentrant_log;
     config.log_user_data = &messages;
     {
-        meta::MetaEngine engine(config);
+        skolla::SkollaEngine engine(config);
         engine.enable_ui(320, 240, 1.0f);
         (void)engine.load_ui_document_rml(
             "<rml><head><style>body{no-such-property: 1;}</style></head><body/></rml>");
@@ -1630,30 +1630,30 @@ void test_log_callback_runs_outside_ui_lock() {
 // The C-ABI alone is enough to render the UI and to size it.
 // ---------------------------------------------------------------------------
 void test_c_abi_ui_textures_viewport_and_state() {
-    TempDir dir("meta_engine_phase4_cabi");
+    TempDir dir("skolla_engine_phase4_cabi");
     dir.write("icon.png", png_header(32));
     dir.write("hud.rml",
               "<rml><head><style>body{display:block;margin:0;width:100%;height:100%;font-size:16px;}"
               "img{display:block;width:32px;height:32px;}"
               "div{display:block;width:100%;height:10px;background-color:#f00;}</style></head>"
               "<body><div/><img src=\"icon.png\"/>Hi</body></rml>");
-    dir.write("meta_scene.txt", "ui_document hud.rml\n");
+    dir.write("skolla_scene.txt", "ui_document hud.rml\n");
     const std::string root = dir.path.string();
-    const MetaEngineConfig config = make_config(root.c_str());
-    void* engine = meta_engine_create(&config);
+    const SkollaEngineConfig config = make_config(root.c_str());
+    void* engine = skolla_engine_create(&config);
     CHECK(engine != nullptr);
 
-    MetaFrameSnapshot snap{};
+    SkollaFrameSnapshot snap{};
     std::vector<uint32_t> textures;
     std::string image_uri;
     uint32_t atlas_lit = 0u;
     uint32_t viewport_w = 0u, viewport_h = 0u, viewport_dp = 0u, state = 0u;
     const auto frame = [&] {
-        meta_engine_step(engine, 0.016f);
-        meta_engine_swap_and_poll(engine, &snap);
+        skolla_engine_step(engine, 0.016f);
+        skolla_engine_swap_and_poll(engine, &snap);
         for (uint32_t i = 0; i < snap.command_count; ++i) {
-            const MetaCommand& c = snap.commands[i];
-            if (c.type == META_CMD_CREATE_TEXTURE) {
+            const SkollaCommand& c = snap.commands[i];
+            if (c.type == SKOLLA_CMD_CREATE_TEXTURE) {
                 const uint32_t w = c.secondary_id >> 16u;
                 const uint32_t h = c.secondary_id & 0xFFFFu;
                 if (w == 128u && h == 64u && c.payload + w * h * 4u <= snap.string_arena_size) {
@@ -1662,14 +1662,14 @@ void test_c_abi_ui_textures_viewport_and_state() {
                         atlas_lit += snap.string_arena[c.payload + p * 4u + 3u] != 0 ? 1u : 0u;
                     }
                 }
-            } else if (c.type == META_CMD_REGISTER_ASSET) {
+            } else if (c.type == SKOLLA_CMD_REGISTER_ASSET) {
                 textures.push_back(c.handle_id);
                 image_uri = snap.string_arena + c.payload;
-            } else if (c.type == META_CMD_UI_VIEWPORT) {
+            } else if (c.type == SKOLLA_CMD_UI_VIEWPORT) {
                 viewport_w = c.handle_id;
                 viewport_h = c.secondary_id;
                 viewport_dp = c.payload;
-            } else if (c.type == META_CMD_UI_STATE) {
+            } else if (c.type == SKOLLA_CMD_UI_STATE) {
                 state = c.handle_id;
             }
         }
@@ -1692,27 +1692,27 @@ void test_c_abi_ui_textures_viewport_and_state() {
                             image_uri == "icon.png" && viewport_w == 1280u && viewport_h == 720u &&
                             viewport_dp == 1000u && std::fabs(widest() - 1280.0f) < 1.0f;
 
-    MetaInputEvent resize{};
-    resize.device_type = META_INPUT_VIEWPORT;
+    SkollaInputEvent resize{};
+    resize.device_type = SKOLLA_INPUT_VIEWPORT;
     resize.analog_x = 400.0f;
     resize.analog_y = 300.0f;
     resize.code = 2000u;
-    const MetaInputEvent over = make_mouse_move(10.0f, 5.0f);
-    meta_engine_push_input(engine, &resize, 1u, sizeof(MetaInputEvent));
-    meta_engine_push_input(engine, &over, 1u, sizeof(MetaInputEvent));
+    const SkollaInputEvent over = make_mouse_move(10.0f, 5.0f);
+    skolla_engine_push_input(engine, &resize, 1u, sizeof(SkollaInputEvent));
+    skolla_engine_push_input(engine, &over, 1u, sizeof(SkollaInputEvent));
     frame();
     const bool resized_ok = viewport_w == 400u && viewport_h == 300u && viewport_dp == 2000u &&
                             std::fabs(widest() - 400.0f) < 1.0f &&
-                            (state & META_UI_POINTER_OVER) != 0u;
-    meta_engine_destroy(engine);
+                            (state & SKOLLA_UI_POINTER_OVER) != 0u;
+    skolla_engine_destroy(engine);
     CHECK(initial_ok);
     CHECK(resized_ok);
 }
 
 void test_additive_scene_load_and_scene_validation() {
-    TempDir dir("meta_engine_phase4_additive");
+    TempDir dir("skolla_engine_phase4_additive");
     {
-        meta::animation::AnimationSystem exporter;
+        skolla::animation::AnimationSystem exporter;
         const uint32_t chain = exporter.create_skeleton(make_chain_skeleton_desc());
         const uint32_t branched = exporter.create_skeleton(make_branched_skeleton_desc());
         const uint32_t clip = exporter.create_animation(make_rotate_z90_clip());
@@ -1723,7 +1723,7 @@ void test_additive_scene_load_and_scene_validation() {
     dir.write("a.rml", "<rml><body><button id=\"first\">a</button></body></rml>");
     dir.write("b.rml", "<rml><body><div id=\"second\">b</div></body></rml>");
     dir.write("bones.txt", "# mesh order\ntip\n\nroot\n");
-    dir.write("meta_scene.txt",
+    dir.write("skolla_scene.txt",
               "asset 1 mesh.glb\nskeleton s chain.ozz\nanimation c spin.ozz\nui_document a.rml\n"
               "entity one asset 1 skeleton s anim c\n");
     dir.write("more.txt",
@@ -1735,18 +1735,18 @@ void test_additive_scene_load_and_scene_validation() {
               "entity bad asset 1 skeleton s anim c\n");
 
     const std::string root = dir.path.string();
-    meta::MetaEngine engine(make_config(root.c_str()));
+    skolla::SkollaEngine engine(make_config(root.c_str()));
     CHECK(engine.bind_ui_event("first", "click"));
-    CHECK(meta::scene::load_scene_file(engine, dir.file("mismatch.txt")) == 0u);
+    CHECK(skolla::scene::load_scene_file(engine, dir.file("mismatch.txt")) == 0u);
     CHECK(engine.get_ui_element_text("second").empty()); // rolled back
 
-    CHECK(meta::scene::load_scene_file(engine, dir.file("more.txt")) == 1u);
-    CHECK(meta::scene::load_scene_file(engine, dir.file("subset.txt")) == 1u);
+    CHECK(skolla::scene::load_scene_file(engine, dir.file("more.txt")) == 1u);
+    CHECK(skolla::scene::load_scene_file(engine, dir.file("subset.txt")) == 1u);
     CHECK(engine.get_ui_element_text("first") == "a");
     CHECK(engine.get_ui_element_text("second") == "b");
-    CHECK(engine.step(0.016f) == META_OK);
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.step(0.016f) == SKOLLA_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.transform_count == 3u);
     CHECK(snap.bone_matrix_count == 3u + 4u + 2u);
     CHECK(engine.animation_stats().skeletons_loaded == 3u);
@@ -1754,46 +1754,46 @@ void test_additive_scene_load_and_scene_validation() {
 
 /** @brief Destroying one engine leaves another's font atlas alone. */
 void test_ui_atlas_survives_other_engine() {
-    auto first = std::make_unique<meta::MetaEngine>(make_config());
-    meta::MetaEngine second(make_config());
-    for (meta::MetaEngine* engine : {first.get(), &second}) {
+    auto first = std::make_unique<skolla::SkollaEngine>(make_config());
+    skolla::SkollaEngine second(make_config());
+    for (skolla::SkollaEngine* engine : {first.get(), &second}) {
         engine->enable_ui(320, 240, 1.0f);
         CHECK(engine->load_ui_document_rml(
             "<rml><head><style>body{display:block;font-size:16px;}</style></head>"
             "<body>Hi</body></rml>"));
-        CHECK(engine->step(0.016f) == META_OK);
+        CHECK(engine->step(0.016f) == SKOLLA_OK);
     }
-    MetaFrameSnapshot snap{};
-    CHECK(second.swap_and_poll(&snap) == META_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(second.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.ui_command_count == 1u);
     const uint32_t atlas = snap.ui_commands[0].texture_id;
     first.reset();
-    CHECK(second.step(0.016f) == META_OK);
-    CHECK(second.swap_and_poll(&snap) == META_OK);
+    CHECK(second.step(0.016f) == SKOLLA_OK);
+    CHECK(second.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK(snap.command_count == 0u);
     CHECK(snap.ui_command_count == 1u && snap.ui_commands[0].texture_id == atlas);
 }
 
-MetaInputEvent make_pad_button(MetaGamepadButton button, MetaInputAction action) {
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_GAMEPAD;
+SkollaInputEvent make_pad_button(SkollaGamepadButton button, SkollaInputAction action) {
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_GAMEPAD;
     ev.code = static_cast<uint32_t>(button);
     ev.action = static_cast<uint32_t>(action);
     return ev;
 }
 
-MetaInputEvent make_stick(float x, float y) {
-    MetaInputEvent ev{};
-    ev.device_type = META_INPUT_GAMEPAD;
-    ev.code = META_GP_AXIS_LEFT_STICK;
-    ev.action = META_INPUT_ACTION_MOVE;
+SkollaInputEvent make_stick(float x, float y) {
+    SkollaInputEvent ev{};
+    ev.device_type = SKOLLA_INPUT_GAMEPAD;
+    ev.code = SKOLLA_GP_AXIS_LEFT_STICK;
+    ev.action = SKOLLA_INPUT_ACTION_MOVE;
     ev.analog_x = x;
     ev.analog_y = y; // up is positive
     return ev;
 }
 
 void test_gamepad_drives_menus_only() {
-    meta::ui::UiSystem ui(800, 600, 1.0f);
+    skolla::ui::UiSystem ui(800, 600, 1.0f);
     CHECK(ui.load_document_rml(R"(
 <rml><head><style>
   body { display: block; width: 100px; height: 40px; }
@@ -1801,17 +1801,17 @@ void test_gamepad_drives_menus_only() {
 </style></head><body><button id="hud">Map</button></body></rml>)"));
     UiFrame frame;
     frame.render(ui);
-    const auto press = [&](MetaGamepadButton b) {
-        return send(ui, make_pad_button(b, META_INPUT_ACTION_PRESS));
+    const auto press = [&](SkollaGamepadButton b) {
+        return send(ui, make_pad_button(b, SKOLLA_INPUT_ACTION_PRESS));
     };
-    const auto release = [&](MetaGamepadButton b) {
-        return send(ui, make_pad_button(b, META_INPUT_ACTION_RELEASE));
+    const auto release = [&](SkollaGamepadButton b) {
+        return send(ui, make_pad_button(b, SKOLLA_INPUT_ACTION_RELEASE));
     };
-    const uint32_t handled = META_INPUT_UI_HANDLED;
+    const uint32_t handled = SKOLLA_INPUT_UI_HANDLED;
 
     // A HUD never takes the gamepad.
-    CHECK(press(META_GP_DPAD_DOWN) == 0u);
-    CHECK(release(META_GP_DPAD_DOWN) == 0u);
+    CHECK(press(SKOLLA_GP_DPAD_DOWN) == 0u);
+    CHECK(release(SKOLLA_GP_DPAD_DOWN) == 0u);
     CHECK(send(ui, make_stick(0.0f, -1.0f)) == 0u);
 
     int clicks = 0;
@@ -1835,7 +1835,7 @@ void test_gamepad_drives_menus_only() {
 </body></rml>)", "menu.rml"));
     CHECK(ui.bind_event("b", "click"));
     frame.render(ui);
-    CHECK((ui.input_state() & META_UI_NAV_FOCUS) != 0u);
+    CHECK((ui.input_state() & SKOLLA_UI_NAV_FOCUS) != 0u);
     CHECK(ui.focused_element_id() == "a");
 
     // The stick deflected before the menu opened stays the game's until centred.
@@ -1843,11 +1843,11 @@ void test_gamepad_drives_menus_only() {
     CHECK(ui.focused_element_id() == "a");
     CHECK(send(ui, make_stick(0.0f, 0.0f)) == 0u);
 
-    CHECK(press(META_GP_DPAD_DOWN) == handled);
-    CHECK(release(META_GP_DPAD_DOWN) == handled);
+    CHECK(press(SKOLLA_GP_DPAD_DOWN) == handled);
+    CHECK(release(SKOLLA_GP_DPAD_DOWN) == handled);
     CHECK(ui.focused_element_id() == "b");
-    CHECK(press(META_GP_SOUTH) == handled);
-    CHECK(release(META_GP_SOUTH) == handled);
+    CHECK(press(SKOLLA_GP_SOUTH) == handled);
+    CHECK(release(SKOLLA_GP_SOUTH) == handled);
     CHECK(clicks == 1 && clicked == "b");
 
     CHECK(send(ui, make_stick(0.0f, -0.4f)) == handled); // deflected, below engage
@@ -1860,47 +1860,47 @@ void test_gamepad_drives_menus_only() {
     CHECK(send(ui, make_stick(0.0f, 0.0f)) == 0u);
 
     // Holding a direction repeats; the menu keeps it at its edge.
-    CHECK(press(META_GP_DPAD_UP) == handled);
+    CHECK(press(SKOLLA_GP_DPAD_UP) == handled);
     CHECK(ui.focused_element_id() == "a");
-    CHECK(press(META_GP_DPAD_UP) == handled);
-    CHECK(release(META_GP_DPAD_UP) == handled);
-    CHECK(press(META_GP_DPAD_DOWN) == handled);
+    CHECK(press(SKOLLA_GP_DPAD_UP) == handled);
+    CHECK(release(SKOLLA_GP_DPAD_UP) == handled);
+    CHECK(press(SKOLLA_GP_DPAD_DOWN) == handled);
     for (int i = 0; i < 40; ++i) {
         frame.render(ui); // 0.64 s
     }
-    CHECK(release(META_GP_DPAD_DOWN) == handled);
+    CHECK(release(SKOLLA_GP_DPAD_DOWN) == handled);
     CHECK(ui.focused_element_id() == "name");
 
     // B leaves a text field; otherwise "back" is the game's to decide.
-    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) != 0u);
-    CHECK(press(META_GP_EAST) == handled);
-    CHECK(release(META_GP_EAST) == handled);
-    CHECK((ui.input_state() & META_UI_TEXT_FOCUS) == 0u);
-    CHECK(press(META_GP_EAST) == 0u);
-    CHECK(release(META_GP_EAST) == 0u);
-    CHECK(press(META_GP_START) == 0u);
-    release(META_GP_START);
+    CHECK((ui.input_state() & SKOLLA_UI_TEXT_FOCUS) != 0u);
+    CHECK(press(SKOLLA_GP_EAST) == handled);
+    CHECK(release(SKOLLA_GP_EAST) == handled);
+    CHECK((ui.input_state() & SKOLLA_UI_TEXT_FOCUS) == 0u);
+    CHECK(press(SKOLLA_GP_EAST) == 0u);
+    CHECK(release(SKOLLA_GP_EAST) == 0u);
+    CHECK(press(SKOLLA_GP_START) == 0u);
+    release(SKOLLA_GP_START);
 
     // Clicking the menu's background keeps the menu; the D-pad returns to it.
     send(ui, make_mouse_move(300.0f, 300.0f));
-    send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS));
-    send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE));
-    CHECK(press(META_GP_DPAD_DOWN) == handled);
-    release(META_GP_DPAD_DOWN);
+    send(ui, make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_PRESS));
+    send(ui, make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_RELEASE));
+    CHECK(press(SKOLLA_GP_DPAD_DOWN) == handled);
+    release(SKOLLA_GP_DPAD_DOWN);
     CHECK(ui.focused_element_id() == "a");
 
     // Clicking the game world gives the gamepad back.
     send(ui, make_mouse_move(700.0f, 300.0f));
-    CHECK(send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_PRESS)) == 0u);
-    send(ui, make_mouse_button(META_MOUSE_PRIMARY, META_INPUT_ACTION_RELEASE));
-    CHECK((ui.input_state() & META_UI_NAV_FOCUS) == 0u);
-    CHECK(press(META_GP_DPAD_DOWN) == 0u);
-    CHECK(release(META_GP_DPAD_DOWN) == 0u);
+    CHECK(send(ui, make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_PRESS)) == 0u);
+    send(ui, make_mouse_button(SKOLLA_MOUSE_PRIMARY, SKOLLA_INPUT_ACTION_RELEASE));
+    CHECK((ui.input_state() & SKOLLA_UI_NAV_FOCUS) == 0u);
+    CHECK(press(SKOLLA_GP_DPAD_DOWN) == 0u);
+    CHECK(release(SKOLLA_GP_DPAD_DOWN) == 0u);
     CHECK(clicks == 1);
 }
 
 void test_focus_highlight_follows_the_input_device() {
-    meta::ui::UiSystem ui(800, 600, 1.0f);
+    skolla::ui::UiSystem ui(800, 600, 1.0f);
     CHECK(ui.load_document_rml(R"(
 <rml><head><style>
   body { display: block; width: 400px; height: 400px; background-color: #000000; }
@@ -1918,26 +1918,26 @@ void test_focus_highlight_follows_the_input_device() {
     const auto highlighted = [&] {
         frame.render(ui);
         return std::any_of(frame.vertices.begin(), frame.vertices.end(),
-                           [](const MetaUIVertex& v) { return v.rgba == 0xFF0000FFu; });
+                           [](const SkollaUIVertex& v) { return v.rgba == 0xFF0000FFu; });
     };
-    const auto tap_key = [&](MetaKeyCode key) {
-        send(ui, make_key(key, META_INPUT_ACTION_PRESS));
-        send(ui, make_key(key, META_INPUT_ACTION_RELEASE));
+    const auto tap_key = [&](SkollaKeyCode key) {
+        send(ui, make_key(key, SKOLLA_INPUT_ACTION_PRESS));
+        send(ui, make_key(key, SKOLLA_INPUT_ACTION_RELEASE));
     };
-    const auto tap_pad = [&](MetaGamepadButton button) {
-        send(ui, make_pad_button(button, META_INPUT_ACTION_PRESS));
-        send(ui, make_pad_button(button, META_INPUT_ACTION_RELEASE));
+    const auto tap_pad = [&](SkollaGamepadButton button) {
+        send(ui, make_pad_button(button, SKOLLA_INPUT_ACTION_PRESS));
+        send(ui, make_pad_button(button, SKOLLA_INPUT_ACTION_RELEASE));
     };
 
     // Keyboard or mouse in use: a menu opened from code shows no selection.
-    tap_key(META_KEY_ESCAPE);
+    tap_key(SKOLLA_KEY_ESCAPE);
     CHECK(ui.focus_element("a"));
     CHECK(!highlighted());
 
     // Enter shows it first, and only then activates it.
-    tap_key(META_KEY_ENTER);
+    tap_key(SKOLLA_KEY_ENTER);
     CHECK(highlighted() && clicks == 0);
-    tap_key(META_KEY_ENTER);
+    tap_key(SKOLLA_KEY_ENTER);
     CHECK(clicks == 1);
 
     // Moving the mouse removes the highlight.
@@ -1945,9 +1945,9 @@ void test_focus_highlight_follows_the_input_device() {
     CHECK(!highlighted());
 
     // The gamepad's first press shows it without moving; the next one moves.
-    tap_pad(META_GP_DPAD_DOWN);
+    tap_pad(SKOLLA_GP_DPAD_DOWN);
     CHECK(highlighted() && ui.focused_element_id() == "a");
-    tap_pad(META_GP_DPAD_DOWN);
+    tap_pad(SKOLLA_GP_DPAD_DOWN);
     CHECK(highlighted() && ui.focused_element_id() == "b");
 
     // While a gamepad is driving, a focus set from code is shown at once.
@@ -1958,10 +1958,10 @@ void test_focus_highlight_follows_the_input_device() {
 }
 
 void test_final_touches_camera_audio_timescale_tint_and_ui_bridge() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
 
     // 1) Camera state in snapshot
-    MetaCameraState cam{};
+    SkollaCameraState cam{};
     cam.px = 2.0f;
     cam.py = 18.0f;
     cam.pz = 12.0f;
@@ -1972,18 +1972,18 @@ void test_final_touches_camera_audio_timescale_tint_and_ui_bridge() {
     cam.fov_y_deg = 50.0f;
     cam.near_plane = 0.2f;
     cam.far_plane = 250.0f;
-    cam.flags = META_CAMERA_ACTIVE;
+    cam.flags = SKOLLA_CAMERA_ACTIVE;
     engine.set_camera(cam);
 
     // 2) Entity with tint_rgba
-    const entt::entity e = engine.create_entity(meta::math::TRS{{1.0f, 2.0f, 3.0f}}, 42u);
-    engine.registry().get<meta::Renderable>(e).tint_rgba = 0xFF3366FFu;
+    const entt::entity e = engine.create_entity(skolla::math::TRS{{1.0f, 2.0f, 3.0f}}, 42u);
+    engine.registry().get<skolla::Renderable>(e).tint_rgba = 0xFF3366FFu;
 
     // 3) Audio & host action commands
-    engine.play_audio(7u, 101u, META_AUDIO_BUS_MUSIC, META_AUDIO_PLAY_LOOP, 0.8f, 1.0f);
-    engine.control_audio(7u, META_AUDIO_PAUSE, 0.0f);
-    engine.set_audio_bus_volume(META_AUDIO_BUS_SFX, 0.65f, true);
-    engine.emit_host_action(META_HOST_ACTION_QUIT);
+    engine.play_audio(7u, 101u, SKOLLA_AUDIO_BUS_MUSIC, SKOLLA_AUDIO_PLAY_LOOP, 0.8f, 1.0f);
+    engine.control_audio(7u, SKOLLA_AUDIO_PAUSE, 0.0f);
+    engine.set_audio_bus_volume(SKOLLA_AUDIO_BUS_SFX, 0.65f, true);
+    engine.emit_host_action(SKOLLA_HOST_ACTION_QUIT);
 
     // 4) UI bubbling events + set_input_value / set_element_class / focus / blur
     engine.enable_ui(800, 600, 1.0f);
@@ -2004,10 +2004,10 @@ void test_final_touches_camera_audio_timescale_tint_and_ui_bridge() {
     CHECK(engine.get_ui_focused_element_id() == "btn");
 
     // Step once to lay out UI & drain durable commands
-    CHECK(engine.step(1.0f / 60.0f) == META_OK);
-    MetaFrameSnapshot snap{};
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
-    CHECK((snap.camera.flags & META_CAMERA_ACTIVE) != 0u);
+    CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
+    SkollaFrameSnapshot snap{};
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
+    CHECK((snap.camera.flags & SKOLLA_CAMERA_ACTIVE) != 0u);
     CHECK_NEAR(snap.camera.px, 2.0f, 1e-4f);
     CHECK_NEAR(snap.camera.py, 18.0f, 1e-4f);
     CHECK_NEAR(snap.camera.fov_y_deg, 50.0f, 1e-4f);
@@ -2017,79 +2017,79 @@ void test_final_touches_camera_audio_timescale_tint_and_ui_bridge() {
 
     bool saw_play = false, saw_ctrl = false, saw_bus = false, saw_quit = false;
     for (uint32_t i = 0; i < snap.command_count; ++i) {
-        const MetaCommand& c = snap.commands[i];
-        if (c.type == META_CMD_AUDIO_PLAY && c.handle_id == 7u && c.secondary_id == 101u) {
+        const SkollaCommand& c = snap.commands[i];
+        if (c.type == SKOLLA_CMD_AUDIO_PLAY && c.handle_id == 7u && c.secondary_id == 101u) {
             const uint32_t bus = c.payload >> 28u;
             const uint32_t pflags = (c.payload >> 24u) & 0xFu;
             const uint32_t pitch_pct = (c.payload >> 16u) & 0xFFu;
-            CHECK(bus == META_AUDIO_BUS_MUSIC);
-            CHECK((pflags & META_AUDIO_PLAY_LOOP) != 0u);
+            CHECK(bus == SKOLLA_AUDIO_BUS_MUSIC);
+            CHECK((pflags & SKOLLA_AUDIO_PLAY_LOOP) != 0u);
             CHECK(pitch_pct == 100u);
             saw_play = true;
-        } else if (c.type == META_CMD_AUDIO_CONTROL && c.handle_id == 7u &&
-                   c.secondary_id == META_AUDIO_PAUSE) {
+        } else if (c.type == SKOLLA_CMD_AUDIO_CONTROL && c.handle_id == 7u &&
+                   c.secondary_id == SKOLLA_AUDIO_PAUSE) {
             saw_ctrl = true;
-        } else if (c.type == META_CMD_AUDIO_BUS_VOLUME && c.handle_id == META_AUDIO_BUS_SFX &&
+        } else if (c.type == SKOLLA_CMD_AUDIO_BUS_VOLUME && c.handle_id == SKOLLA_AUDIO_BUS_SFX &&
                    c.secondary_id == 1u && c.payload == 650u) {
             saw_bus = true;
-        } else if (c.type == META_CMD_HOST_ACTION && c.handle_id == META_HOST_ACTION_QUIT) {
+        } else if (c.type == SKOLLA_CMD_HOST_ACTION && c.handle_id == SKOLLA_HOST_ACTION_QUIT) {
             saw_quit = true;
         }
     }
     CHECK(saw_play && saw_ctrl && saw_bus && saw_quit);
 
     // Click button and verify bubbling WasmUiEventCapture captures it
-    MetaInputEvent clicks[3]{};
-    clicks[0].device_type = META_INPUT_MOUSE;
-    clicks[0].action = META_INPUT_ACTION_MOVE;
+    SkollaInputEvent clicks[3]{};
+    clicks[0].device_type = SKOLLA_INPUT_MOUSE;
+    clicks[0].action = SKOLLA_INPUT_ACTION_MOVE;
     clicks[0].analog_x = 40.0f;
     clicks[0].analog_y = 25.0f;
-    clicks[1].device_type = META_INPUT_MOUSE;
-    clicks[1].action = META_INPUT_ACTION_PRESS;
-    clicks[1].code = META_MOUSE_PRIMARY;
-    clicks[2].device_type = META_INPUT_MOUSE;
-    clicks[2].action = META_INPUT_ACTION_RELEASE;
-    clicks[2].code = META_MOUSE_PRIMARY;
+    clicks[1].device_type = SKOLLA_INPUT_MOUSE;
+    clicks[1].action = SKOLLA_INPUT_ACTION_PRESS;
+    clicks[1].code = SKOLLA_MOUSE_PRIMARY;
+    clicks[2].device_type = SKOLLA_INPUT_MOUSE;
+    clicks[2].action = SKOLLA_INPUT_ACTION_RELEASE;
+    clicks[2].code = SKOLLA_MOUSE_PRIMARY;
 
-    std::vector<MetaInputEvent> click_vec(clicks, clicks + 3);
-    std::vector<MetaWasmUiEvent> ui_evs;
+    std::vector<SkollaInputEvent> click_vec(clicks, clicks + 3);
+    std::vector<SkollaWasmUiEvent> ui_evs;
     engine.ui_system()->process_inputs(click_vec);
     engine.ui_system()->drain_wasm_events(ui_evs);
     bool saw_btn_click = false;
     for (const auto& ev : ui_evs) {
-        if (ev.event_type == META_WASM_UI_EVENT_CLICK && std::string(ev.element_id) == "btn") {
+        if (ev.event_type == SKOLLA_WASM_UI_EVENT_CLICK && std::string(ev.element_id) == "btn") {
             saw_btn_click = true;
         }
     }
     CHECK(saw_btn_click);
 
     // 5) Pause time_scale = 0 freezes physics steps while engine still publishes snapshots
-    const entt::entity dyn = engine.create_entity(meta::math::TRS{{0.0f, 10.0f, 0.0f}}, 99u);
-    meta::RigidBody rb{};
-    rb.motion_type = meta::BodyMotionType::Dynamic;
-    meta::Collider col{};
+    const entt::entity dyn = engine.create_entity(skolla::math::TRS{{0.0f, 10.0f, 0.0f}}, 99u);
+    skolla::RigidBody rb{};
+    rb.motion_type = skolla::BodyMotionType::Dynamic;
+    skolla::Collider col{};
     CHECK(engine.add_rigid_body(dyn, rb, col));
     engine.set_time_scale(0.0f);
     const uint32_t phys_before = engine.stats().physics_steps;
     for (int i = 0; i < 10; ++i) {
-        CHECK(engine.step(1.0f / 60.0f) == META_OK);
+        CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
     }
     CHECK(engine.stats().physics_steps == phys_before);
-    CHECK(engine.swap_and_poll(&snap) == META_OK);
+    CHECK(engine.swap_and_poll(&snap) == SKOLLA_OK);
     CHECK_NEAR(snap.sim_time_scale, 0.0f, 1e-4f);
 
     engine.set_time_scale(1.0f);
     for (int i = 0; i < 5; ++i) {
-        CHECK(engine.step(1.0f / 60.0f) == META_OK);
+        CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
     }
     CHECK(engine.stats().physics_steps > phys_before);
 
     engine.blur_ui_focus();
-    CHECK((engine.ui_input_state() & META_UI_NAV_FOCUS) == 0u);
+    CHECK((engine.ui_input_state() & SKOLLA_UI_NAV_FOCUS) == 0u);
 }
 
 void test_wasm_ui_events_report_the_control() {
-    meta::MetaEngine engine(make_config());
+    skolla::SkollaEngine engine(make_config());
     engine.enable_ui(800, 600, 1.0f);
     const std::string rml = R"(<rml><head><style>
         body { margin: 0; width: 100%; height: 100%; }
@@ -2102,19 +2102,19 @@ void test_wasm_ui_events_report_the_control() {
         <input id="vol" type="range" min="0" max="100" value="50" />
     </body></rml>)";
     CHECK(engine.load_ui_document_rml(rml, "[test_owner]", true));
-    CHECK(engine.step(1.0f / 60.0f) == META_OK);
+    CHECK(engine.step(1.0f / 60.0f) == SKOLLA_OK);
 
     // A click on a label inside a button is a click on the button.
-    std::vector<MetaInputEvent> input(3);
-    input[0].device_type = META_INPUT_MOUSE;
-    input[0].action = META_INPUT_ACTION_MOVE;
+    std::vector<SkollaInputEvent> input(3);
+    input[0].device_type = SKOLLA_INPUT_MOUSE;
+    input[0].action = SKOLLA_INPUT_ACTION_MOVE;
     input[0].analog_x = 10.0f;
     input[0].analog_y = 10.0f;
-    input[1].device_type = META_INPUT_MOUSE;
-    input[1].action = META_INPUT_ACTION_PRESS;
-    input[2].device_type = META_INPUT_MOUSE;
-    input[2].action = META_INPUT_ACTION_RELEASE;
-    std::vector<MetaWasmUiEvent> events;
+    input[1].device_type = SKOLLA_INPUT_MOUSE;
+    input[1].action = SKOLLA_INPUT_ACTION_PRESS;
+    input[2].device_type = SKOLLA_INPUT_MOUSE;
+    input[2].action = SKOLLA_INPUT_ACTION_RELEASE;
+    std::vector<SkollaWasmUiEvent> events;
     engine.ui_system()->process_inputs(input);
     engine.ui_system()->drain_wasm_events(events);
     CHECK(events.size() == 1u);
@@ -2164,7 +2164,7 @@ int main() {
         {"final_touches_camera_audio_timescale_tint_and_ui_bridge",
          test_final_touches_camera_audio_timescale_tint_and_ui_bridge},
         {"wasm_ui_events_report_the_control", test_wasm_ui_events_report_the_control},
-#if META_HAS_THREADS
+#if SKOLLA_HAS_THREADS
         {"parallel_rig_evaluation_matches_serial", test_parallel_rig_evaluation_matches_serial},
         {"phase4_concurrent_multi_engine_and_sim_worker", test_phase4_concurrent_multi_engine_and_sim_worker},
 #endif

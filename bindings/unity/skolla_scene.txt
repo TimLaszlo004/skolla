@@ -1,5 +1,5 @@
 # Sample Interpreted-Mode scene for the Unity reference demo.
-# Copy this file to <UnityProject>/Assets/StreamingAssets/meta_scene.txt.
+# Copy this file to <UnityProject>/Assets/StreamingAssets/skolla_scene.txt.
 #
 # Demo asset names are "<kind> [width height depth]": floor/wall meshes are
 # built at that size, so keep it equal to 2x the box collider half-extents.

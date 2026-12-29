@@ -1,17 +1,17 @@
-// MetaGodotInputForwarder.cs (Godot 4.x C# binding)
+// SkollaGodotInputForwarder.cs (Godot 4.x C# binding)
 //
 // Translates Godot InputEvent records (keyboard USB-HID codes, UTF-32 text,
 // mouse move/button/scroll, multi-touch, gamepad buttons & sticks, and
-// viewport resize) into canonical MetaInputEvent batches.
+// viewport resize) into canonical SkollaInputEvent batches.
 
 using System.Collections.Generic;
 using Godot;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public sealed class MetaGodotInputForwarder
+    public sealed class SkollaGodotInputForwarder
     {
-        private readonly List<MetaInputEvent> _events = new(64);
+        private readonly List<SkollaInputEvent> _events = new(64);
         private readonly Dictionary<int, Vector2> _leftStick = new();
         private readonly Dictionary<int, Vector2> _rightStick = new();
         private readonly HashSet<uint> _heldKeys = new();
@@ -19,7 +19,7 @@ namespace MetaEngine
         private readonly HashSet<(int pad, uint button)> _heldPadButtons = new();
         private Vector2I _sentViewport;
 
-        public List<MetaInputEvent> DrainEvents(Viewport viewport)
+        public List<SkollaInputEvent> DrainEvents(Viewport viewport)
         {
             if (viewport != null)
             {
@@ -28,9 +28,9 @@ namespace MetaEngine
                 if (size.X > 0 && size.Y > 0 && size != _sentViewport)
                 {
                     _sentViewport = size;
-                    _events.Add(new MetaInputEvent
+                    _events.Add(new SkollaInputEvent
                     {
-                        device_type = MetaInputDevice.Viewport,
+                        device_type = SkollaInputDevice.Viewport,
                         analog_x = size.X,
                         analog_y = size.Y,
                     });
@@ -49,29 +49,29 @@ namespace MetaEngine
         {
             foreach (uint hid in _heldKeys)
             {
-                Release(MetaInputDevice.Keyboard, hid);
+                Release(SkollaInputDevice.Keyboard, hid);
             }
             _heldKeys.Clear();
             foreach (uint button in _heldButtons)
             {
-                Release(MetaInputDevice.Mouse, button);
+                Release(SkollaInputDevice.Mouse, button);
             }
             _heldButtons.Clear();
             foreach (var (pad, button) in _heldPadButtons)
             {
-                Release(MetaInputDevice.Gamepad, button, (uint)pad);
+                Release(SkollaInputDevice.Gamepad, button, (uint)pad);
             }
             _heldPadButtons.Clear();
-            CentreSticks(_leftStick, MetaGamepadAxis.LeftStick);
-            CentreSticks(_rightStick, MetaGamepadAxis.RightStick);
+            CentreSticks(_leftStick, SkollaGamepadAxis.LeftStick);
+            CentreSticks(_rightStick, SkollaGamepadAxis.RightStick);
         }
 
         private void Release(uint device, uint code, uint instance = 0u) =>
-            _events.Add(new MetaInputEvent
+            _events.Add(new SkollaInputEvent
             {
                 device_type = device,
                 code = code,
-                action = MetaInputAction.Release,
+                action = SkollaInputAction.Release,
                 device_instance_id = instance,
             });
 
@@ -80,11 +80,11 @@ namespace MetaEngine
             foreach (var (pad, value) in sticks)
             {
                 if (value == Vector2.Zero) continue;
-                _events.Add(new MetaInputEvent
+                _events.Add(new SkollaInputEvent
                 {
-                    device_type = MetaInputDevice.Gamepad,
+                    device_type = SkollaInputDevice.Gamepad,
                     code = axis,
-                    action = MetaInputAction.Move,
+                    action = SkollaInputAction.Move,
                     device_instance_id = (uint)pad,
                 });
             }
@@ -113,11 +113,11 @@ namespace MetaEngine
                         if (key.Pressed) _heldKeys.Add(hid);
                         else _heldKeys.Remove(hid);
                         uint action = key.Pressed
-                            ? (key.Echo ? MetaInputAction.Repeat : MetaInputAction.Press)
-                            : MetaInputAction.Release;
-                        _events.Add(new MetaInputEvent
+                            ? (key.Echo ? SkollaInputAction.Repeat : SkollaInputAction.Press)
+                            : SkollaInputAction.Release;
+                        _events.Add(new SkollaInputEvent
                         {
-                            device_type = MetaInputDevice.Keyboard,
+                            device_type = SkollaInputDevice.Keyboard,
                             code = hid,
                             action = action,
                             modifiers = mods,
@@ -125,11 +125,11 @@ namespace MetaEngine
                     }
                     if (key.Pressed && key.Unicode >= 32 && key.Unicode != 127)
                     {
-                        _events.Add(new MetaInputEvent
+                        _events.Add(new SkollaInputEvent
                         {
-                            device_type = MetaInputDevice.Text,
+                            device_type = SkollaInputDevice.Text,
                             code = (uint)key.Unicode,
-                            action = MetaInputAction.Press,
+                            action = SkollaInputAction.Press,
                             modifiers = mods,
                         });
                     }
@@ -140,11 +140,11 @@ namespace MetaEngine
                 {
                     if (Input.MouseMode == Input.MouseModeEnum.Captured)
                     {
-                        _events.Add(new MetaInputEvent
+                        _events.Add(new SkollaInputEvent
                         {
-                            device_type = MetaInputDevice.Mouse,
-                            code = MetaMouseMotion.Relative,
-                            action = MetaInputAction.Move,
+                            device_type = SkollaInputDevice.Mouse,
+                            code = SkollaMouseMotion.Relative,
+                            action = SkollaInputAction.Move,
                             analog_x = mm.Relative.X,
                             analog_y = mm.Relative.Y,
                             modifiers = mods,
@@ -152,11 +152,11 @@ namespace MetaEngine
                     }
                     else
                     {
-                        _events.Add(new MetaInputEvent
+                        _events.Add(new SkollaInputEvent
                         {
-                            device_type = MetaInputDevice.Mouse,
-                            code = MetaMouseMotion.Absolute,
-                            action = MetaInputAction.Move,
+                            device_type = SkollaInputDevice.Mouse,
+                            code = SkollaMouseMotion.Absolute,
+                            action = SkollaInputAction.Move,
                             analog_x = mm.Position.X,
                             analog_y = mm.Position.Y,
                             modifiers = mods,
@@ -176,11 +176,11 @@ namespace MetaEngine
                                  : mb.ButtonIndex == MouseButton.WheelRight ? factor : 0f;
                         float sy = mb.ButtonIndex == MouseButton.WheelUp ? -factor
                                  : mb.ButtonIndex == MouseButton.WheelDown ? factor : 0f;
-                        _events.Add(new MetaInputEvent
+                        _events.Add(new SkollaInputEvent
                         {
-                            device_type = MetaInputDevice.Mouse,
+                            device_type = SkollaInputDevice.Mouse,
                             code = 0u,
-                            action = MetaInputAction.Scroll,
+                            action = SkollaInputAction.Scroll,
                             analog_x = sx,
                             analog_y = sy,
                             modifiers = mods,
@@ -202,20 +202,20 @@ namespace MetaEngine
                         if (mb.Pressed) _heldButtons.Add(btn);
                         else _heldButtons.Remove(btn);
                         // Sync cursor position before button press/release
-                        _events.Add(new MetaInputEvent
+                        _events.Add(new SkollaInputEvent
                         {
-                            device_type = MetaInputDevice.Mouse,
-                            code = MetaMouseMotion.Absolute,
-                            action = MetaInputAction.Move,
+                            device_type = SkollaInputDevice.Mouse,
+                            code = SkollaMouseMotion.Absolute,
+                            action = SkollaInputAction.Move,
                             analog_x = mb.Position.X,
                             analog_y = mb.Position.Y,
                             modifiers = mods,
                         });
-                        _events.Add(new MetaInputEvent
+                        _events.Add(new SkollaInputEvent
                         {
-                            device_type = MetaInputDevice.Mouse,
+                            device_type = SkollaInputDevice.Mouse,
                             code = btn,
-                            action = mb.Pressed ? MetaInputAction.Press : MetaInputAction.Release,
+                            action = mb.Pressed ? SkollaInputAction.Press : SkollaInputAction.Release,
                             modifiers = mods,
                         });
                     }
@@ -223,11 +223,11 @@ namespace MetaEngine
                 }
 
                 case InputEventScreenTouch st:
-                    _events.Add(new MetaInputEvent
+                    _events.Add(new SkollaInputEvent
                     {
-                        device_type = MetaInputDevice.Touch,
+                        device_type = SkollaInputDevice.Touch,
                         code = 0u,
-                        action = st.Pressed ? MetaInputAction.Press : MetaInputAction.Release,
+                        action = st.Pressed ? SkollaInputAction.Press : SkollaInputAction.Release,
                         analog_x = st.Position.X,
                         analog_y = st.Position.Y,
                         device_instance_id = (uint)st.Index,
@@ -235,11 +235,11 @@ namespace MetaEngine
                     break;
 
                 case InputEventScreenDrag sd:
-                    _events.Add(new MetaInputEvent
+                    _events.Add(new SkollaInputEvent
                     {
-                        device_type = MetaInputDevice.Touch,
+                        device_type = SkollaInputDevice.Touch,
                         code = 0u,
-                        action = MetaInputAction.Move,
+                        action = SkollaInputAction.Move,
                         analog_x = sd.Position.X,
                         analog_y = sd.Position.Y,
                         device_instance_id = (uint)sd.Index,
@@ -253,11 +253,11 @@ namespace MetaEngine
                     {
                         if (jb.Pressed) _heldPadButtons.Add((jb.Device, gp));
                         else _heldPadButtons.Remove((jb.Device, gp));
-                        _events.Add(new MetaInputEvent
+                        _events.Add(new SkollaInputEvent
                         {
-                            device_type = MetaInputDevice.Gamepad,
+                            device_type = SkollaInputDevice.Gamepad,
                             code = gp,
-                            action = jb.Pressed ? MetaInputAction.Press : MetaInputAction.Release,
+                            action = jb.Pressed ? SkollaInputAction.Press : SkollaInputAction.Release,
                             device_instance_id = (uint)jb.Device,
                         });
                     }
@@ -276,11 +276,11 @@ namespace MetaEngine
                             if (jm.Axis == JoyAxis.LeftX) s.X = jm.AxisValue;
                             else s.Y = -jm.AxisValue; // canonical Y is up-positive
                             _leftStick[dev] = s;
-                            _events.Add(new MetaInputEvent
+                            _events.Add(new SkollaInputEvent
                             {
-                                device_type = MetaInputDevice.Gamepad,
-                                code = MetaGamepadAxis.LeftStick,
-                                action = MetaInputAction.Move,
+                                device_type = SkollaInputDevice.Gamepad,
+                                code = SkollaGamepadAxis.LeftStick,
+                                action = SkollaInputAction.Move,
                                 analog_x = s.X,
                                 analog_y = s.Y,
                                 device_instance_id = (uint)dev,
@@ -294,11 +294,11 @@ namespace MetaEngine
                             if (jm.Axis == JoyAxis.RightX) s.X = jm.AxisValue;
                             else s.Y = -jm.AxisValue;
                             _rightStick[dev] = s;
-                            _events.Add(new MetaInputEvent
+                            _events.Add(new SkollaInputEvent
                             {
-                                device_type = MetaInputDevice.Gamepad,
-                                code = MetaGamepadAxis.RightStick,
-                                action = MetaInputAction.Move,
+                                device_type = SkollaInputDevice.Gamepad,
+                                code = SkollaGamepadAxis.RightStick,
+                                action = SkollaInputAction.Move,
                                 analog_x = s.X,
                                 analog_y = s.Y,
                                 device_instance_id = (uint)dev,
@@ -306,21 +306,21 @@ namespace MetaEngine
                             break;
                         }
                         case JoyAxis.TriggerLeft:
-                            _events.Add(new MetaInputEvent
+                            _events.Add(new SkollaInputEvent
                             {
-                                device_type = MetaInputDevice.Gamepad,
-                                code = MetaGamepadAxis.LeftTrigger,
-                                action = MetaInputAction.Move,
+                                device_type = SkollaInputDevice.Gamepad,
+                                code = SkollaGamepadAxis.LeftTrigger,
+                                action = SkollaInputAction.Move,
                                 analog_x = Mathf.Clamp(jm.AxisValue, 0f, 1f),
                                 device_instance_id = (uint)dev,
                             });
                             break;
                         case JoyAxis.TriggerRight:
-                            _events.Add(new MetaInputEvent
+                            _events.Add(new SkollaInputEvent
                             {
-                                device_type = MetaInputDevice.Gamepad,
-                                code = MetaGamepadAxis.RightTrigger,
-                                action = MetaInputAction.Move,
+                                device_type = SkollaInputDevice.Gamepad,
+                                code = SkollaGamepadAxis.RightTrigger,
+                                action = SkollaInputAction.Move,
                                 analog_x = Mathf.Clamp(jm.AxisValue, 0f, 1f),
                                 device_instance_id = (uint)dev,
                             });
@@ -335,10 +335,10 @@ namespace MetaEngine
         {
             if (ev is not InputEventWithModifiers m) return 0u;
             uint mods = 0u;
-            if (m.ShiftPressed) mods |= MetaInputModifier.Shift;
-            if (m.CtrlPressed) mods |= MetaInputModifier.Ctrl;
-            if (m.AltPressed) mods |= MetaInputModifier.Alt;
-            if (m.MetaPressed) mods |= MetaInputModifier.Meta;
+            if (m.ShiftPressed) mods |= SkollaInputModifier.Shift;
+            if (m.CtrlPressed) mods |= SkollaInputModifier.Ctrl;
+            if (m.AltPressed) mods |= SkollaInputModifier.Alt;
+            if (m.SkollaPressed) mods |= SkollaInputModifier.Skolla;
             return mods;
         }
 
@@ -404,7 +404,7 @@ namespace MetaEngine
                 Key.Ctrl => 224u,
                 Key.Shift => 225u,
                 Key.Alt => 226u,
-                Key.Meta => 227u,
+                Key.Skolla => 227u,
                 _ => 0u,
             };
         }

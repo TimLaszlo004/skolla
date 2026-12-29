@@ -1,7 +1,7 @@
-// MetaUIRenderer.cs
+// SkollaUIRenderer.cs
 //
 // Draws the engine's UI overlay (RmlUi geometry in the frame snapshot) with one
-// mesh: a submesh and a scissor rectangle per draw command. MetaUIVertex maps
+// mesh: a submesh and a scissor rectangle per draw command. SkollaUIVertex maps
 // onto Unity vertex attributes as is, so vertices and indices are uploaded
 // straight from engine memory.
 
@@ -13,9 +13,9 @@ using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using UnityEngine.Rendering;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public sealed class MetaUIRenderer : IDisposable
+    public sealed class SkollaUIRenderer : IDisposable
     {
         private static readonly int s_mainTex = Shader.PropertyToID("_MainTex");
         private static readonly int s_toLinear = Shader.PropertyToID("_ToLinear");
@@ -30,14 +30,14 @@ namespace MetaEngine
         private const MeshUpdateFlags kNoChecks = MeshUpdateFlags.DontValidateIndices |
             MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontNotifyMeshUsers;
 
-        private readonly MetaHost _host;
+        private readonly SkollaHost _host;
         private readonly string _projectRoot;
         private readonly Material _material;
         private readonly Mesh _mesh;
-        private readonly CommandBuffer _commands = new CommandBuffer { name = "MetaUI" };
+        private readonly CommandBuffer _commands = new CommandBuffer { name = "SkollaUI" };
         private readonly MaterialPropertyBlock _properties = new MaterialPropertyBlock();
         private readonly Dictionary<uint, Texture2D> _textures = new Dictionary<uint, Texture2D>();
-        private readonly List<MetaUIDrawCommand> _draws = new List<MetaUIDrawCommand>();
+        private readonly List<SkollaUIDrawCommand> _draws = new List<SkollaUIDrawCommand>();
         private readonly List<SubMeshDescriptor> _subMeshes = new List<SubMeshDescriptor>();
 
         public int DrawCount => _draws.Count;
@@ -49,17 +49,17 @@ namespace MetaEngine
         public bool? TargetIsLinear { get; set; }
 
         /// <summary>Create before the host's first Frame() so no texture is missed.</summary>
-        public MetaUIRenderer(MetaHost host, string projectRoot)
+        public SkollaUIRenderer(SkollaHost host, string projectRoot)
         {
             _host = host;
             _projectRoot = projectRoot;
-            var shader = Resources.Load<Shader>("MetaUI");
+            var shader = Resources.Load<Shader>("SkollaUI");
             if (shader == null)
             {
-                Debug.LogError("MetaUIRenderer: Resources/MetaUI.shader is missing");
+                Debug.LogError("SkollaUIRenderer: Resources/SkollaUI.shader is missing");
             }
             _material = new Material(shader != null ? shader : Shader.Find("Sprites/Default"));
-            _mesh = new Mesh { name = "MetaUI" };
+            _mesh = new Mesh { name = "SkollaUI" };
             _mesh.MarkDynamic();
             _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 1e6f);
 
@@ -86,7 +86,7 @@ namespace MetaEngine
         }
 
         /// <summary>Copies the snapshot's UI geometry. Call after the host's Frame().</summary>
-        public unsafe void Upload(ref MetaFrameSnapshot snapshot)
+        public unsafe void Upload(ref SkollaFrameSnapshot snapshot)
         {
             _draws.Clear();
             int vertexCount = (int)snapshot.ui_vertex_count;
@@ -95,7 +95,7 @@ namespace MetaEngine
             {
                 return;
             }
-            var vertices = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<MetaUIVertex>(
+            var vertices = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<SkollaUIVertex>(
                 snapshot.ui_vertices, vertexCount, Allocator.None);
             var indices = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<uint>(
                 snapshot.ui_indices, indexCount, Allocator.None);
@@ -115,7 +115,7 @@ namespace MetaEngine
             int count = (int)snapshot.ui_command_count;
             for (int i = 0; i < count; ++i)
             {
-                MetaUIDrawCommand draw = snapshot.ui_commands[i];
+                SkollaUIDrawCommand draw = snapshot.ui_commands[i];
                 _subMeshes.Add(new SubMeshDescriptor((int)draw.index_offset, (int)draw.index_count));
                 _draws.Add(draw);
             }
@@ -153,7 +153,7 @@ namespace MetaEngine
                 Matrix4x4.Ortho(0f, width, height, 0f, -1f, 1f));
             for (int i = 0; i < _draws.Count; ++i)
             {
-                MetaUIDrawCommand draw = _draws[i];
+                SkollaUIDrawCommand draw = _draws[i];
                 Texture texture = Texture2D.whiteTexture;
                 if (draw.texture_id != 0 && _textures.TryGetValue(draw.texture_id, out Texture2D found))
                 {
@@ -176,7 +176,7 @@ namespace MetaEngine
             Graphics.ExecuteCommandBuffer(_commands);
         }
 
-        private void CreateTexture(MetaUITexture source)
+        private void CreateTexture(SkollaUITexture source)
         {
             // Engine rows are top to bottom and UV v=0 is the top row, which is
             // exactly Unity's raw layout. Sampled raw (linear: true): the shader
@@ -191,7 +191,7 @@ namespace MetaEngine
             SetTexture(source.id, texture);
         }
 
-        private void LoadImage(MetaAsset asset)
+        private void LoadImage(SkollaAsset asset)
         {
             string extension = Path.GetExtension(asset.name).ToLowerInvariant();
             if (extension != ".png" && extension != ".bmp" && extension != ".jpg")
@@ -202,7 +202,7 @@ namespace MetaEngine
             var decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
             if (!File.Exists(path) || !ImageConversion.LoadImage(decoded, File.ReadAllBytes(path)))
             {
-                Debug.LogWarning($"MetaUIRenderer: cannot load UI image '{path}'");
+                Debug.LogWarning($"SkollaUIRenderer: cannot load UI image '{path}'");
                 UnityEngine.Object.Destroy(decoded);
                 return;
             }

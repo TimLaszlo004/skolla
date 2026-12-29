@@ -55,7 +55,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
 
-    println!("meta serve: http://{host}:{port}/  (root: {})", root.display());
+    println!("skolla serve: http://{host}:{port}/  (root: {})", root.display());
     println!("press Ctrl-C to stop");
 
     for stream in listener.incoming() {
@@ -176,7 +176,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn listing_html(root: &Path, dir: &Path, rel: &Path) -> String {
-    let title = std::fs::read_to_string(root.join("meta_package.json"))
+    let title = std::fs::read_to_string(root.join("skolla_package.json"))
         .ok()
         .and_then(|j| {
             let m = "\"title\"";
@@ -188,8 +188,8 @@ fn listing_html(root: &Path, dir: &Path, rel: &Path) -> String {
         });
 
     let mut html = String::new();
-    html.push_str("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>");
-    html.push_str(&escape(title.as_deref().unwrap_or("meta serve")));
+    html.push_str("<!DOCTYPE html><html><head><skolla charset=\"utf-8\"><title>");
+    html.push_str(&escape(title.as_deref().unwrap_or("skolla serve")));
     html.push_str("</title></head><body><h1>");
     html.push_str(&escape(title.as_deref().unwrap_or("Index")));
     html.push_str("</h1><h2>/");
@@ -213,7 +213,7 @@ fn listing_html(root: &Path, dir: &Path, rel: &Path) -> String {
         html.push_str(&escape(&href));
         html.push_str("</a></li>");
     }
-    html.push_str("</ul><hr><small>served by meta-cli</small></body></html>");
+    html.push_str("</ul><hr><small>served by skolla-cli</small></body></html>");
     html
 }
 

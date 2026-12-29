@@ -1,12 +1,12 @@
 [package]
-name = "meta-cli"
+name = "skolla-cli"
 version = "0.1.0"
 edition = "2021"
-description = "Developer CLI for Meta-Engine game packages: scaffold, validate, build and serve scene manifests, RML UI and wasm32 gameplay systems"
+description = "Developer CLI for Skolla game packages: scaffold, validate, build and serve scene manifests, RML UI and wasm32 gameplay systems"
 license = "MIT"
 
 [[bin]]
-name = "meta"
+name = "skolla"
 path = "src/main.rs"
 
 [dependencies]

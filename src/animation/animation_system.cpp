@@ -36,7 +36,7 @@
 #include "core/log.h"
 #include "core/worker_pool.h"
 
-namespace meta::animation {
+namespace skolla::animation {
 
 namespace {
 
@@ -253,7 +253,7 @@ bool read_joint_order(const CheckedReadStream& stream, int num_joints,
     return true;
 }
 
-ozz::math::Float4x4 meta_to_ozz_mat4(const MetaBoneMatrix& m) noexcept {
+ozz::math::Float4x4 skolla_to_ozz_mat4(const SkollaBoneMatrix& m) noexcept {
     ozz::math::Float4x4 out;
     out.cols[0] = ozz::math::simd_float4::LoadPtr(&m.m[0]);
     out.cols[1] = ozz::math::simd_float4::LoadPtr(&m.m[4]);
@@ -262,7 +262,7 @@ ozz::math::Float4x4 meta_to_ozz_mat4(const MetaBoneMatrix& m) noexcept {
     return out;
 }
 
-void ozz_to_meta_mat4(const ozz::math::Float4x4& in, MetaBoneMatrix& out) noexcept {
+void ozz_to_meta_mat4(const ozz::math::Float4x4& in, SkollaBoneMatrix& out) noexcept {
     ozz::math::StorePtr(in.cols[0], &out.m[0]);
     ozz::math::StorePtr(in.cols[1], &out.m[4]);
     ozz::math::StorePtr(in.cols[2], &out.m[8]);
@@ -311,7 +311,7 @@ float compute_playback_ratio(float time, float duration, bool loop) noexcept {
     return std::clamp(t / duration, 0.0f, 1.0f);
 }
 
-bool is_finite_mat4(const MetaBoneMatrix& m) noexcept {
+bool is_finite_mat4(const SkollaBoneMatrix& m) noexcept {
     for (float v : m.m) {
         if (!std::isfinite(v)) {
             return false;
@@ -381,7 +381,7 @@ struct AnimationSystem::Impl {
     std::vector<Scratch>        scratch;
     std::shared_ptr<WorkerPool> pool;
     bool                        pool_requested{false};
-    MetaBoneMatrix*             output{nullptr};
+    SkollaBoneMatrix*             output{nullptr};
 
     AnimationStats stats{};
 
@@ -409,7 +409,7 @@ struct AnimationSystem::Impl {
                                const std::vector<ozz::math::Float4x4>* custom_inv_binds,
                                std::vector<uint16_t> ozz_to_authoring) {
         if (!skel || skel->num_joints() <= 0) {
-            META_LOG_ERROR("animation: cannot register empty or null skeleton");
+            SKOLLA_LOG_ERROR("animation: cannot register empty or null skeleton");
             return 0u;
         }
         const size_t n = static_cast<size_t>(skel->num_joints());
@@ -417,7 +417,7 @@ struct AnimationSystem::Impl {
         if (custom_inv_binds != nullptr && custom_inv_binds->size() == n) {
             entry.inverse_bind_matrices = *custom_inv_binds;
         } else if (!compute_rest_inverse_binds(*skel, entry.inverse_bind_matrices)) {
-            META_LOG_ERROR("animation: failed to compute rest-pose inverse bind matrices");
+            SKOLLA_LOG_ERROR("animation: failed to compute rest-pose inverse bind matrices");
             return 0u;
         }
 
@@ -442,7 +442,7 @@ struct AnimationSystem::Impl {
 
     uint32_t register_animation(ozz::unique_ptr<ozz::animation::Animation> anim, bool ozz_ordered) {
         if (!anim || anim->num_tracks() <= 0) {
-            META_LOG_ERROR("animation: cannot register empty or null animation clip");
+            SKOLLA_LOG_ERROR("animation: cannot register empty or null animation clip");
             return 0u;
         }
         LoadedAnimation entry;
@@ -459,12 +459,12 @@ struct AnimationSystem::Impl {
                (a.ozz_ordered || s.ozz_to_authoring.empty());
     }
 
-    static bool evaluate(const Rig& rig, Scratch& scratch, MetaBoneMatrix* out) noexcept;
+    static bool evaluate(const Rig& rig, Scratch& scratch, SkollaBoneMatrix* out) noexcept;
     static void evaluate_task(void* context, uint32_t index, uint32_t thread_index) noexcept;
 };
 
 bool AnimationSystem::Impl::evaluate(const Rig& rig, Scratch& scratch,
-                                     MetaBoneMatrix* out) noexcept {
+                                     SkollaBoneMatrix* out) noexcept {
     const ozz::animation::Skeleton& skeleton = *rig.skeleton->skeleton;
     const size_t num_joints = static_cast<size_t>(skeleton.num_joints());
     const size_t num_soa = static_cast<size_t>(skeleton.num_soa_joints());
@@ -534,7 +534,7 @@ void AnimationSystem::Impl::evaluate_task(void* context, uint32_t index,
                                           uint32_t thread_index) noexcept {
     Impl& self = *static_cast<Impl*>(context);
     const Rig& rig = self.rigs[index];
-    MetaBoneMatrix* out = self.output + rig.offset;
+    SkollaBoneMatrix* out = self.output + rig.offset;
     if (!evaluate(rig, self.scratch[thread_index], out)) {
         // Cannot happen with validated inputs; never leave stale matrices.
         for (size_t i = 0; i < rig.skeleton->bones.size(); ++i) {
@@ -549,52 +549,52 @@ AnimationSystem::~AnimationSystem() = default;
 uint32_t AnimationSystem::load_skeleton_file(const std::string& path) {
     std::vector<uint8_t> bytes;
     if (!read_file_bytes(path, bytes)) {
-        META_LOG_ERROR("animation: failed to read skeleton file '%s'", path.c_str());
+        SKOLLA_LOG_ERROR("animation: failed to read skeleton file '%s'", path.c_str());
         return 0u;
     }
     const uint32_t id = load_skeleton_memory(bytes.data(), bytes.size());
     if (id == 0u) {
-        META_LOG_ERROR("animation: invalid .ozz skeleton archive '%s'", path.c_str());
+        SKOLLA_LOG_ERROR("animation: invalid .ozz skeleton archive '%s'", path.c_str());
     }
     return id;
 }
 
 uint32_t AnimationSystem::load_skeleton_memory(const uint8_t* data, size_t size) {
     if (data == nullptr || size == 0u || size > kMaxArchiveBytes) {
-        META_LOG_ERROR("animation: empty or oversized skeleton archive buffer");
+        SKOLLA_LOG_ERROR("animation: empty or oversized skeleton archive buffer");
         return 0u;
     }
     CheckedReadStream stream(data, size);
     ozz::io::IArchive archive(&stream);
     if (!archive.TestTag<ozz::animation::Skeleton>()) {
-        META_LOG_ERROR("animation: buffer does not contain a valid ozz Skeleton tag");
+        SKOLLA_LOG_ERROR("animation: buffer does not contain a valid ozz Skeleton tag");
         return 0u;
     }
     if (!plausible_skeleton_archive(stream, archive)) {
-        META_LOG_ERROR("animation: truncated, corrupt, or unsupported skeleton archive");
+        SKOLLA_LOG_ERROR("animation: truncated, corrupt, or unsupported skeleton archive");
         return 0u;
     }
     auto skel = ozz::make_unique<ozz::animation::Skeleton>();
     archive >> *skel;
     if (stream.truncated() || skel->num_joints() <= 0) {
-        META_LOG_ERROR("animation: truncated or empty skeleton archive");
+        SKOLLA_LOG_ERROR("animation: truncated or empty skeleton archive");
         return 0u;
     }
     // LocalToModelJob relies on parents preceding their children.
     for (int i = 0; i < skel->num_joints(); ++i) {
         const int parent = skel->joint_parents()[static_cast<size_t>(i)];
         if (parent != ozz::animation::Skeleton::kNoParent && (parent < 0 || parent >= i)) {
-            META_LOG_ERROR("animation: corrupt joint hierarchy in skeleton archive");
+            SKOLLA_LOG_ERROR("animation: corrupt joint hierarchy in skeleton archive");
             return 0u;
         }
     }
     if (!valid_rest_poses(*skel)) {
-        META_LOG_ERROR("animation: corrupt rest pose in skeleton archive");
+        SKOLLA_LOG_ERROR("animation: corrupt rest pose in skeleton archive");
         return 0u;
     }
     std::vector<uint16_t> order;
     if (!read_joint_order(stream, skel->num_joints(), order)) {
-        META_LOG_ERROR("animation: corrupt joint order block in skeleton archive");
+        SKOLLA_LOG_ERROR("animation: corrupt joint order block in skeleton archive");
         return 0u;
     }
     return impl_->register_skeleton(std::move(skel), nullptr, std::move(order));
@@ -602,17 +602,17 @@ uint32_t AnimationSystem::load_skeleton_memory(const uint8_t* data, size_t size)
 
 uint32_t AnimationSystem::create_skeleton(const SkeletonDesc& desc) {
     if (desc.joints.empty()) {
-        META_LOG_ERROR("animation: SkeletonDesc has no joints");
+        SKOLLA_LOG_ERROR("animation: SkeletonDesc has no joints");
         return 0u;
     }
     const size_t n = desc.joints.size();
     if (n > static_cast<size_t>(ozz::animation::Skeleton::kMaxJoints)) {
-        META_LOG_ERROR("animation: skeleton joint count %zu exceeds ozz max (%d)",
+        SKOLLA_LOG_ERROR("animation: skeleton joint count %zu exceeds ozz max (%d)",
                        n, ozz::animation::Skeleton::kMaxJoints);
         return 0u;
     }
     if (!desc.inverse_bind_matrices.empty() && desc.inverse_bind_matrices.size() != n) {
-        META_LOG_ERROR("animation: inverse_bind_matrices size (%zu) != joint count (%zu)",
+        SKOLLA_LOG_ERROR("animation: inverse_bind_matrices size (%zu) != joint count (%zu)",
                        desc.inverse_bind_matrices.size(), n);
         return 0u;
     }
@@ -622,12 +622,12 @@ uint32_t AnimationSystem::create_skeleton(const SkeletonDesc& desc) {
     std::vector<size_t> roots;
     for (size_t i = 0; i < n; ++i) {
         if (!math::is_finite(desc.joints[i].rest_pose)) {
-            META_LOG_ERROR("animation: non-finite rest_pose on joint %zu", i);
+            SKOLLA_LOG_ERROR("animation: non-finite rest_pose on joint %zu", i);
             return 0u;
         }
         const int32_t p = desc.joints[i].parent_index;
         if (p < -1 || p >= static_cast<int32_t>(n) || p == static_cast<int32_t>(i)) {
-            META_LOG_ERROR("animation: invalid parent_index %d on joint %zu", p, i);
+            SKOLLA_LOG_ERROR("animation: invalid parent_index %d on joint %zu", p, i);
             return 0u;
         }
         if (p < 0) {
@@ -637,7 +637,7 @@ uint32_t AnimationSystem::create_skeleton(const SkeletonDesc& desc) {
         }
     }
     if (roots.empty()) {
-        META_LOG_ERROR("animation: skeleton has no root joints (cycle detected)");
+        SKOLLA_LOG_ERROR("animation: skeleton has no root joints (cycle detected)");
         return 0u;
     }
 
@@ -678,19 +678,19 @@ uint32_t AnimationSystem::create_skeleton(const SkeletonDesc& desc) {
     raw_skel.roots.resize(roots.size());
     for (size_t r = 0; r < roots.size(); ++r) {
         if (!build_joint(build_joint, roots[r], raw_skel.roots[r])) {
-            META_LOG_ERROR("animation: cycle detected while building skeleton hierarchy");
+            SKOLLA_LOG_ERROR("animation: cycle detected while building skeleton hierarchy");
             return 0u;
         }
     }
     if (ozz_to_desc.size() != n || !raw_skel.Validate()) {
-        META_LOG_ERROR("animation: skeleton hierarchy is disconnected or invalid");
+        SKOLLA_LOG_ERROR("animation: skeleton hierarchy is disconnected or invalid");
         return 0u;
     }
 
     ozz::animation::offline::SkeletonBuilder builder;
     ozz::unique_ptr<ozz::animation::Skeleton> runtime_skel = builder(raw_skel);
     if (!runtime_skel || runtime_skel->num_joints() != static_cast<int>(n)) {
-        META_LOG_ERROR("animation: ozz SkeletonBuilder failed");
+        SKOLLA_LOG_ERROR("animation: ozz SkeletonBuilder failed");
         return 0u;
     }
 
@@ -703,13 +703,13 @@ uint32_t AnimationSystem::create_skeleton(const SkeletonDesc& desc) {
     if (!desc.inverse_bind_matrices.empty()) {
         custom_inv_binds.resize(n);
         for (size_t ozz_idx = 0; ozz_idx < n; ++ozz_idx) {
-            const MetaBoneMatrix& m = desc.inverse_bind_matrices[ozz_to_desc[ozz_idx]];
+            const SkollaBoneMatrix& m = desc.inverse_bind_matrices[ozz_to_desc[ozz_idx]];
             if (!is_finite_mat4(m)) {
-                META_LOG_ERROR("animation: non-finite inverse_bind_matrix at joint %zu",
+                SKOLLA_LOG_ERROR("animation: non-finite inverse_bind_matrix at joint %zu",
                                ozz_to_desc[ozz_idx]);
                 return 0u;
             }
-            custom_inv_binds[ozz_idx] = meta_to_ozz_mat4(m);
+            custom_inv_binds[ozz_idx] = skolla_to_ozz_mat4(m);
         }
     }
 
@@ -753,26 +753,26 @@ bool AnimationSystem::save_skeleton_file(uint32_t skeleton_id, const std::string
 }
 
 bool AnimationSystem::set_inverse_bind_matrices(uint32_t skeleton_id,
-                                                const MetaBoneMatrix* matrices, uint32_t count) {
+                                                const SkollaBoneMatrix* matrices, uint32_t count) {
     const auto it = impl_->skeletons.find(skeleton_id);
     if (it == impl_->skeletons.end() || !it->second.skeleton) {
-        META_LOG_WARN("animation: set_inverse_bind_matrices on unknown skeleton %u", skeleton_id);
+        SKOLLA_LOG_WARN("animation: set_inverse_bind_matrices on unknown skeleton %u", skeleton_id);
         return false;
     }
     Impl::LoadedSkeleton& skel = it->second;
     if (matrices == nullptr || count != static_cast<uint32_t>(skel.bones.size())) {
-        META_LOG_WARN("animation: inverse_bind count %u does not match skeleton %u bones (%zu)",
+        SKOLLA_LOG_WARN("animation: inverse_bind count %u does not match skeleton %u bones (%zu)",
                       count, skeleton_id, skel.bones.size());
         return false;
     }
     for (uint32_t i = 0; i < count; ++i) {
         if (!is_finite_mat4(matrices[i])) {
-            META_LOG_WARN("animation: rejected non-finite inverse_bind matrix %u", i);
+            SKOLLA_LOG_WARN("animation: rejected non-finite inverse_bind matrix %u", i);
             return false;
         }
     }
     for (uint32_t i = 0; i < count; ++i) {
-        skel.inverse_bind_matrices[skel.bones[i]] = meta_to_ozz_mat4(matrices[i]);
+        skel.inverse_bind_matrices[skel.bones[i]] = skolla_to_ozz_mat4(matrices[i]);
     }
     return true;
 }
@@ -781,7 +781,7 @@ bool AnimationSystem::set_bone_order(uint32_t skeleton_id,
                                      const std::vector<std::string>& joint_names) {
     const auto it = impl_->skeletons.find(skeleton_id);
     if (it == impl_->skeletons.end() || !it->second.skeleton || joint_names.empty()) {
-        META_LOG_WARN("animation: set_bone_order needs a loaded skeleton (%u) and joint names",
+        SKOLLA_LOG_WARN("animation: set_bone_order needs a loaded skeleton (%u) and joint names",
                       skeleton_id);
         return false;
     }
@@ -796,7 +796,7 @@ bool AnimationSystem::set_bone_order(uint32_t skeleton_id,
     for (const std::string& name : joint_names) {
         const auto found = by_name.find(name);
         if (found == by_name.end() || used[found->second] != 0u) {
-            META_LOG_WARN("animation: unknown or repeated joint '%s' in bone order of skeleton %u",
+            SKOLLA_LOG_WARN("animation: unknown or repeated joint '%s' in bone order of skeleton %u",
                           name.c_str(), skeleton_id);
             return false;
         }
@@ -817,39 +817,39 @@ bool AnimationSystem::unload_skeleton(uint32_t skeleton_id) {
 uint32_t AnimationSystem::load_animation_file(const std::string& path) {
     std::vector<uint8_t> bytes;
     if (!read_file_bytes(path, bytes)) {
-        META_LOG_ERROR("animation: failed to read animation file '%s'", path.c_str());
+        SKOLLA_LOG_ERROR("animation: failed to read animation file '%s'", path.c_str());
         return 0u;
     }
     const uint32_t id = load_animation_memory(bytes.data(), bytes.size());
     if (id == 0u) {
-        META_LOG_ERROR("animation: invalid .ozz animation archive '%s'", path.c_str());
+        SKOLLA_LOG_ERROR("animation: invalid .ozz animation archive '%s'", path.c_str());
     }
     return id;
 }
 
 uint32_t AnimationSystem::load_animation_memory(const uint8_t* data, size_t size) {
     if (data == nullptr || size == 0u || size > kMaxArchiveBytes) {
-        META_LOG_ERROR("animation: empty or oversized animation archive buffer");
+        SKOLLA_LOG_ERROR("animation: empty or oversized animation archive buffer");
         return 0u;
     }
     CheckedReadStream stream(data, size);
     ozz::io::IArchive archive(&stream);
     if (!archive.TestTag<ozz::animation::Animation>()) {
-        META_LOG_ERROR("animation: buffer does not contain a valid ozz Animation tag");
+        SKOLLA_LOG_ERROR("animation: buffer does not contain a valid ozz Animation tag");
         return 0u;
     }
     if (!plausible_animation_archive(stream, archive)) {
-        META_LOG_ERROR("animation: truncated, corrupt, or unsupported animation archive");
+        SKOLLA_LOG_ERROR("animation: truncated, corrupt, or unsupported animation archive");
         return 0u;
     }
     auto anim = ozz::make_unique<ozz::animation::Animation>();
     archive >> *anim;
     if (stream.truncated() || anim->num_tracks() <= 0) {
-        META_LOG_ERROR("animation: truncated or empty animation archive");
+        SKOLLA_LOG_ERROR("animation: truncated or empty animation archive");
         return 0u;
     }
     if (!validate_animation_data(*anim)) {
-        META_LOG_ERROR("animation: corrupt key data in animation archive");
+        SKOLLA_LOG_ERROR("animation: corrupt key data in animation archive");
         return 0u;
     }
     return impl_->register_animation(std::move(anim), true);
@@ -857,12 +857,12 @@ uint32_t AnimationSystem::load_animation_memory(const uint8_t* data, size_t size
 
 uint32_t AnimationSystem::create_animation(const AnimationClipDesc& desc) {
     if (desc.tracks.empty() || !std::isfinite(desc.duration) || !(desc.duration > 0.0f)) {
-        META_LOG_ERROR("animation: invalid AnimationClipDesc (tracks=%zu, duration=%f)",
+        SKOLLA_LOG_ERROR("animation: invalid AnimationClipDesc (tracks=%zu, duration=%f)",
                        desc.tracks.size(), static_cast<double>(desc.duration));
         return 0u;
     }
     if (desc.tracks.size() > static_cast<size_t>(ozz::animation::Skeleton::kMaxJoints)) {
-        META_LOG_ERROR("animation: track count %zu exceeds ozz max (%d)",
+        SKOLLA_LOG_ERROR("animation: track count %zu exceeds ozz max (%d)",
                        desc.tracks.size(), ozz::animation::Skeleton::kMaxJoints);
         return 0u;
     }
@@ -872,7 +872,7 @@ uint32_t AnimationSystem::create_animation(const AnimationClipDesc& desc) {
         const auto skel = impl_->skeletons.find(desc.skeleton_id);
         if (skel == impl_->skeletons.end() ||
             static_cast<size_t>(skel->second.skeleton->num_joints()) != desc.tracks.size()) {
-            META_LOG_ERROR("animation: AnimationClipDesc skeleton %u is unknown or does not have "
+            SKOLLA_LOG_ERROR("animation: AnimationClipDesc skeleton %u is unknown or does not have "
                            "%zu joints", desc.skeleton_id, desc.tracks.size());
             return 0u;
         }
@@ -892,7 +892,7 @@ uint32_t AnimationSystem::create_animation(const AnimationClipDesc& desc) {
         dst.translations.reserve(src.translations.size());
         for (const Vec3Key& k : src.translations) {
             if (!std::isfinite(k.time) || !math::is_finite(k.value)) {
-                META_LOG_ERROR("animation: non-finite translation key on track %zu", t);
+                SKOLLA_LOG_ERROR("animation: non-finite translation key on track %zu", t);
                 return 0u;
             }
             dst.translations.push_back(ozz::animation::offline::RawAnimation::TranslationKey{
@@ -902,7 +902,7 @@ uint32_t AnimationSystem::create_animation(const AnimationClipDesc& desc) {
         dst.rotations.reserve(src.rotations.size());
         for (const QuatKey& k : src.rotations) {
             if (!std::isfinite(k.time) || !math::is_finite(k.value)) {
-                META_LOG_ERROR("animation: non-finite rotation key on track %zu", t);
+                SKOLLA_LOG_ERROR("animation: non-finite rotation key on track %zu", t);
                 return 0u;
             }
             const math::Quat q = math::quat_normalize(k.value);
@@ -913,7 +913,7 @@ uint32_t AnimationSystem::create_animation(const AnimationClipDesc& desc) {
         dst.scales.reserve(src.scales.size());
         for (const Vec3Key& k : src.scales) {
             if (!std::isfinite(k.time) || !math::is_finite(k.value)) {
-                META_LOG_ERROR("animation: non-finite scale key on track %zu", t);
+                SKOLLA_LOG_ERROR("animation: non-finite scale key on track %zu", t);
                 return 0u;
             }
             dst.scales.push_back(ozz::animation::offline::RawAnimation::ScaleKey{
@@ -922,14 +922,14 @@ uint32_t AnimationSystem::create_animation(const AnimationClipDesc& desc) {
     }
 
     if (!raw_anim.Validate()) {
-        META_LOG_ERROR("animation: RawAnimation failed ozz validation (check key timestamps in [0, duration])");
+        SKOLLA_LOG_ERROR("animation: RawAnimation failed ozz validation (check key timestamps in [0, duration])");
         return 0u;
     }
 
     ozz::animation::offline::AnimationBuilder builder;
     ozz::unique_ptr<ozz::animation::Animation> runtime_anim = builder(raw_anim);
     if (!runtime_anim) {
-        META_LOG_ERROR("animation: ozz AnimationBuilder failed");
+        SKOLLA_LOG_ERROR("animation: ozz AnimationBuilder failed");
         return 0u;
     }
     return impl_->register_animation(std::move(runtime_anim), desc.skeleton_id != 0u);
@@ -1115,7 +1115,7 @@ uint32_t AnimationSystem::queue_rig(entt::entity entity, const SkinnedMesh& skin
             const uint64_t pair =
                 (static_cast<uint64_t>(skinned.skeleton_id) << 32u) | layer.clip_id;
             if (impl_->warned_pairs.insert(pair).second) {
-                META_LOG_WARN("animation: clip %u cannot drive skeleton %u (%d tracks, %d joints%s); "
+                SKOLLA_LOG_WARN("animation: clip %u cannot drive skeleton %u (%d tracks, %d joints%s); "
                               "layer skipped",
                               layer.clip_id, skinned.skeleton_id,
                               anim_it->second.animation->num_tracks(), num_joints,
@@ -1157,7 +1157,7 @@ void AnimationSystem::set_rig_offset(uint32_t rig, uint32_t offset) noexcept {
     }
 }
 
-void AnimationSystem::evaluate_rigs(MetaBoneMatrix* bones) {
+void AnimationSystem::evaluate_rigs(SkollaBoneMatrix* bones) {
     if (impl_->rigs.empty() || bones == nullptr) {
         return;
     }
@@ -1208,7 +1208,7 @@ void AnimationSystem::evaluate_rigs(MetaBoneMatrix* bones) {
 }
 
 bool AnimationSystem::evaluate_entity(entt::entity entity, const SkinnedMesh& skinned,
-                                      std::vector<MetaBoneMatrix>& out_bones,
+                                      std::vector<SkollaBoneMatrix>& out_bones,
                                       uint32_t& out_bone_offset, uint32_t& out_bone_count) {
     out_bone_offset = 0u;
     begin_rigs();
@@ -1227,4 +1227,4 @@ void AnimationSystem::on_entity_destroyed(entt::entity entity) noexcept {
     impl_->entity_contexts.erase(entity);
 }
 
-} // namespace meta::animation
+} // namespace skolla::animation

@@ -27,14 +27,14 @@
 
 #include "core/engine.h"
 #include "ecs/components.h"
-#include "meta_engine/meta_engine_c_api.h"
-#include "meta_engine/meta_input_event.h"
-#include "meta_engine/meta_pose_event.h"
+#include "skolla_engine/skolla_engine_c_api.h"
+#include "skolla_engine/skolla_input_event.h"
+#include "skolla_engine/skolla_pose_event.h"
 #include "physics/physics_world.h"
 
 // Track steady-state C++ heap allocations on non-sanitizer builds.
 #if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
-#define META_TEST_TRACK_ALLOCS 1
+#define SKOLLA_TEST_TRACK_ALLOCS 1
 namespace {
 std::atomic<bool> g_track_allocs{false};
 std::atomic<uint64_t> g_alloc_count{0};
@@ -106,24 +106,24 @@ void* operator new(std::size_t size) {
 }
 
 #if defined(__GNUC__)
-#define META_TEST_NOINLINE __attribute__((noinline))
+#define SKOLLA_TEST_NOINLINE __attribute__((noinline))
 #else
-#define META_TEST_NOINLINE
+#define SKOLLA_TEST_NOINLINE
 #endif
-META_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
-META_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+SKOLLA_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
+SKOLLA_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 #else
-#define META_TEST_TRACK_ALLOCS 0
+#define SKOLLA_TEST_TRACK_ALLOCS 0
 #endif
 
-using meta::BodyMotionType;
-using meta::Collider;
-using meta::ColliderShapeType;
-using meta::MetaEngine;
-using meta::RigidBody;
-using meta::math::Quat;
-using meta::math::TRS;
-using meta::math::Vec3;
+using skolla::BodyMotionType;
+using skolla::Collider;
+using skolla::ColliderShapeType;
+using skolla::SkollaEngine;
+using skolla::RigidBody;
+using skolla::math::Quat;
+using skolla::math::TRS;
+using skolla::math::Vec3;
 
 namespace {
 
@@ -142,17 +142,17 @@ int g_failures = 0;
 
 bool near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
 
-MetaEngineConfig make_config(const char* root = nullptr, uint32_t flags = META_CONFIG_NONE) {
-    MetaEngineConfig cfg{};
-    cfg.abi_version = META_ENGINE_ABI_VERSION;
-    cfg.struct_size = static_cast<uint32_t>(sizeof(MetaEngineConfig));
+SkollaEngineConfig make_config(const char* root = nullptr, uint32_t flags = SKOLLA_CONFIG_NONE) {
+    SkollaEngineConfig cfg{};
+    cfg.abi_version = SKOLLA_ENGINE_ABI_VERSION;
+    cfg.struct_size = static_cast<uint32_t>(sizeof(SkollaEngineConfig));
     cfg.project_root_path = root;
     cfg.is_compiled_mode = 0u;
     cfg.flags = flags;
     return cfg;
 }
 
-const MetaRenderTransform* find_by_asset(const MetaFrameSnapshot& s, uint32_t asset_id) {
+const SkollaRenderTransform* find_by_asset(const SkollaFrameSnapshot& s, uint32_t asset_id) {
     for (uint32_t i = 0; i < s.transform_count; ++i) {
         if (s.transforms[i].asset_id == asset_id) {
             return &s.transforms[i];
@@ -161,7 +161,7 @@ const MetaRenderTransform* find_by_asset(const MetaFrameSnapshot& s, uint32_t as
     return nullptr;
 }
 
-entt::entity spawn_floor(MetaEngine& eng, uint32_t asset_id = 1u) {
+entt::entity spawn_floor(SkollaEngine& eng, uint32_t asset_id = 1u) {
     // Top surface sits at y = 0.0 (center at y = -0.5, half-height = 0.5).
     const entt::entity floor = eng.create_entity(TRS{Vec3{0.0f, -0.5f, 0.0f}}, asset_id);
     RigidBody rb{};
@@ -180,10 +180,10 @@ entt::entity spawn_floor(MetaEngine& eng, uint32_t asset_id = 1u) {
 int main() {
     std::printf("== 1. Gravity free-fall, box/sphere/capsule collisions & resting stability ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
-        meta::physics::PhysicsWorldConfig stats_cfg{};
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
+        skolla::physics::PhysicsWorldConfig stats_cfg{};
         stats_cfg.collect_contact_stats = true;
         eng->enable_physics(stats_cfg);
 
@@ -227,15 +227,15 @@ int main() {
         }
 
         for (int i = 0; i < 180; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
 
-        MetaFrameSnapshot snap{};
-        meta_engine_swap_and_poll(handle, &snap);
-        const MetaRenderTransform* ts = find_by_asset(snap, 2u);
-        const MetaRenderTransform* tb = find_by_asset(snap, 3u);
-        const MetaRenderTransform* tc = find_by_asset(snap, 4u);
-        const meta::physics::PhysicsStats ps = eng->physics_stats();
+        SkollaFrameSnapshot snap{};
+        skolla_engine_swap_and_poll(handle, &snap);
+        const SkollaRenderTransform* ts = find_by_asset(snap, 2u);
+        const SkollaRenderTransform* tb = find_by_asset(snap, 3u);
+        const SkollaRenderTransform* tc = find_by_asset(snap, 4u);
+        const skolla::physics::PhysicsStats ps = eng->physics_stats();
 
         CHECK(ps.body_count == 4u, "4 bodies active in Jolt (got %u)", ps.body_count);
         CHECK(ps.contacts_added >= 3u, "floor collisions recorded (got %llu)",
@@ -250,14 +250,14 @@ int main() {
         CHECK(eng->stats().physics_steps == 180u, "exact 180 fixed physics steps ran (got %u)",
               eng->stats().physics_steps);
 
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 2. Restitution bounce, impulse & continuous force kinematics ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
 
         const entt::entity e = eng->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, 10u);
@@ -274,9 +274,9 @@ int main() {
         // Impulse J = (10, 0, 0) on mass m = 2 -> v = 5 m/s.
         eng->apply_impulse(e, Vec3{10.0f, 0.0f, 0.0f});
         for (int i = 0; i < 60; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
-        const Vec3 pos_after_impulse = eng->registry().get<meta::WorldTransform>(e).trs.position;
+        const Vec3 pos_after_impulse = eng->registry().get<skolla::WorldTransform>(e).trs.position;
         const Vec3 vel_after_impulse = eng->registry().get<RigidBody>(e).linear_velocity;
         CHECK(near(vel_after_impulse.x, 5.0f, 0.02f), "impulse J/m=5 m/s (got %.4f)",
               static_cast<double>(vel_after_impulse.x));
@@ -309,7 +309,7 @@ int main() {
         }
         bool bounced_up = false;
         for (int i = 0; i < 90; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
             if (eng->registry().get<RigidBody>(ball).linear_velocity.y > 2.0f) {
                 bounced_up = true;
                 break;
@@ -317,14 +317,14 @@ int main() {
         }
         CHECK(bounced_up, "high-restitution sphere bounced upward off floor");
 
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 3. Two-way Kinematic -> Dynamic sync (MoveKinematic pusher) ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         (void)spawn_floor(*eng, 1u);
 
         const entt::entity pusher = eng->create_entity(TRS{Vec3{-3.0f, 0.5f, 0.0f}}, 20u);
@@ -351,31 +351,31 @@ int main() {
 
         // Drive the kinematic pusher deterministically along +X inside fixed step.
         float pusher_x = -3.0f;
-        eng->set_fixed_step_callback([&](MetaEngine& engine, float fixed_dt) {
+        eng->set_fixed_step_callback([&](SkollaEngine& engine, float fixed_dt) {
             pusher_x += 4.0f * fixed_dt;
             engine.set_local_transform(pusher, TRS{Vec3{pusher_x, 0.5f, 0.0f}});
         });
 
         for (int i = 0; i < 90; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
 
-        const float crate_x = eng->registry().get<meta::WorldTransform>(crate).trs.position.x;
+        const float crate_x = eng->registry().get<skolla::WorldTransform>(crate).trs.position.x;
         const float final_pusher_x =
-            eng->registry().get<meta::WorldTransform>(pusher).trs.position.x;
+            eng->registry().get<skolla::WorldTransform>(pusher).trs.position.x;
         CHECK(crate_x > 2.5f && crate_x >= final_pusher_x + 0.9f,
               "kinematic pusher shoved dynamic crate cleanly (pusher=%.3f, crate=%.3f)",
               static_cast<double>(final_pusher_x), static_cast<double>(crate_x));
 
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 4. High-Hz (120/144/240 Hz) smooth TRS render interpolation ==\n");
     {
         auto verify_hz = [](double host_hz, const char* label) {
-            const MetaEngineConfig cfg = make_config();
-            void* handle = meta_engine_create(&cfg);
-            auto* eng = static_cast<MetaEngine*>(handle);
+            const SkollaEngineConfig cfg = make_config();
+            void* handle = skolla_engine_create(&cfg);
+            auto* eng = static_cast<SkollaEngine*>(handle);
             eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
 
             const entt::entity body = eng->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, 30u);
@@ -394,20 +394,20 @@ int main() {
 
             const float dt = static_cast<float>(1.0 / host_hz);
             const float expected_delta = static_cast<float>(60.0 / host_hz);
-            MetaFrameSnapshot snap{};
+            SkollaFrameSnapshot snap{};
 
             // Warm past the initial 1-tick interpolation latency window.
             for (int i = 0; i < 8; ++i) {
-                meta_engine_step(handle, dt);
-                meta_engine_swap_and_poll(handle, &snap);
+                skolla_engine_step(handle, dt);
+                skolla_engine_swap_and_poll(handle, &snap);
             }
 
             float prev_x = find_by_asset(snap, 30u)->px;
             float max_err = 0.0f;
             bool monotonic = true;
             for (int i = 0; i < 48; ++i) {
-                meta_engine_step(handle, dt);
-                meta_engine_swap_and_poll(handle, &snap);
+                skolla_engine_step(handle, dt);
+                skolla_engine_swap_and_poll(handle, &snap);
                 const float x = find_by_asset(snap, 30u)->px;
                 const float dx = x - prev_x;
                 if (dx <= 0.0f) {
@@ -424,7 +424,7 @@ int main() {
                   "%s smooth interpolation (expected dx=%.5f, max_err=%.6f)", label,
                   static_cast<double>(expected_delta), static_cast<double>(max_err));
 
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
         };
 
         verify_hz(120.0, "120 Hz");
@@ -432,9 +432,9 @@ int main() {
         verify_hz(240.0, "240 Hz");
 
         // Verify disabling interpolation outputs exact latest WorldTransform.
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
         eng->set_interpolation_enabled(false);
         const entt::entity e = eng->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, 31u);
@@ -447,20 +447,20 @@ int main() {
         col.half_extents = {0.5f, 0.0f, 0.0f};
         eng->add_rigid_body(e, rb, col);
 
-        meta_engine_step(handle, 1.0f / 60.0f);
-        MetaFrameSnapshot snap{};
-        meta_engine_swap_and_poll(handle, &snap);
+        skolla_engine_step(handle, 1.0f / 60.0f);
+        SkollaFrameSnapshot snap{};
+        skolla_engine_swap_and_poll(handle, &snap);
         CHECK(near(find_by_asset(snap, 31u)->px, 1.0f, 1e-2f),
               "interpolation disabled returns exact latest WorldTransform (px=%.4f)",
               static_cast<double>(find_by_asset(snap, 31u)->px));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 5. Hierarchy child on dynamic RigidBody + Teleport without streak ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
 
         const entt::entity hull = eng->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, 40u);
@@ -478,13 +478,13 @@ int main() {
         eng->add_rigid_body(hull, rb, col);
 
         // Step at 120 Hz and verify turret tracks hull + (0, 2, 0) on every frame.
-        MetaFrameSnapshot snap{};
+        SkollaFrameSnapshot snap{};
         bool child_in_lockstep = true;
         for (int i = 0; i < 20; ++i) {
-            meta_engine_step(handle, 1.0f / 120.0f);
-            meta_engine_swap_and_poll(handle, &snap);
-            const MetaRenderTransform* th = find_by_asset(snap, 40u);
-            const MetaRenderTransform* tt = find_by_asset(snap, 41u);
+            skolla_engine_step(handle, 1.0f / 120.0f);
+            skolla_engine_swap_and_poll(handle, &snap);
+            const SkollaRenderTransform* th = find_by_asset(snap, 40u);
+            const SkollaRenderTransform* tt = find_by_asset(snap, 41u);
             if (!th || !tt || !near(tt->px, th->px, 1e-3f) ||
                 !near(tt->py, th->py + 2.0f, 1e-3f)) {
                 child_in_lockstep = false;
@@ -494,10 +494,10 @@ int main() {
 
         // Teleport mid-accumulator (dt = 1/120 -> alpha = 0.5) must NOT streak!
         eng->teleport_body(hull, TRS{Vec3{100.0f, 50.0f, -20.0f}});
-        meta_engine_step(handle, 1.0f / 120.0f);
-        meta_engine_swap_and_poll(handle, &snap);
-        const MetaRenderTransform* th = find_by_asset(snap, 40u);
-        const MetaRenderTransform* tt = find_by_asset(snap, 41u);
+        skolla_engine_step(handle, 1.0f / 120.0f);
+        skolla_engine_swap_and_poll(handle, &snap);
+        const SkollaRenderTransform* th = find_by_asset(snap, 40u);
+        const SkollaRenderTransform* tt = find_by_asset(snap, 41u);
         // (1.5 m: 100 plus the distance of the ticks after the teleport.)
         CHECK(th != nullptr && near(th->px, 100.0f, 1.5f) && near(th->py, 50.0f, 0.1f) &&
                   near(th->pz, -20.0f, 0.1f),
@@ -509,26 +509,26 @@ int main() {
 
         // Detaching drops the interpolation history, so the former child stays
         // where it is while the hull flies on.
-        CHECK(eng->registry().all_of<meta::PrevLocalTransform>(turret),
+        CHECK(eng->registry().all_of<skolla::PrevLocalTransform>(turret),
               "child of a body keeps local history for interpolation");
         eng->detach(turret);
-        CHECK(!eng->registry().all_of<meta::PrevLocalTransform>(turret),
+        CHECK(!eng->registry().all_of<skolla::PrevLocalTransform>(turret),
               "detaching removes the local history");
         eng->set_local_transform(turret, TRS{Vec3{1.0f, 2.0f, 3.0f}});
-        meta_engine_step(handle, 1.0f / 120.0f);
-        meta_engine_swap_and_poll(handle, &snap);
+        skolla_engine_step(handle, 1.0f / 120.0f);
+        skolla_engine_swap_and_poll(handle, &snap);
         tt = find_by_asset(snap, 41u);
         CHECK(tt != nullptr && near(tt->px, 1.0f) && near(tt->py, 2.0f) && near(tt->pz, 3.0f),
               "detached child renders at its own pose");
 
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 6. Automatic Jolt body cleanup on destroy_entity ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
 
         std::vector<entt::entity> entities;
         for (int i = 0; i < 50; ++i) {
@@ -542,7 +542,7 @@ int main() {
             eng->add_rigid_body(e, rb, col);
             entities.push_back(e);
         }
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
         CHECK(eng->physics_stats().body_count == 50u, "50 Jolt bodies spawned");
 
         for (int i = 0; i < 30; ++i) {
@@ -552,25 +552,25 @@ int main() {
               "30 Jolt bodies automatically destroyed (remaining=%u)",
               eng->physics_stats().body_count);
 
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
         for (int i = 30; i < 50; ++i) {
             eng->destroy_entity(entities[static_cast<size_t>(i)]);
         }
         CHECK(eng->physics_stats().body_count == 0u, "all 50 Jolt bodies cleaned up");
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
 
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 7. Cross-rate fixed-timestep determinism (60 Hz vs 120 Hz) ==\n");
     {
         auto run_sim = [](int steps, float dt) -> std::vector<Vec3> {
-            const MetaEngineConfig cfg = make_config();
-            void* handle = meta_engine_create(&cfg);
-            auto* eng = static_cast<MetaEngine*>(handle);
+            const SkollaEngineConfig cfg = make_config();
+            void* handle = skolla_engine_create(&cfg);
+            auto* eng = static_cast<SkollaEngine*>(handle);
 
             // Use deterministic single-threaded job system or default Jolt deterministic pool.
-            meta::physics::PhysicsWorldConfig pcfg{};
+            skolla::physics::PhysicsWorldConfig pcfg{};
             pcfg.worker_threads = 2u;
             eng->enable_physics(pcfg);
 
@@ -592,14 +592,14 @@ int main() {
             }
 
             for (int s = 0; s < steps; ++s) {
-                meta_engine_step(handle, dt);
+                skolla_engine_step(handle, dt);
             }
 
             std::vector<Vec3> positions;
             for (const entt::entity e : boxes) {
-                positions.push_back(eng->registry().get<meta::WorldTransform>(e).trs.position);
+                positions.push_back(eng->registry().get<skolla::WorldTransform>(e).trs.position);
             }
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
             return positions;
         };
 
@@ -617,9 +617,9 @@ int main() {
 
     std::printf("== 8. Zero steady-state heap allocations during colliding physics ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         (void)spawn_floor(*eng, 1u);
 
         for (int i = 0; i < 16; ++i) {
@@ -637,13 +637,13 @@ int main() {
         }
 
         // Warm triple buffers, Jolt broadphase, and contact caches.
-        MetaFrameSnapshot warm{};
+        SkollaFrameSnapshot warm{};
         for (int i = 0; i < 30; ++i) {
-            meta_engine_step(handle, 1.0f / 120.0f);
-            meta_engine_swap_and_poll(handle, &warm);
+            skolla_engine_step(handle, 1.0f / 120.0f);
+            skolla_engine_swap_and_poll(handle, &warm);
         }
 
-#if META_TEST_TRACK_ALLOCS
+#if SKOLLA_TEST_TRACK_ALLOCS
         const uint64_t fallbacks_before = eng->physics_stats().temp_allocator_fallbacks;
         const uint32_t ticks_before = eng->stats().physics_steps;
         g_alloc_count.store(0u, std::memory_order_relaxed);
@@ -653,8 +653,8 @@ int main() {
             const JoltAllocCounter jolt;
             g_track_allocs.store(true, std::memory_order_release);
             for (int i = 0; i < 100; ++i) {
-                meta_engine_step(handle, 1.0f / 120.0f);
-                meta_engine_swap_and_poll(handle, &warm);
+                skolla_engine_step(handle, 1.0f / 120.0f);
+                skolla_engine_swap_and_poll(handle, &warm);
             }
             g_track_allocs.store(false, std::memory_order_release);
             jolt_allocs = JoltAllocCounter::allocations.load();
@@ -682,18 +682,18 @@ int main() {
         CHECK(warm.transform_count == 17u,
               "17 colliding physics entities stepped cleanly under sanitizer build");
 #endif
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 9. Scene loader physics directives & transactional rollback ==\n");
     {
-        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_phase2_scene";
+        const auto dir = std::filesystem::temp_directory_path() / "skolla_engine_phase2_scene";
         std::filesystem::create_directories(dir);
         const std::string root = dir.string();
 
         // Valid physics scene
         {
-            std::ofstream f(dir / "meta_scene.txt");
+            std::ofstream f(dir / "skolla_scene.txt");
             f << "gravity 0 -10 0\n"
               << "asset 1 floor_mesh\n"
               << "asset 2 ball_mesh\n"
@@ -701,39 +701,39 @@ int main() {
               << "entity Ball  pos 0 4.0 0 asset 2 body dynamic mass 2.0 collider sphere 0.5 restitution 0.3\n";
         }
         {
-            const MetaEngineConfig cfg = make_config(root.c_str());
-            void* handle = meta_engine_create(&cfg);
-            auto* eng = static_cast<MetaEngine*>(handle);
+            const SkollaEngineConfig cfg = make_config(root.c_str());
+            void* handle = skolla_engine_create(&cfg);
+            auto* eng = static_cast<SkollaEngine*>(handle);
             for (int i = 0; i < 120; ++i) {
-                meta_engine_step(handle, 1.0f / 60.0f);
+                skolla_engine_step(handle, 1.0f / 60.0f);
             }
-            MetaFrameSnapshot snap{};
-            meta_engine_swap_and_poll(handle, &snap);
-            const MetaRenderTransform* ball = find_by_asset(snap, 2u);
+            SkollaFrameSnapshot snap{};
+            skolla_engine_swap_and_poll(handle, &snap);
+            const SkollaRenderTransform* ball = find_by_asset(snap, 2u);
             CHECK(eng->physics_stats().body_count == 2u && near(eng->gravity().y, -10.0f) &&
                       ball != nullptr && near(ball->py, 0.5f, 0.05f),
                   "scene loader spawned physics bodies & ball landed on floor (py=%.3f)",
                   ball ? static_cast<double>(ball->py) : -99.0);
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
         }
 
         // Malformed physics directive -> full rollback
         {
-            std::ofstream f(dir / "meta_scene.txt");
+            std::ofstream f(dir / "skolla_scene.txt");
             f << "asset 1 ok_mesh\n"
               << "entity Good pos 0 1 0 asset 1 body dynamic mass 1.0 collider sphere 0.5\n"
               << "entity Bad  pos 0 2 0 asset 1 body dynamic mass -5.0\n";
         }
         {
-            const MetaEngineConfig cfg = make_config(root.c_str());
-            void* handle = meta_engine_create(&cfg);
-            auto* eng = static_cast<MetaEngine*>(handle);
-            meta_engine_step(handle, 1.0f / 60.0f);
-            MetaFrameSnapshot snap{};
-            meta_engine_swap_and_poll(handle, &snap);
+            const SkollaEngineConfig cfg = make_config(root.c_str());
+            void* handle = skolla_engine_create(&cfg);
+            auto* eng = static_cast<SkollaEngine*>(handle);
+            skolla_engine_step(handle, 1.0f / 60.0f);
+            SkollaFrameSnapshot snap{};
+            skolla_engine_swap_and_poll(handle, &snap);
             CHECK(snap.transform_count == 0u && eng->physics_stats().body_count == 0u,
                   "malformed physics scene rolled back completely");
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
         }
 
         std::error_code ec;
@@ -743,28 +743,28 @@ int main() {
     std::printf("== 10. Dedicated simulation worker thread (C-ABI flag + concurrent physics) ==\n");
     {
         // Reject unknown config flags.
-        MetaEngineConfig bad_cfg = make_config(nullptr, 1u << 15);
-        CHECK(meta_engine_create(&bad_cfg) == nullptr, "unsupported config flags rejected");
+        SkollaEngineConfig bad_cfg = make_config(nullptr, 1u << 15);
+        CHECK(skolla_engine_create(&bad_cfg) == nullptr, "unsupported config flags rejected");
 
-#if META_HAS_THREADS
-        // Test A: C-ABI META_CONFIG_ASYNC_SIM_THREAD flag
-        const MetaEngineConfig async_cfg = make_config(nullptr, META_CONFIG_ASYNC_SIM_THREAD);
-        void* async_eng = meta_engine_create(&async_cfg);
+#if SKOLLA_HAS_THREADS
+        // Test A: C-ABI SKOLLA_CONFIG_ASYNC_SIM_THREAD flag
+        const SkollaEngineConfig async_cfg = make_config(nullptr, SKOLLA_CONFIG_ASYNC_SIM_THREAD);
+        void* async_eng = skolla_engine_create(&async_cfg);
         CHECK(async_eng != nullptr, "async sim worker engine created via C-ABI flag");
-        CHECK(meta_engine_step(async_eng, 1.0f / 60.0f) == META_ERR_INVALID_ARGUMENT,
-              "direct meta_engine_step rejected while async sim worker is running");
+        CHECK(skolla_engine_step(async_eng, 1.0f / 60.0f) == SKOLLA_ERR_INVALID_ARGUMENT,
+              "direct skolla_engine_step rejected while async sim worker is running");
 
-        MetaFrameSnapshot snap{};
+        SkollaFrameSnapshot snap{};
         uint64_t last_frame = 0u;
         bool monotonic = true;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (last_frame < 6u && std::chrono::steady_clock::now() < deadline) {
-            MetaInputEvent ev{};
-            ev.device_type = META_INPUT_KEYBOARD;
-            ev.code = META_KEY_W;
-            ev.action = META_INPUT_ACTION_PRESS;
-            (void)meta_engine_push_input(async_eng, &ev, 1u, sizeof(MetaInputEvent));
-            if (meta_engine_swap_and_poll(async_eng, &snap) == META_OK) {
+            SkollaInputEvent ev{};
+            ev.device_type = SKOLLA_INPUT_KEYBOARD;
+            ev.code = SKOLLA_KEY_W;
+            ev.action = SKOLLA_INPUT_ACTION_PRESS;
+            (void)skolla_engine_push_input(async_eng, &ev, 1u, sizeof(SkollaInputEvent));
+            if (skolla_engine_swap_and_poll(async_eng, &snap) == SKOLLA_OK) {
                 if (snap.frame_index < last_frame) {
                     monotonic = false;
                 }
@@ -775,12 +775,12 @@ int main() {
         CHECK(monotonic && last_frame >= 6u,
               "C-ABI async worker advanced frames concurrently (frame_index=%llu)",
               static_cast<unsigned long long>(last_frame));
-        meta_engine_destroy(async_eng);
+        skolla_engine_destroy(async_eng);
 
         // Test B: Physics world running on dedicated worker thread with concurrent host polling
-        const MetaEngineConfig phys_cfg = make_config();
-        void* phys_handle = meta_engine_create(&phys_cfg);
-        auto* phys_eng = static_cast<MetaEngine*>(phys_handle);
+        const SkollaEngineConfig phys_cfg = make_config();
+        void* phys_handle = skolla_engine_create(&phys_cfg);
+        auto* phys_eng = static_cast<SkollaEngine*>(phys_handle);
         (void)spawn_floor(*phys_eng, 1u);
         const entt::entity falling = phys_eng->create_entity(TRS{Vec3{0.0f, 3.0f, 0.0f}}, 90u);
         {
@@ -799,14 +799,14 @@ int main() {
         uint64_t worker_last_frame = 0u;
         const auto phys_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (std::chrono::steady_clock::now() < phys_deadline) {
-            MetaPoseEvent pose{};
-            pose.pose_slot = META_POSE_HEAD;
+            SkollaPoseEvent pose{};
+            pose.pose_slot = SKOLLA_POSE_HEAD;
             pose.qw = 1.0f;
-            pose.flags = META_POSE_TRACKED;
-            (void)meta_engine_push_poses(phys_handle, &pose, 1u, sizeof(MetaPoseEvent));
+            pose.flags = SKOLLA_POSE_TRACKED;
+            (void)skolla_engine_push_poses(phys_handle, &pose, 1u, sizeof(SkollaPoseEvent));
 
-            MetaFrameSnapshot psnap{};
-            if (meta_engine_swap_and_poll(phys_handle, &psnap) == META_OK) {
+            SkollaFrameSnapshot psnap{};
+            if (skolla_engine_swap_and_poll(phys_handle, &psnap) == SKOLLA_OK) {
                 if (psnap.frame_index < worker_last_frame) {
                     worker_batches_valid = false;
                 }
@@ -820,7 +820,7 @@ int main() {
                     worker_batches_valid = false;
                 }
 
-                if (const MetaRenderTransform* t = find_by_asset(psnap, 90u);
+                if (const SkollaRenderTransform* t = find_by_asset(psnap, 90u);
                     t != nullptr && t->py < 2.5f) {
                     dropped_below_start = true;
                     break;
@@ -835,24 +835,24 @@ int main() {
               "concurrent worker physics stepped & polled safely (frames=%llu)",
               static_cast<unsigned long long>(worker_last_frame));
 
-        meta_engine_destroy(phys_handle);
+        skolla_engine_destroy(phys_handle);
 #else
-        const MetaEngineConfig async_cfg = make_config(nullptr, META_CONFIG_ASYNC_SIM_THREAD);
-        CHECK(meta_engine_create(&async_cfg) == nullptr, "async flag rejected without threads");
+        const SkollaEngineConfig async_cfg = make_config(nullptr, SKOLLA_CONFIG_ASYNC_SIM_THREAD);
+        CHECK(skolla_engine_create(&async_cfg) == nullptr, "async flag rejected without threads");
 #endif
     }
 
     std::printf("== 11. Sleeping bodies wake on support removal/move and gravity change ==\n");
     {
         auto run = [](int mode) -> float {
-            const MetaEngineConfig cfg = make_config();
-            void* handle = meta_engine_create(&cfg);
-            auto* eng = static_cast<MetaEngine*>(handle);
+            const SkollaEngineConfig cfg = make_config();
+            void* handle = skolla_engine_create(&cfg);
+            auto* eng = static_cast<SkollaEngine*>(handle);
             const entt::entity floor = spawn_floor(*eng, 1u);
             const entt::entity box = eng->create_entity(TRS{Vec3{0.0f, 0.5f, 0.0f}}, 2u);
             eng->add_rigid_body(box, RigidBody{}, Collider{});
             for (int i = 0; i < 180; ++i) {
-                meta_engine_step(handle, 1.0f / 60.0f);
+                skolla_engine_step(handle, 1.0f / 60.0f);
             }
             CHECK(eng->physics_stats().active_body_count == 0u, "box fell asleep on the floor");
             if (mode == 0) {
@@ -863,10 +863,10 @@ int main() {
                 eng->set_gravity(Vec3{0.0f, 9.81f, 0.0f});
             }
             for (int i = 0; i < 60; ++i) {
-                meta_engine_step(handle, 1.0f / 60.0f);
+                skolla_engine_step(handle, 1.0f / 60.0f);
             }
-            const float y = eng->registry().get<meta::WorldTransform>(box).trs.position.y;
-            meta_engine_destroy(handle);
+            const float y = eng->registry().get<skolla::WorldTransform>(box).trs.position.y;
+            skolla_engine_destroy(handle);
             return y;
         };
         const float destroyed_y = run(0);
@@ -882,9 +882,9 @@ int main() {
 
     std::printf("== 12. Dynamic body parented to another dynamic body stays on its Jolt pose ==\n");
     for (int order = 0; order < 2; ++order) {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
 
         const entt::entity parent = eng->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, 40u);
@@ -902,93 +902,93 @@ int main() {
             eng->add_rigid_body(parent, moving, Collider{});
         }
 
-        MetaFrameSnapshot snap{};
+        SkollaFrameSnapshot snap{};
         float max_drift = 0.0f;
         for (int i = 0; i < 12; ++i) {
-            meta_engine_step(handle, 1.0f / 120.0f);
-            meta_engine_swap_and_poll(handle, &snap);
+            skolla_engine_step(handle, 1.0f / 120.0f);
+            skolla_engine_swap_and_poll(handle, &snap);
             max_drift = std::max(max_drift, std::fabs(find_by_asset(snap, 41u)->px));
         }
         CHECK(max_drift < 1e-3f, "resting child body not dragged by parent body (order=%d, drift=%.4f)",
               order, static_cast<double>(max_drift));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 13. Teleporting a parent carries the bodies of its whole subtree ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
 
         const entt::entity root = eng->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, 50u);
         const entt::entity child = eng->create_entity(TRS{Vec3{0.0f, 5.0f, 0.0f}}, 51u);
         eng->attach(root, child);
         eng->add_rigid_body(child, RigidBody{}, Collider{});
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
 
         eng->teleport_body(root, TRS{Vec3{100.0f, 0.0f, 0.0f}});
         for (int i = 0; i < 3; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
-        const Vec3 p = eng->registry().get<meta::WorldTransform>(child).trs.position;
+        const Vec3 p = eng->registry().get<skolla::WorldTransform>(child).trs.position;
         CHECK(near(p.x, 100.0f) && near(p.y, 5.0f), "child body moved with teleported root (%.2f, %.2f)",
               static_cast<double>(p.x), static_cast<double>(p.y));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 14. Static collider follows its moving parent ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
 
         const entt::entity level = eng->create_entity(TRS{Vec3{0.0f, 0.0f, 0.0f}}, 60u);
         const entt::entity floor = spawn_floor(*eng, 61u);
         eng->attach(level, floor);
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
 
         // Raise the whole level by 10 m; a ball dropped above must land on it.
         eng->set_local_transform(level, TRS{Vec3{0.0f, 10.0f, 0.0f}});
         const entt::entity ball = eng->create_entity(TRS{Vec3{0.0f, 13.0f, 0.0f}}, 62u);
         eng->add_rigid_body(ball, RigidBody{}, Collider{});
         for (int i = 0; i < 180; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
-        const float y = eng->registry().get<meta::WorldTransform>(ball).trs.position.y;
+        const float y = eng->registry().get<skolla::WorldTransform>(ball).trs.position.y;
         CHECK(near(y, 10.5f, 0.05f), "ball landed on the raised floor (y=%.3f)",
               static_cast<double>(y));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 15. set_local_transform on a dynamic body teleports without a streak ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
         const entt::entity e = eng->create_entity(TRS{}, 70u);
         eng->add_rigid_body(e, RigidBody{}, Collider{});
-        MetaFrameSnapshot snap{};
+        SkollaFrameSnapshot snap{};
         for (int i = 0; i < 4; ++i) {
-            meta_engine_step(handle, 1.0f / 120.0f);
+            skolla_engine_step(handle, 1.0f / 120.0f);
         }
         eng->set_local_transform(e, TRS{Vec3{100.0f, 0.0f, 0.0f}});
         bool exact = true;
         for (int i = 0; i < 4; ++i) {
-            meta_engine_step(handle, 1.0f / 120.0f);
-            meta_engine_swap_and_poll(handle, &snap);
+            skolla_engine_step(handle, 1.0f / 120.0f);
+            skolla_engine_swap_and_poll(handle, &snap);
             exact = exact && near(find_by_asset(snap, 70u)->px, 100.0f);
         }
         CHECK(exact, "teleported body never rendered between old and new pose");
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 16. Per-frame driven kinematic body is smooth on high-Hz hosts ==\n");
     for (const double hz : {120.0, 144.0, 240.0}) {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         const entt::entity e = eng->create_entity(TRS{}, 80u);
         RigidBody rb{};
         rb.motion_type = BodyMotionType::Kinematic;
@@ -999,12 +999,12 @@ int main() {
         float x = 0.0f;
         float prev_px = 0.0f;
         float max_err = 0.0f;
-        MetaFrameSnapshot snap{};
+        SkollaFrameSnapshot snap{};
         for (int i = 0; i < 64; ++i) {
             x += speed * dt;
             eng->set_local_transform(e, TRS{Vec3{x, 0.0f, 0.0f}});
-            meta_engine_step(handle, dt);
-            meta_engine_swap_and_poll(handle, &snap);
+            skolla_engine_step(handle, dt);
+            skolla_engine_swap_and_poll(handle, &snap);
             const float px = find_by_asset(snap, 80u)->px;
             if (i >= 16) {
                 max_err = std::max(max_err, std::fabs((px - prev_px) - speed * dt));
@@ -1013,14 +1013,14 @@ int main() {
         }
         CHECK(max_err < 1e-2f, "%.0f Hz kinematic motion is uniform (max_err=%.4f m)", hz,
               static_cast<double>(max_err));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 17. Children of bodies stay rigid and keep per-frame animation smooth ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
         const entt::entity spinner = eng->create_entity(TRS{}, 90u);
         const entt::entity arm = eng->create_entity(TRS{Vec3{3.0f, 0.0f, 0.0f}}, 91u);
@@ -1030,12 +1030,12 @@ int main() {
         rb.angular_velocity = {0.0f, 20.0f, 0.0f};
         eng->add_rigid_body(spinner, rb, Collider{});
 
-        MetaFrameSnapshot snap{};
+        SkollaFrameSnapshot snap{};
         float radius_err = 0.0f;
         for (int i = 0; i < 24; ++i) {
-            meta_engine_step(handle, 1.0f / 120.0f);
-            meta_engine_swap_and_poll(handle, &snap);
-            const MetaRenderTransform* a = find_by_asset(snap, 91u);
+            skolla_engine_step(handle, 1.0f / 120.0f);
+            skolla_engine_swap_and_poll(handle, &snap);
+            const SkollaRenderTransform* a = find_by_asset(snap, 91u);
             radius_err = std::max(radius_err, std::fabs(std::hypot(a->px, a->pz) - 3.0f));
         }
         CHECK(radius_err < 1e-3f, "child keeps its radius on a spinning body (err=%.4f m)",
@@ -1055,8 +1055,8 @@ int main() {
         for (int i = 0; i < 32; ++i) {
             local_x += 0.1f;
             eng->set_local_transform(part, TRS{Vec3{local_x, 0.0f, 0.0f}});
-            meta_engine_step(handle, 1.0f / 120.0f);
-            meta_engine_swap_and_poll(handle, &snap);
+            skolla_engine_step(handle, 1.0f / 120.0f);
+            skolla_engine_swap_and_poll(handle, &snap);
             const float rel = find_by_asset(snap, 93u)->px - find_by_asset(snap, 92u)->px;
             if (i >= 8) {
                 max_err = std::max(max_err, std::fabs((rel - prev_rel) - 0.1f));
@@ -1065,17 +1065,17 @@ int main() {
         }
         CHECK(max_err < 1e-3f, "animated child of a moving body is uniform (max_err=%.4f m)",
               static_cast<double>(max_err));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 18. Non-finite physics inputs are rejected ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         const entt::entity e = eng->create_entity(TRS{}, 95u);
         eng->add_rigid_body(e, RigidBody{}, Collider{});
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
         const float nan = std::nanf("");
         eng->set_gravity(Vec3{0.0f, nan, 0.0f});
         eng->apply_impulse(e, Vec3{nan, 0.0f, 0.0f});
@@ -1083,35 +1083,35 @@ int main() {
         eng->set_linear_velocity(e, Vec3{nan, 0.0f, 0.0f});
         eng->teleport_body(e, TRS{Vec3{nan, 0.0f, 0.0f}});
         for (int i = 0; i < 10; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
-        const Vec3 p = eng->registry().get<meta::WorldTransform>(e).trs.position;
+        const Vec3 p = eng->registry().get<skolla::WorldTransform>(e).trs.position;
         CHECK(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
                   std::isfinite(eng->gravity().y),
               "body and gravity stay finite (y=%.3f)", static_cast<double>(p.y));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 19. Scene loader: scaled default colliders & stray physics tokens ==\n");
     {
-        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_phase2_scale";
+        const auto dir = std::filesystem::temp_directory_path() / "skolla_engine_phase2_scale";
         std::filesystem::create_directories(dir);
         const std::string root = dir.string();
         {
-            std::ofstream f(dir / "meta_scene.txt");
+            std::ofstream f(dir / "skolla_scene.txt");
             f << "asset 1 m\n"
               << "entity Group pos 0 0 0 scale 4 asset 1\n"
               << "entity Slab parent Group pos 0 0 0 asset 1 body static\n"
               << "entity Ball pos 0 6 0 asset 1 body dynamic collider sphere 0.5\n";
         }
         {
-            const MetaEngineConfig cfg = make_config(root.c_str());
-            void* handle = meta_engine_create(&cfg);
+            const SkollaEngineConfig cfg = make_config(root.c_str());
+            void* handle = skolla_engine_create(&cfg);
             for (int i = 0; i < 180; ++i) {
-                meta_engine_step(handle, 1.0f / 60.0f);
+                skolla_engine_step(handle, 1.0f / 60.0f);
             }
-            MetaFrameSnapshot snap{};
-            meta_engine_swap_and_poll(handle, &snap);
+            SkollaFrameSnapshot snap{};
+            skolla_engine_swap_and_poll(handle, &snap);
             float ball_y = -99.0f;
             for (uint32_t i = 0; i < snap.transform_count; ++i) {
                 if (snap.transforms[i].sx < 2.0f) {
@@ -1121,20 +1121,20 @@ int main() {
             // Slab inherits scale 4 -> box half-height 2 -> ball rests at y = 2.5.
             CHECK(near(ball_y, 2.5f, 0.05f), "default collider uses world scale (ball y=%.3f)",
                   static_cast<double>(ball_y));
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
         }
         {
-            std::ofstream f(dir / "meta_scene.txt");
+            std::ofstream f(dir / "skolla_scene.txt");
             f << "asset 1 m\nentity A asset 1 friction 0.5\n";
         }
         {
-            const MetaEngineConfig cfg = make_config(root.c_str());
-            void* handle = meta_engine_create(&cfg);
-            meta_engine_step(handle, 1.0f / 60.0f);
-            MetaFrameSnapshot snap{};
-            meta_engine_swap_and_poll(handle, &snap);
+            const SkollaEngineConfig cfg = make_config(root.c_str());
+            void* handle = skolla_engine_create(&cfg);
+            skolla_engine_step(handle, 1.0f / 60.0f);
+            SkollaFrameSnapshot snap{};
+            skolla_engine_swap_and_poll(handle, &snap);
             CHECK(snap.transform_count == 0u, "friction without body/collider rejects the scene");
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
         }
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
@@ -1142,9 +1142,9 @@ int main() {
 
     std::printf("== 20. Kinematic child of a dynamic body renders rigidly attached ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
 
         const entt::entity hull = eng->create_entity(TRS{}, 1u);
@@ -1158,32 +1158,32 @@ int main() {
         kinematic.motion_type = BodyMotionType::Kinematic;
         eng->add_rigid_body(pod, kinematic, Collider{});
 
-        MetaFrameSnapshot snap{};
+        SkollaFrameSnapshot snap{};
         float max_err = 0.0f;
         for (int i = 0; i < 24; ++i) {
-            meta_engine_step(handle, 1.0f / 240.0f);
-            meta_engine_swap_and_poll(handle, &snap);
-            const MetaRenderTransform* h = find_by_asset(snap, 1u);
-            const MetaRenderTransform* p = find_by_asset(snap, 2u);
+            skolla_engine_step(handle, 1.0f / 240.0f);
+            skolla_engine_swap_and_poll(handle, &snap);
+            const SkollaRenderTransform* h = find_by_asset(snap, 1u);
+            const SkollaRenderTransform* p = find_by_asset(snap, 2u);
             max_err = std::max(max_err, std::hypot(p->px - h->px, p->py - h->py - 2.0f));
         }
         CHECK(max_err < 1e-3f, "kinematic child keeps its offset (err=%.4f m)",
               static_cast<double>(max_err));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 21. Per-frame driven kinematic velocity is independent of the frame rate ==\n");
     for (const bool with_callback : {false, true}) {
         for (const double hz : {30.0, 45.0, 60.0, 144.0}) {
-            const MetaEngineConfig cfg = make_config();
-            void* handle = meta_engine_create(&cfg);
-            auto* eng = static_cast<MetaEngine*>(handle);
+            const SkollaEngineConfig cfg = make_config();
+            void* handle = skolla_engine_create(&cfg);
+            auto* eng = static_cast<SkollaEngine*>(handle);
             const entt::entity e = eng->create_entity(TRS{}, 1u);
             RigidBody rb{};
             rb.motion_type = BodyMotionType::Kinematic;
             eng->add_rigid_body(e, rb, Collider{});
             if (with_callback) {
-                eng->set_fixed_step_callback([](MetaEngine&, float) {});
+                eng->set_fixed_step_callback([](SkollaEngine&, float) {});
             }
 
             const float dt = static_cast<float>(1.0 / hz);
@@ -1192,7 +1192,7 @@ int main() {
             for (int i = 0; i < 64; ++i) {
                 x += 3.0f * dt;
                 eng->set_local_transform(e, TRS{Vec3{x, 0.0f, 0.0f}});
-                meta_engine_step(handle, dt);
+                skolla_engine_step(handle, dt);
                 if (i >= 16) {
                     const float v = eng->registry().get<RigidBody>(e).linear_velocity.x;
                     max_err = std::max(max_err, std::fabs(v - 3.0f));
@@ -1200,22 +1200,22 @@ int main() {
             }
             CHECK(max_err < 0.01f, "%.0f Hz (callback=%d): body moves at 3 m/s (err=%.3f)", hz,
                   with_callback ? 1 : 0, static_cast<double>(max_err));
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
         }
     }
 
     std::printf("== 22. Colliders below a dynamic body do not push it, but stay solid ==\n");
     for (const BodyMotionType type : {BodyMotionType::Static, BodyMotionType::Kinematic}) {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
         const auto position = [eng](entt::entity e) {
-            return eng->registry().get<meta::WorldTransform>(e).trs.position;
+            return eng->registry().get<skolla::WorldTransform>(e).trs.position;
         };
         const auto run = [handle](int steps) {
             for (int i = 0; i < steps; ++i) {
-                meta_engine_step(handle, 1.0f / 60.0f);
+                skolla_engine_step(handle, 1.0f / 60.0f);
             }
         };
 
@@ -1256,12 +1256,12 @@ int main() {
         CHECK(std::fabs(position(body).x - position(hitbox).x) > 0.9f,
               "detached collider collides again (x=%.3f)",
               static_cast<double>(position(body).x));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
     for (const bool body_added_late : {false, true}) {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
         const entt::entity body = eng->create_entity(TRS{}, 1u);
         const entt::entity hitbox = eng->create_entity(TRS{Vec3{0.25f, 0.0f, 0.0f}}, 2u);
@@ -1271,7 +1271,7 @@ int main() {
             // The parent gets its body after the child already has one.
             eng->attach(body, hitbox);
             eng->add_rigid_body(hitbox, fixed, Collider{});
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
             eng->add_rigid_body(body, RigidBody{}, Collider{});
         } else {
             // Re-parented at runtime, after both bodies exist.
@@ -1280,17 +1280,17 @@ int main() {
             eng->attach(body, hitbox);
         }
         for (int i = 0; i < 60; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
-        const float x = eng->registry().get<meta::WorldTransform>(body).trs.position.x;
+        const float x = eng->registry().get<skolla::WorldTransform>(body).trs.position.x;
         CHECK(near(x, 0.0f), "carrier found after a runtime change (late=%d, x=%.3f)",
               body_added_late ? 1 : 0, static_cast<double>(x));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 23. Large piles fit the default limits; physics_limits overrides them ==\n");
     {
-        const auto pile = [](MetaEngine& eng, int count) {
+        const auto pile = [](SkollaEngine& eng, int count) {
             for (int i = 0; i < count; ++i) {
                 const entt::entity e = eng.create_entity(
                     TRS{Vec3{static_cast<float>(i % 20) * 0.99f,
@@ -1301,58 +1301,58 @@ int main() {
             }
         };
         {
-            const MetaEngineConfig cfg = make_config();
-            void* handle = meta_engine_create(&cfg);
-            auto* eng = static_cast<MetaEngine*>(handle);
+            const SkollaEngineConfig cfg = make_config();
+            void* handle = skolla_engine_create(&cfg);
+            auto* eng = static_cast<SkollaEngine*>(handle);
             pile(*eng, 3000);
             for (int i = 0; i < 3; ++i) {
-                meta_engine_step(handle, 1.0f / 60.0f);
+                skolla_engine_step(handle, 1.0f / 60.0f);
             }
-            const meta::physics::PhysicsStats ps = eng->physics_stats();
+            const skolla::physics::PhysicsStats ps = eng->physics_stats();
             CHECK(ps.capacity_errors == 0u && ps.temp_allocator_fallbacks == 0u,
                   "3000 touching boxes fit (errors=%llu, temp fallbacks=%llu)",
                   static_cast<unsigned long long>(ps.capacity_errors),
                   static_cast<unsigned long long>(ps.temp_allocator_fallbacks));
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
         }
 
-        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_phase2_limits";
+        const auto dir = std::filesystem::temp_directory_path() / "skolla_engine_phase2_limits";
         std::filesystem::create_directories(dir);
         const std::string root = dir.string();
         {
-            std::ofstream f(dir / "meta_scene.txt");
+            std::ofstream f(dir / "skolla_scene.txt");
             f << "physics_limits 1024 16 16\nasset 1 m\nentity A asset 1\n";
         }
         {
             static int capacity_warnings = 0;
-            MetaEngineConfig cfg = make_config(root.c_str());
+            SkollaEngineConfig cfg = make_config(root.c_str());
             cfg.log_callback = [](uint32_t, const char* message, void*) {
                 capacity_warnings += std::strstr(message, "out of contact space") != nullptr;
             };
-            void* handle = meta_engine_create(&cfg);
-            auto* eng = static_cast<MetaEngine*>(handle);
+            void* handle = skolla_engine_create(&cfg);
+            auto* eng = static_cast<SkollaEngine*>(handle);
             pile(*eng, 64);
             for (int i = 0; i < 10; ++i) {
-                meta_engine_step(handle, 1.0f / 60.0f);
+                skolla_engine_step(handle, 1.0f / 60.0f);
             }
             CHECK(eng->physics_stats().capacity_errors > 1u && capacity_warnings == 1,
                   "tiny scene limits overflow and warn once (errors=%llu, warnings=%d)",
                   static_cast<unsigned long long>(eng->physics_stats().capacity_errors),
                   capacity_warnings);
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
         }
         {
-            std::ofstream f(dir / "meta_scene.txt");
+            std::ofstream f(dir / "skolla_scene.txt");
             f << "asset 1 m\nentity A asset 1\nphysics_limits 1024 0 16\n";
         }
         {
-            const MetaEngineConfig cfg = make_config(root.c_str());
-            void* handle = meta_engine_create(&cfg);
-            meta_engine_step(handle, 1.0f / 60.0f);
-            MetaFrameSnapshot snap{};
-            meta_engine_swap_and_poll(handle, &snap);
+            const SkollaEngineConfig cfg = make_config(root.c_str());
+            void* handle = skolla_engine_create(&cfg);
+            skolla_engine_step(handle, 1.0f / 60.0f);
+            SkollaFrameSnapshot snap{};
+            skolla_engine_swap_and_poll(handle, &snap);
             CHECK(snap.transform_count == 0u, "out-of-range physics_limits rejects the scene");
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
         }
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
@@ -1360,19 +1360,19 @@ int main() {
 
     std::printf("== 24. Bodies falling asleep are synced once more ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
         const entt::entity e = eng->create_entity(TRS{}, 1u);
         RigidBody drifting{};
         drifting.linear_damping = 0.0f;
         drifting.linear_velocity = {0.01f, 0.0f, 0.0f}; // slow enough to fall asleep
         eng->add_rigid_body(e, drifting, Collider{});
-        MetaFrameSnapshot snap{};
+        SkollaFrameSnapshot snap{};
         for (int i = 0; i < 90; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
-            meta_engine_swap_and_poll(handle, &snap);
+            skolla_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_swap_and_poll(handle, &snap);
         }
         CHECK(eng->physics_stats().active_body_count == 0u, "slow body fell asleep");
         // Jolt zeroes the velocity when a body dozes off: seeing that proves the
@@ -1381,51 +1381,51 @@ int main() {
               "sleeping body's final state reached the ECS (vx=%.5f)",
               static_cast<double>(eng->registry().get<RigidBody>(e).linear_velocity.x));
         CHECK(find_by_asset(snap, 1u)->px ==
-                  eng->registry().get<meta::WorldTransform>(e).trs.position.x,
+                  eng->registry().get<skolla::WorldTransform>(e).trs.position.x,
               "sleeping body renders at its final pose");
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 25. Static bodies written per frame or by the callback reach Jolt ==\n");
     for (const bool with_callback : {false, true}) {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         const entt::entity level = eng->create_entity(TRS{}, 1u);
         const entt::entity prop = eng->create_entity(TRS{Vec3{2.0f, 0.0f, 0.0f}}, 2u);
         eng->attach(level, prop); // no body anywhere above the floor
         const entt::entity floor = spawn_floor(*eng, 3u);
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
 
         // Direct writes (as a gameplay system would do them), no teleport flag.
-        const auto raise = [floor, level](MetaEngine& engine) {
-            engine.registry().get<meta::LocalTransform>(floor).trs.position.y = 9.5f;
-            engine.registry().get<meta::LocalTransform>(level).trs.position.y = 4.0f;
+        const auto raise = [floor, level](SkollaEngine& engine) {
+            engine.registry().get<skolla::LocalTransform>(floor).trs.position.y = 9.5f;
+            engine.registry().get<skolla::LocalTransform>(level).trs.position.y = 4.0f;
         };
         if (with_callback) {
-            eng->set_fixed_step_callback([&](MetaEngine& engine, float) { raise(engine); });
+            eng->set_fixed_step_callback([&](SkollaEngine& engine, float) { raise(engine); });
         } else {
             raise(*eng);
         }
         const entt::entity ball = eng->create_entity(TRS{Vec3{0.0f, 13.0f, 0.0f}}, 4u);
         eng->add_rigid_body(ball, RigidBody{}, Collider{});
         for (int i = 0; i < 180; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
-        const float ball_y = eng->registry().get<meta::WorldTransform>(ball).trs.position.y;
-        const float prop_y = eng->registry().get<meta::WorldTransform>(prop).trs.position.y;
+        const float ball_y = eng->registry().get<skolla::WorldTransform>(ball).trs.position.y;
+        const float prop_y = eng->registry().get<skolla::WorldTransform>(prop).trs.position.y;
         CHECK(near(ball_y, 10.5f, 0.05f), "ball landed on the raised floor (callback=%d, y=%.3f)",
               with_callback ? 1 : 0, static_cast<double>(ball_y));
         CHECK(near(prop_y, 4.0f), "non-physics child followed its parent (callback=%d, y=%.3f)",
               with_callback ? 1 : 0, static_cast<double>(prop_y));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 26. Continuous collision detection is an opt-in per body ==\n");
     for (const bool ccd : {false, true}) {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
 
         const entt::entity wall = eng->create_entity(TRS{Vec3{5.5f, 0.0f, 0.0f}}, 1u);
@@ -1453,28 +1453,28 @@ int main() {
         eng->add_rigid_body(hitbox, fixed, pellet);
 
         for (int i = 0; i < 30; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
-        const float x = eng->registry().get<meta::WorldTransform>(bullet).trs.position.x;
-        const float free_x = eng->registry().get<meta::WorldTransform>(shooter).trs.position.x;
+        const float x = eng->registry().get<skolla::WorldTransform>(bullet).trs.position.x;
+        const float free_x = eng->registry().get<skolla::WorldTransform>(shooter).trs.position.x;
         CHECK(ccd ? x < 5.5f : x > 6.0f, "ccd=%d: thin wall %s the bullet (x=%.2f)", ccd ? 1 : 0,
               ccd ? "stops" : "misses", static_cast<double>(x));
         CHECK(near(free_x, 30.0f, 0.1f), "ccd=%d: own hitbox does not block (x=%.2f)",
               ccd ? 1 : 0, static_cast<double>(free_x));
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
     {
-        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_phase2_ccd";
+        const auto dir = std::filesystem::temp_directory_path() / "skolla_engine_phase2_ccd";
         std::filesystem::create_directories(dir);
         const std::string root = dir.string();
         const auto load = [&](const char* bullet_line) -> float {
-            std::ofstream(dir / "meta_scene.txt")
+            std::ofstream(dir / "skolla_scene.txt")
                 << "gravity 0 0 0\nasset 1 m\n"
                 << "entity Wall pos 5.5 0 0 asset 1 collider box 0.1 5 5\n"
                 << bullet_line << "\n";
-            const MetaEngineConfig cfg = make_config(root.c_str());
-            void* handle = meta_engine_create(&cfg);
-            auto* eng = static_cast<MetaEngine*>(handle);
+            const SkollaEngineConfig cfg = make_config(root.c_str());
+            void* handle = skolla_engine_create(&cfg);
+            auto* eng = static_cast<SkollaEngine*>(handle);
             entt::entity bullet = entt::null;
             for (auto [e, rb] : eng->registry().view<RigidBody>().each()) {
                 if (rb.motion_type == BodyMotionType::Dynamic) {
@@ -1487,11 +1487,11 @@ int main() {
                 eng->apply_impulse(bullet, Vec3{0.0f, 0.0f, 0.0f}); // spawns it
                 eng->set_linear_velocity(bullet, Vec3{60.0f, 0.0f, 0.0f});
                 for (int i = 0; i < 30; ++i) {
-                    meta_engine_step(handle, 1.0f / 60.0f);
+                    skolla_engine_step(handle, 1.0f / 60.0f);
                 }
-                x = eng->registry().get<meta::WorldTransform>(bullet).trs.position.x;
+                x = eng->registry().get<skolla::WorldTransform>(bullet).trs.position.x;
             }
-            meta_engine_destroy(handle);
+            skolla_engine_destroy(handle);
             return x;
         };
         const float x = load("entity B asset 1 body dynamic ccd collider sphere 0.1");
@@ -1506,12 +1506,12 @@ int main() {
 
     std::printf("== 27. Teleport and early spawn see parents moved since the last step ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
         const auto world_x = [eng](entt::entity e) {
-            return eng->registry().get<meta::WorldTransform>(e).trs.position.x;
+            return eng->registry().get<skolla::WorldTransform>(e).trs.position.x;
         };
 
         const entt::entity top = eng->create_entity(TRS{}, 1u);
@@ -1522,11 +1522,11 @@ int main() {
         RigidBody fixed{};
         fixed.motion_type = BodyMotionType::Static;
         eng->add_rigid_body(leaf, fixed, Collider{});
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
 
         eng->set_local_transform(top, TRS{Vec3{10.0f, 0.0f, 0.0f}}); // grandparent
         eng->teleport_body(leaf, TRS{Vec3{5.0f, 0.0f, 0.0f}});
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
         CHECK(near(world_x(leaf), 5.0f), "teleported child lands on the target (x=%.3f)",
               static_cast<double>(world_x(leaf)));
 
@@ -1541,23 +1541,23 @@ int main() {
         eng->apply_impulse(late, Vec3{0.0f, 0.0f, 2.0f});
         CHECK(eng->physics_stats().body_count == bodies_before + 1u,
               "only the body that needs it is spawned early");
-        meta_engine_step(handle, 1.0f / 60.0f);
+        skolla_engine_step(handle, 1.0f / 60.0f);
         CHECK(near(world_x(late), -39.0f), "it spawned at its parent's new position (x=%.3f)",
               static_cast<double>(world_x(late)));
         CHECK(eng->registry().get<RigidBody>(late).linear_velocity.z > 1.0f &&
                   eng->physics_stats().body_count == bodies_before + 2u,
               "impulse applied; the other body spawned on the next step");
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
 
     std::printf("== 28. Child colliders form a compound shape with their dynamic body ==\n");
     {
-        const MetaEngineConfig cfg = make_config();
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config();
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         eng->set_gravity(Vec3{0.0f, 0.0f, 0.0f});
         const auto position = [eng](entt::entity e) {
-            return eng->registry().get<meta::WorldTransform>(e).trs.position;
+            return eng->registry().get<skolla::WorldTransform>(e).trs.position;
         };
         const auto velocity = [eng](entt::entity e) {
             return eng->registry().get<RigidBody>(e).linear_velocity;
@@ -1567,7 +1567,7 @@ int main() {
         };
         const auto run = [handle](int steps) {
             for (int i = 0; i < steps; ++i) {
-                meta_engine_step(handle, 1.0f / 60.0f);
+                skolla_engine_step(handle, 1.0f / 60.0f);
             }
         };
         RigidBody fixed{};
@@ -1601,7 +1601,7 @@ int main() {
         const entt::entity tip = child_collider(arm, Vec3{3.0f, 0.0f, 0.0f});
         run(1);
         CHECK(eng->physics_stats().body_count == 1u &&
-                  eng->registry().all_of<meta::CompoundPart>(tip),
+                  eng->registry().all_of<skolla::CompoundPart>(tip),
               "a child collider is part of the body, not a body (bodies=%u)",
               eng->physics_stats().body_count);
 
@@ -1618,7 +1618,7 @@ int main() {
 
         reset();
         CHECK(eng->physics_stats().body_count == 1u &&
-                  eng->registry().all_of<meta::CompoundPart>(tip),
+                  eng->registry().all_of<skolla::CompoundPart>(tip),
               "parts survive a respawn of their body");
         eng->apply_impulse(body, Vec3{0.0f, 2.0f, 0.0f});
         run(1);
@@ -1632,7 +1632,7 @@ int main() {
         run(1);
         CHECK(!probe(3.0f), "a moved part no longer blocks its old place");
         CHECK(probe(6.0f), "a moved part blocks its new place");
-#if META_TEST_TRACK_ALLOCS
+#if SKOLLA_TEST_TRACK_ALLOCS
         reset();
         const auto animate = [&](int i) {
             eng->set_local_transform(tip, TRS{Vec3{6.0f + 0.01f * static_cast<float>(i), 0.0f, 0.0f}});
@@ -1665,7 +1665,7 @@ int main() {
         eng->detach(arm);
         run(1);
         CHECK(eng->physics_stats().body_count == 2u &&
-                  !eng->registry().all_of<meta::CompoundPart>(tip),
+                  !eng->registry().all_of<skolla::CompoundPart>(tip),
               "detaching a subtree gives its colliders their own bodies (bodies=%u)",
               eng->physics_stats().body_count);
         eng->attach(body, arm);
@@ -1677,7 +1677,7 @@ int main() {
         eng->add_rigid_body(arm, RigidBody{BodyMotionType::Kinematic}, Collider{});
         run(1);
         CHECK(eng->physics_stats().body_count == 3u &&
-                  !eng->registry().all_of<meta::CompoundPart>(tip),
+                  !eng->registry().all_of<skolla::CompoundPart>(tip),
               "colliders below a kinematic child stay separate (bodies=%u)",
               eng->physics_stats().body_count);
 
@@ -1694,27 +1694,27 @@ int main() {
         eng->destroy_entity(body);
         run(1);
         CHECK(eng->physics_stats().body_count == 0u, "destroying the body removes everything");
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
     }
     {
         // Legs authored in a scene file, on a scaled parent, carry the weight.
-        const auto dir = std::filesystem::temp_directory_path() / "meta_engine_phase2_compound";
+        const auto dir = std::filesystem::temp_directory_path() / "skolla_engine_phase2_compound";
         std::filesystem::create_directories(dir);
         const std::string root = dir.string();
-        std::ofstream(dir / "meta_scene.txt")
+        std::ofstream(dir / "skolla_scene.txt")
             << "asset 1 m\n"
             << "entity Floor pos 0 -0.5 0 asset 1 body static collider box 20 0.5 20\n"
             << "entity Table pos 0 5 0 scale 2 asset 1 body dynamic mass 8 collider box 2 0.2 1\n"
             << "entity LegL parent Table pos -0.8 -1 0 asset 1 collider box 0.2 1 1\n"
             << "entity LegR parent Table pos 0.8 -1 0 asset 1 collider box 0.2 1 1\n";
-        const MetaEngineConfig cfg = make_config(root.c_str());
-        void* handle = meta_engine_create(&cfg);
-        auto* eng = static_cast<MetaEngine*>(handle);
+        const SkollaEngineConfig cfg = make_config(root.c_str());
+        void* handle = skolla_engine_create(&cfg);
+        auto* eng = static_cast<SkollaEngine*>(handle);
         for (int i = 0; i < 240; ++i) {
-            meta_engine_step(handle, 1.0f / 60.0f);
+            skolla_engine_step(handle, 1.0f / 60.0f);
         }
         float table_y = -99.0f;
-        for (auto [e, rb, w] : eng->registry().view<RigidBody, meta::WorldTransform>().each()) {
+        for (auto [e, rb, w] : eng->registry().view<RigidBody, skolla::WorldTransform>().each()) {
             if (rb.motion_type == BodyMotionType::Dynamic) {
                 table_y = w.trs.position.y;
             }
@@ -1723,7 +1723,7 @@ int main() {
         CHECK(eng->physics_stats().body_count == 2u && near(table_y, 3.0f, 0.05f),
               "table stands on its two legs (y=%.3f, bodies=%u)", static_cast<double>(table_y),
               eng->physics_stats().body_count);
-        meta_engine_destroy(handle);
+        skolla_engine_destroy(handle);
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
     }

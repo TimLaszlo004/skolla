@@ -3,23 +3,23 @@
  * @brief Phase 1 placeholder gameplay systems (wave field + orbits).
  *
  * Replaced in Phase 3 by .wasm gameplay modules driven by the batched
- * linear-memory runtime. Uses canonical MetaKeyCode values from
- * include/meta_engine/meta_input_event.h.
+ * linear-memory runtime. Uses canonical SkollaKeyCode values from
+ * include/skolla_engine/skolla_input_event.h.
  */
 
-#ifndef META_ENGINE_CORE_DEMO_SYSTEMS_H
-#define META_ENGINE_CORE_DEMO_SYSTEMS_H
+#ifndef SKOLLA_ENGINE_CORE_DEMO_SYSTEMS_H
+#define SKOLLA_ENGINE_CORE_DEMO_SYSTEMS_H
 
 #include <cstdint>
 #include <vector>
 
 #include <entt/entt.hpp>
 
-#include "meta_engine/meta_input_event.h"
+#include "skolla_engine/skolla_input_event.h"
 
-namespace meta::demo {
+namespace skolla::demo {
 
-/** @brief Mutable wave field parameters (owned by MetaEngine). */
+/** @brief Mutable wave field parameters (owned by SkollaEngine). */
 struct DemoState {
     float    amplitude = 1.2f;    /**< Peak wave height in world units. */
     float    travel_speed = 2.4f; /**< Wave propagation speed (rad/s). */
@@ -30,11 +30,11 @@ struct DemoState {
 
 /** @brief Updates DemoWave entities and applies canonical keyboard edge events. */
 void update_wave_system(entt::registry& registry, DemoState& state, float dt,
-                        const std::vector<MetaInputEvent>& input_events);
+                        const std::vector<SkollaInputEvent>& input_events);
 
 /** @brief Advances DemoOrbit entities around their parent origin. */
 void update_orbit_system(entt::registry& registry, float dt);
 
-} // namespace meta::demo
+} // namespace skolla::demo
 
-#endif /* META_ENGINE_CORE_DEMO_SYSTEMS_H */
+#endif /* SKOLLA_ENGINE_CORE_DEMO_SYSTEMS_H */

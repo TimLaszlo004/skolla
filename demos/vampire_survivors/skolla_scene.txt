@@ -1,4 +1,4 @@
-# Vampire Survivors 3D Top-Down Demo — Meta-Engine Scene Manifest
+# Vampire Survivors 3D Top-Down Demo — Skolla Scene Manifest
 # Loaded identically by BOTH the Unity and Godot generic host bindings!
 
 gravity 0 -20 0

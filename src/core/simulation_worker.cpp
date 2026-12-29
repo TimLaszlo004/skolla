@@ -11,7 +11,7 @@
 
 #include "core/log.h"
 
-namespace meta {
+namespace skolla {
 
 namespace {
 constexpr float kWorkerMaxDeltaSeconds = 0.25f;
@@ -22,12 +22,12 @@ SimulationWorker::~SimulationWorker() {
 }
 
 bool SimulationWorker::start(StepCallback step_cb, double target_hz) {
-    if (META_HAS_THREADS == 0) {
-        META_LOG_WARN("SimulationWorker::start: this platform has no threads");
+    if (SKOLLA_HAS_THREADS == 0) {
+        SKOLLA_LOG_WARN("SimulationWorker::start: this platform has no threads");
         return false;
     }
     if (!step_cb || !std::isfinite(target_hz) || target_hz <= 0.0 || target_hz > 1000.0) {
-        META_LOG_WARN("SimulationWorker::start rejected invalid callback or target_hz=%f",
+        SKOLLA_LOG_WARN("SimulationWorker::start rejected invalid callback or target_hz=%f",
                       target_hz);
         return false;
     }
@@ -90,9 +90,9 @@ void SimulationWorker::run_loop_(double target_hz) {
         try {
             step_cb_(dt);
         } catch (const std::exception& e) {
-            META_LOG_ERROR("SimulationWorker: exception in step: %s", e.what());
+            SKOLLA_LOG_ERROR("SimulationWorker: exception in step: %s", e.what());
         } catch (...) {
-            META_LOG_ERROR("SimulationWorker: unknown exception in step");
+            SKOLLA_LOG_ERROR("SimulationWorker: unknown exception in step");
         }
 
         next_tick += period;
@@ -109,4 +109,4 @@ void SimulationWorker::run_loop_(double target_hz) {
     }
 }
 
-} // namespace meta
+} // namespace skolla

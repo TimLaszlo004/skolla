@@ -8,7 +8,7 @@
 #include "core/log.h"
 #include "ecs/components.h"
 
-namespace meta::hierarchy {
+namespace skolla::hierarchy {
 
 namespace {
 
@@ -150,7 +150,7 @@ void unlink_from_parent(entt::registry& registry, entt::entity child) {
 
 bool attach_child(entt::registry& registry, entt::entity parent, entt::entity child) {
     if (!registry.valid(parent) || !registry.valid(child) || parent == child) {
-        META_LOG_WARN("attach_child rejected: invalid parent/child (parent=%u child=%u)",
+        SKOLLA_LOG_WARN("attach_child rejected: invalid parent/child (parent=%u child=%u)",
                       static_cast<uint32_t>(entt::to_integral(parent)),
                       static_cast<uint32_t>(entt::to_integral(child)));
         return false;
@@ -159,7 +159,7 @@ bool attach_child(entt::registry& registry, entt::entity parent, entt::entity ch
     // Cycle check: attaching an ancestor under its own descendant would cause
     // an infinite loop during DFS transform propagation and subtree teardown.
     if (is_ancestor(registry, child, parent)) {
-        META_LOG_ERROR("attach_child rejected: cycle detected (parent=%u child=%u)",
+        SKOLLA_LOG_ERROR("attach_child rejected: cycle detected (parent=%u child=%u)",
                        static_cast<uint32_t>(entt::to_integral(parent)),
                        static_cast<uint32_t>(entt::to_integral(child)));
         return false;
@@ -449,4 +449,4 @@ void sync_subtree_teleport(entt::registry& registry, entt::entity root,
     }
 }
 
-} // namespace meta::hierarchy
+} // namespace skolla::hierarchy

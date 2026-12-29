@@ -1,4 +1,4 @@
-// MetaGlbLoader.cs
+// SkollaGlbLoader.cs
 //
 // Generic, zero-dependency binary glTF 2.0 (.glb) loader for Unity bindings.
 // Converts canonical RH Y-up glTF meshes into Unity LH Y-up Mesh + URP Lit
@@ -14,9 +14,9 @@ using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
 
-namespace MetaEngine
+namespace SkollaEngine
 {
-    public readonly struct MetaMeshPart
+    public readonly struct SkollaMeshPart
     {
         public readonly Mesh Mesh;
         public readonly Material Material;
@@ -24,7 +24,7 @@ namespace MetaEngine
         public readonly Color EmissiveColor;
         public readonly bool HasEmission;
 
-        public MetaMeshPart(Mesh mesh, Material material, Color baseColor, Color emissiveColor, bool hasEmission)
+        public SkollaMeshPart(Mesh mesh, Material material, Color baseColor, Color emissiveColor, bool hasEmission)
         {
             Mesh = mesh;
             Material = material;
@@ -34,13 +34,13 @@ namespace MetaEngine
         }
     }
 
-    public static class MetaGlbLoader
+    public static class SkollaGlbLoader
     {
         private const uint kGlbMagic = 0x46546C67u;  // "glTF"
         private const uint kChunkJson = 0x4E4F534Au; // "JSON"
         private const uint kChunkBin = 0x004E4942u;  // "BIN\0"
 
-        public static bool TryLoad(string path, List<UnityEngine.Object> ownedOut, out MetaMeshPart[] parts)
+        public static bool TryLoad(string path, List<UnityEngine.Object> ownedOut, out SkollaMeshPart[] parts)
         {
             parts = null;
             if (!File.Exists(path))
@@ -196,7 +196,7 @@ namespace MetaEngine
             }
 
             // Build mesh primitives across all meshes in the glb
-            var result = new List<MetaMeshPart>();
+            var result = new List<SkollaMeshPart>();
             for (int mi = 0; mi < meshes.Count; ++mi)
             {
                 var meshDict = meshes[mi] as Dictionary<string, object>;
@@ -238,7 +238,7 @@ namespace MetaEngine
 
                     ownedOut.Add(mesh);
                     var bm = builtMats[matIdx];
-                    result.Add(new MetaMeshPart(mesh, bm.mat, bm.baseCol, bm.emissive, bm.hasEmissive));
+                    result.Add(new SkollaMeshPart(mesh, bm.mat, bm.baseCol, bm.emissive, bm.hasEmissive));
                 }
             }
 
@@ -254,11 +254,11 @@ namespace MetaEngine
                                                 Texture2D baseTex, Color? emission)
         {
             var template = Resources.Load<Material>(
-                emission.HasValue ? "MetaDemoLitEmissive" : "MetaDemoLit");
+                emission.HasValue ? "SkollaDemoLitEmissive" : "SkollaDemoLit");
             var mat = template != null
                 ? new Material(template)
                 : new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            mat.name = "MetaGlbMaterial";
+            mat.name = "SkollaGlbMaterial";
             mat.enableInstancing = true;
             mat.SetColor("_BaseColor", baseColor);
             mat.SetFloat("_Metallic", metallic);

@@ -1,14 +1,14 @@
 # Isolated ozz-animation static build wrapper.
 #
 # Built inside its own CMake subdirectory so ozz's internal -Werror and output
-# directory overrides never leak into Meta-Engine targets, and so hidden symbol
+# directory overrides never leak into Skolla targets, and so hidden symbol
 # visibility, PIC, -ffp-contract=off, and sanitizer flags match the engine.
 
 if(NOT DEFINED OZZ_ROOT_DIR OR NOT EXISTS "${OZZ_ROOT_DIR}/include/ozz/animation/runtime/skeleton.h")
     message(FATAL_ERROR "OZZ_ROOT_DIR is not set or invalid: '${OZZ_ROOT_DIR}'")
 endif()
 
-function(meta_ozz_configure_target target_name)
+function(skolla_ozz_configure_target target_name)
     set_target_properties(${target_name} PROPERTIES
         POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden
@@ -32,12 +32,12 @@ function(meta_ozz_configure_target target_name)
                 AND NOT EMSCRIPTEN AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
             target_compile_options(${target_name} PRIVATE -msse4.2 -mpopcnt)
         endif()
-        if(META_ENABLE_ASAN)
+        if(SKOLLA_ENABLE_ASAN)
             # ozz's MemoryStream calls memcpy(..., nullptr, 0) on empty buffers
             # during initial resize/read.
             target_compile_options(${target_name} PRIVATE
                 -fsanitize=address,undefined -fno-sanitize=nonnull-attribute -fno-omit-frame-pointer)
-        elseif(META_ENABLE_TSAN)
+        elseif(SKOLLA_ENABLE_TSAN)
             target_compile_options(${target_name} PRIVATE
                 -fsanitize=thread -fno-omit-frame-pointer)
         endif()
@@ -61,7 +61,7 @@ add_library(ozz_base STATIC
     "${OZZ_ROOT_DIR}/src/base/maths/soa_math_archive.cc"
     "${OZZ_ROOT_DIR}/src/base/maths/simd_math_archive.cc"
 )
-meta_ozz_configure_target(ozz_base)
+skolla_ozz_configure_target(ozz_base)
 
 add_library(ozz_animation STATIC
     "${OZZ_ROOT_DIR}/src/animation/runtime/animation.cc"
@@ -79,7 +79,7 @@ add_library(ozz_animation STATIC
     "${OZZ_ROOT_DIR}/src/animation/runtime/track_triggering_job.cc"
 )
 target_link_libraries(ozz_animation PUBLIC ozz_base)
-meta_ozz_configure_target(ozz_animation)
+skolla_ozz_configure_target(ozz_animation)
 
 add_library(ozz_animation_offline STATIC
     "${OZZ_ROOT_DIR}/src/animation/offline/raw_animation.cc"
@@ -98,4 +98,4 @@ add_library(ozz_animation_offline STATIC
     "${OZZ_ROOT_DIR}/src/animation/offline/track_optimizer.cc"
 )
 target_link_libraries(ozz_animation_offline PUBLIC ozz_animation)
-meta_ozz_configure_target(ozz_animation_offline)
+skolla_ozz_configure_target(ozz_animation_offline)

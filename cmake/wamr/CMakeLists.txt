@@ -2,7 +2,7 @@
 #
 # Built inside its own CMake subdirectory so WAMR's internal add_definitions(),
 # include_directories(), and CMAKE_C_FLAGS mutations stay strictly scoped and
-# never leak into Meta-Engine targets.
+# never leak into Skolla targets.
 
 if(NOT DEFINED WAMR_ROOT_DIR OR NOT EXISTS "${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake")
     message(FATAL_ERROR "WAMR_ROOT_DIR is not set or invalid: '${WAMR_ROOT_DIR}'")
@@ -48,7 +48,7 @@ endif()
 #    ASan/TSan.
 set(WAMR_BUILD_INTERP 1)
 set(WAMR_BUILD_FAST_INTERP 1)
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR META_ENABLE_TSAN)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR SKOLLA_ENABLE_TSAN)
     set(WAMR_BUILD_AOT 0)
 else()
     set(WAMR_BUILD_AOT 1)
@@ -60,9 +60,9 @@ set(WAMR_BUILD_LIBC_WASI 0)
 set(WAMR_BUILD_LIB_PTHREAD 0)
 set(WAMR_BUILD_LIB_WASI_THREADS 0)
 # Per-call instruction budget, so a guest that never returns cannot hang the
-# simulation thread (interpreter only; meta_aotc.py instruments AOT modules).
+# simulation thread (interpreter only; skolla_aotc.py instruments AOT modules).
 set(WAMR_BUILD_INSTRUCTION_METERING 1)
-# The AOT safety marker is a custom section (see tools/meta_aotc.py).
+# The AOT safety marker is a custom section (see tools/skolla_aotc.py).
 set(WAMR_BUILD_LOAD_CUSTOM_SECTION 1)
 set(WAMR_BUILD_SIMD 0)
 # LLVM 19+ (clang, rustc, zig) emits reference-types encodings by default, e.g. a
@@ -91,7 +91,7 @@ set_target_properties(vmlib PROPERTIES
 )
 
 # Force empty WASM_RUNTIME_API_EXTERN on both WAMR and its private callers so
-# ZERO WAMR symbols are ever exported from libmeta_engine on Windows/macOS/Linux.
+# ZERO WAMR symbols are ever exported from libskolla_engine on Windows/macOS/Linux.
 target_compile_definitions(vmlib PUBLIC "WASM_RUNTIME_API_EXTERN=")
 
 target_include_directories(vmlib SYSTEM INTERFACE
@@ -106,12 +106,12 @@ endif()
 
 if(NOT MSVC)
     target_compile_options(vmlib PRIVATE -fvisibility=hidden -Wno-unused-function -Wno-sign-compare)
-    if(META_ENABLE_ASAN)
+    if(SKOLLA_ENABLE_ASAN)
         # WAMR's fast-interpreter bytecode stream intentionally packs unaligned
         # immediates (WAMR's own config_common.cmake uses -fno-sanitize=alignment).
         target_compile_options(vmlib PRIVATE
             -fsanitize=address,undefined -fno-sanitize=alignment -fno-omit-frame-pointer)
-    elseif(META_ENABLE_TSAN)
+    elseif(SKOLLA_ENABLE_TSAN)
         target_compile_options(vmlib PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
     endif()
 endif()

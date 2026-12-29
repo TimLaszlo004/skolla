@@ -1,10 +1,10 @@
 /**
  * @file terminal_demo.cpp
- * @brief Interactive "mock host" demo for the Meta-Game Engine (Phase 1).
+ * @brief Interactive "mock host" demo for the Skolla-Game Engine (Phase 1).
  *
  * Usage:
- *   meta_demo            interactive (needs a TTY on POSIX; WASD to move, Q to quit)
- *   meta_demo --auto N   scripted run of N frames, no TTY needed (CI-safe)
+ *   skolla_demo            interactive (needs a TTY on POSIX; WASD to move, Q to quit)
+ *   skolla_demo --auto N   scripted run of N frames, no TTY needed (CI-safe)
  */
 
 #include <chrono>
@@ -22,12 +22,12 @@
 #endif
 
 #include "core/engine.h"
-#include "meta_engine/meta_engine_c_api.h"
-#include "meta_engine/meta_input_event.h"
+#include "skolla_engine/skolla_engine_c_api.h"
+#include "skolla_engine/skolla_input_event.h"
 
-using meta::MetaEngine;
-using meta::math::TRS;
-using meta::math::Vec3;
+using skolla::SkollaEngine;
+using skolla::math::TRS;
+using skolla::math::Vec3;
 
 namespace {
 
@@ -146,7 +146,7 @@ private:
     }
 
     void* engine_ = nullptr;
-    MetaEngine* impl_ = nullptr;
+    SkollaEngine* impl_ = nullptr;
     bool running_ = true;
 
     void build_scene();
@@ -155,8 +155,8 @@ private:
     void author_gameplay(float dt);
     void forward_input();
     void step_engine(float dt);
-    void host_honor_commands(const MetaFrameSnapshot& snapshot);
-    void render(const MetaFrameSnapshot& snapshot, double fps);
+    void host_honor_commands(const SkollaFrameSnapshot& snapshot);
+    void render(const SkollaFrameSnapshot& snapshot, double fps);
     void spawn_meteor();
 };
 
@@ -265,13 +265,13 @@ void Demo::spawn_meteor() {
 void Demo::forward_input() {
     // Report edges only: one PRESS when a key goes down, one RELEASE when it
     // goes up, as the input contract expects.
-    MetaInputEvent events[4]{};
+    SkollaInputEvent events[4]{};
     uint32_t count = 0;
     const struct {
         char key;
         uint32_t code;
     } keys[] = {
-        {'w', META_KEY_W}, {'a', META_KEY_A}, {'s', META_KEY_S}, {'d', META_KEY_D},
+        {'w', SKOLLA_KEY_W}, {'a', SKOLLA_KEY_A}, {'s', SKOLLA_KEY_S}, {'d', SKOLLA_KEY_D},
     };
     for (const auto& k : keys) {
         const int slot = k.key - 'a';
@@ -280,26 +280,26 @@ void Demo::forward_input() {
             continue;
         }
         sent_down_[slot] = down;
-        MetaInputEvent& ev = events[count++];
-        ev.device_type = META_INPUT_KEYBOARD;
+        SkollaInputEvent& ev = events[count++];
+        ev.device_type = SKOLLA_INPUT_KEYBOARD;
         ev.code = k.code;
-        ev.action = down ? META_INPUT_ACTION_PRESS : META_INPUT_ACTION_RELEASE;
+        ev.action = down ? SKOLLA_INPUT_ACTION_PRESS : SKOLLA_INPUT_ACTION_RELEASE;
     }
     if (count > 0u) {
-        (void)meta_engine_push_input(engine_, events, count,
-                                     static_cast<uint32_t>(sizeof(MetaInputEvent)));
+        (void)skolla_engine_push_input(engine_, events, count,
+                                     static_cast<uint32_t>(sizeof(SkollaInputEvent)));
     }
 }
 
-void Demo::host_honor_commands(const MetaFrameSnapshot& snapshot) {
+void Demo::host_honor_commands(const SkollaFrameSnapshot& snapshot) {
     for (uint32_t i = 0; i < snapshot.command_count; ++i) {
-        const MetaCommand& cmd = snapshot.commands[i];
+        const SkollaCommand& cmd = snapshot.commands[i];
         char line[128];
-        if (cmd.type == META_CMD_INSTANTIATE) {
+        if (cmd.type == SKOLLA_CMD_INSTANTIATE) {
             std::snprintf(line, sizeof(line), "host: GPU instance #%u created (asset %u)",
                           cmd.handle_id, cmd.secondary_id);
             push_log(line, 32);
-        } else if (cmd.type == META_CMD_DESTROY) {
+        } else if (cmd.type == SKOLLA_CMD_DESTROY) {
             std::snprintf(line, sizeof(line), "host: GPU instance #%u destroyed", cmd.handle_id);
             push_log(line, 31);
         } else {
@@ -309,10 +309,10 @@ void Demo::host_honor_commands(const MetaFrameSnapshot& snapshot) {
     }
 }
 
-void Demo::render(const MetaFrameSnapshot& snapshot, double fps) {
+void Demo::render(const SkollaFrameSnapshot& snapshot, double fps) {
     std::vector<Cell> grid(static_cast<size_t>(kMapWidth * kMapHeight));
     for (uint32_t i = 0; i < snapshot.transform_count; ++i) {
-        const MetaRenderTransform& t = snapshot.transforms[i];
+        const SkollaRenderTransform& t = snapshot.transforms[i];
         char glyph = '?';
         int color = 0;
         switch (t.asset_id) {
@@ -335,7 +335,7 @@ void Demo::render(const MetaFrameSnapshot& snapshot, double fps) {
     out.reserve(4096);
     out += "\x1b[H\x1b[2J";
     out += "+------------------------------------------------------------------------------+\n";
-    out += "| META-ENGINE PHASE 1 DEMO -- headless sim -> terminal rasterizer (mock host)  |\n";
+    out += "| SKOLLA PHASE 1 DEMO -- headless sim -> terminal rasterizer (mock host)  |\n";
     out += "+------------------------------------------------------------------------------+\n|";
     for (int row = 0; row < kMapHeight; ++row) {
         for (int col = 0; col < kMapWidth; ++col) {
@@ -352,7 +352,7 @@ void Demo::render(const MetaFrameSnapshot& snapshot, double fps) {
     }
     out += "\r+------------------------------------------------------------------------------+\n";
 
-    const meta::EngineStatsSnapshot st = impl_->stats();
+    const skolla::EngineStatsSnapshot st = impl_->stats();
     char stats[512];
     std::snprintf(stats, sizeof(stats),
                   " frame %u  fps %.1f | transforms %u (%u batches) | meteors %zu\n"
@@ -373,21 +373,21 @@ void Demo::render(const MetaFrameSnapshot& snapshot, double fps) {
     std::fflush(stdout);
 }
 
-void Demo::step_engine(float dt) { (void)meta_engine_step(engine_, dt); }
+void Demo::step_engine(float dt) { (void)skolla_engine_step(engine_, dt); }
 
 int Demo::run() {
-    MetaEngineConfig cfg{};
-    cfg.abi_version = META_ENGINE_ABI_VERSION;
-    cfg.struct_size = static_cast<uint32_t>(sizeof(MetaEngineConfig));
+    SkollaEngineConfig cfg{};
+    cfg.abi_version = SKOLLA_ENGINE_ABI_VERSION;
+    cfg.struct_size = static_cast<uint32_t>(sizeof(SkollaEngineConfig));
     cfg.project_root_path = ".";
     cfg.is_compiled_mode = 0u;
 
-    engine_ = meta_engine_create(&cfg);
+    engine_ = skolla_engine_create(&cfg);
     if (engine_ == nullptr) {
-        std::fprintf(stderr, "demo: meta_engine_create failed\n");
+        std::fprintf(stderr, "demo: skolla_engine_create failed\n");
         return 1;
     }
-    impl_ = static_cast<MetaEngine*>(engine_);
+    impl_ = static_cast<SkollaEngine*>(engine_);
 
     build_scene();
 
@@ -417,8 +417,8 @@ int Demo::run() {
         forward_input();
         step_engine(1.0f / 30.0f);
 
-        MetaFrameSnapshot snapshot{};
-        (void)meta_engine_swap_and_poll(engine_, &snapshot);
+        SkollaFrameSnapshot snapshot{};
+        (void)skolla_engine_swap_and_poll(engine_, &snapshot);
         host_honor_commands(snapshot);
 
         const auto now = Clock::now();
@@ -438,11 +438,11 @@ int Demo::run() {
         }
     }
 
-    const meta::EngineStatsSnapshot st = impl_->stats();
+    const skolla::EngineStatsSnapshot st = impl_->stats();
     std::printf("\ndemo: exited after %u frames (%u inputs processed, %u commands, %u steps)\n",
                 frame_index_, st.inputs_processed, st.commands_emitted, st.steps);
 
-    meta_engine_destroy(engine_);
+    skolla_engine_destroy(engine_);
     return 0;
 }
 

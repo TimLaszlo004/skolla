@@ -1,6 +1,6 @@
 # Phase 1 Code Review: open items
 
-Scope: Phase 1 of `meta-game-engine-implementation-plan.md`. Only items still
+Scope: Phase 1 of `skolla-implementation-plan.md`. Only items still
 open are listed. None affects correctness today.
 
 - `batch_lookup_` and `batch_buckets_` never shrink; they grow with every

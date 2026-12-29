@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compiles a WASM gameplay system into a .aot module the Meta-Engine will load.
+"""Compiles a WASM gameplay system into a .aot module the Skolla will load.
 
 wamrc's defaults are unsafe here: on 64-bit targets it omits memory bounds
 checks (the engine runs without hardware ones), and it has no way to stop a
@@ -21,9 +21,9 @@ import sys
 import tempfile
 
 # Must match kAotMarkerSection / kAotMarker in src/wasm/wasm_runtime.cpp.
-MARKER_SECTION = b"meta.aot"
+MARKER_SECTION = b"skolla.aot"
 MARKER = b"bounds+stack+fuel:1"
-FUEL_EXPORT = b"meta.fuel"      # mutable i64 global, refilled before every call
+FUEL_EXPORT = b"skolla.fuel"      # mutable i64 global, refilled before every call
 INITIAL_FUEL = 200_000_000      # covers constructors that run at instantiation
 
 REQUIRED_FLAGS = [

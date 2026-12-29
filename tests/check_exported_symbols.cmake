@@ -29,12 +29,12 @@ if(NOT NM_RES EQUAL 0)
 endif()
 
 set(EXPECTED
-    "meta_engine_create"
-    "meta_engine_destroy"
-    "meta_engine_push_input"
-    "meta_engine_push_poses"
-    "meta_engine_step"
-    "meta_engine_swap_and_poll"
+    "skolla_engine_create"
+    "skolla_engine_destroy"
+    "skolla_engine_push_input"
+    "skolla_engine_push_poses"
+    "skolla_engine_step"
+    "skolla_engine_swap_and_poll"
 )
 
 set(FOUND "")

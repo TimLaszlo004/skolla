@@ -5,7 +5,7 @@
 
 #include "core/snapshot_manager.h"
 
-namespace meta {
+namespace skolla {
 
 void SnapshotManager::FrameBuffer::clear() noexcept {
     transforms.clear();
@@ -58,7 +58,7 @@ SnapshotManager::CommandChunk& SnapshotManager::ensure_staging_chunk_() {
     return *staging_chunk_;
 }
 
-void SnapshotManager::push_command(const MetaCommand& cmd) {
+void SnapshotManager::push_command(const SkollaCommand& cmd) {
     ensure_staging_chunk_().commands.push_back(cmd);
 }
 
@@ -68,8 +68,8 @@ void SnapshotManager::push_register_asset(uint32_t asset_id, std::string_view ur
     chunk.string_arena.insert(chunk.string_arena.end(), uri.begin(), uri.end());
     chunk.string_arena.push_back('\0');
 
-    MetaCommand cmd{};
-    cmd.type = static_cast<uint32_t>(META_CMD_REGISTER_ASSET);
+    SkollaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(SKOLLA_CMD_REGISTER_ASSET);
     cmd.handle_id = asset_id;
     cmd.secondary_id = 0u;
     cmd.payload = offset;
@@ -84,8 +84,8 @@ void SnapshotManager::push_create_texture(uint32_t texture_id, uint32_t width, u
     const char* pixels = reinterpret_cast<const char*>(rgba);
     chunk.string_arena.insert(chunk.string_arena.end(), pixels, pixels + bytes);
 
-    MetaCommand cmd{};
-    cmd.type = static_cast<uint32_t>(META_CMD_CREATE_TEXTURE);
+    SkollaCommand cmd{};
+    cmd.type = static_cast<uint32_t>(SKOLLA_CMD_CREATE_TEXTURE);
     cmd.handle_id = texture_id;
     cmd.secondary_id = (width << 16u) | height;
     cmd.payload = offset;
@@ -136,7 +136,7 @@ void SnapshotManager::commit_write(uint64_t frame_index) noexcept {
     write_idx_ = prev & kSlotMask;
 }
 
-void SnapshotManager::poll(MetaFrameSnapshot* out) {
+void SnapshotManager::poll(SkollaFrameSnapshot* out) {
     // 1) Acquire the newest state slot if one was committed since last poll.
     //    If not, stay on `read_idx_` (never flip backward to an older frame).
     const uint32_t m = mailbox_.load(std::memory_order_relaxed);
@@ -205,9 +205,9 @@ void SnapshotManager::poll(MetaFrameSnapshot* out) {
                                       chunk->string_arena.begin(),
                                       chunk->string_arena.end());
         }
-        for (MetaCommand cmd : chunk->commands) {
-            if (cmd.type == static_cast<uint32_t>(META_CMD_REGISTER_ASSET) ||
-                cmd.type == static_cast<uint32_t>(META_CMD_CREATE_TEXTURE)) {
+        for (SkollaCommand cmd : chunk->commands) {
+            if (cmd.type == static_cast<uint32_t>(SKOLLA_CMD_REGISTER_ASSET) ||
+                cmd.type == static_cast<uint32_t>(SKOLLA_CMD_CREATE_TEXTURE)) {
                 cmd.payload += arena_base;
             }
             host_commands_.push_back(cmd);
@@ -225,4 +225,4 @@ void SnapshotManager::poll(MetaFrameSnapshot* out) {
     out->string_arena_size = static_cast<uint32_t>(host_string_arena_.size());
 }
 
-} // namespace meta
+} // namespace skolla

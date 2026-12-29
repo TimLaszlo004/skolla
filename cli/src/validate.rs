@@ -31,7 +31,7 @@ pub fn run(args: &[String]) -> ExitCode {
         println!("warning: {w}");
     }
     if report.errors.is_empty() {
-        println!("ok: {} is a valid Meta-Engine package", dir);
+        println!("ok: {} is a valid Skolla package", dir);
         ExitCode::SUCCESS
     } else {
         eprintln!("{} error(s)", report.errors.len());
@@ -57,33 +57,33 @@ const KEYWORDS: [&str; 12] = [
 pub fn validate(pkg: &Path) -> Report {
     let mut r = Report::default();
 
-    let scene_path = pkg.join("meta_scene.txt");
+    let scene_path = pkg.join("skolla_scene.txt");
     let text = match fs::read_to_string(&scene_path) {
         Ok(t) => t,
         Err(_) => {
-            r.error(format!("missing meta_scene.txt in {}", pkg.display()));
+            r.error(format!("missing skolla_scene.txt in {}", pkg.display()));
             return r;
         }
     };
 
-    let pkg_json = pkg.join("meta_package.json");
+    let pkg_json = pkg.join("skolla_package.json");
     if !pkg_json.exists() {
-        r.warn("meta_package.json missing (required to serve or publish as a package)".into());
+        r.warn("skolla_package.json missing (required to serve or publish as a package)".into());
     } else {
         match fs::read_to_string(&pkg_json) {
             Ok(json) => {
                 for field in ["package_id", "title", "version", "entry_scene"] {
                     if !json.contains(&format!("\"{field}\"")) {
-                        r.error(format!("meta_package.json: missing required field `{field}`"));
+                        r.error(format!("skolla_package.json: missing required field `{field}`"));
                     }
                 }
                 let entry = extract_json_string(&json, "entry_scene")
-                    .unwrap_or_else(|| "meta_scene.txt".to_string());
+                    .unwrap_or_else(|| "skolla_scene.txt".to_string());
                 if !pkg.join(&entry).is_file() {
                     r.error(format!("entry_scene `{entry}` does not exist"));
                 }
             }
-            Err(e) => r.error(format!("cannot read meta_package.json: {e}")),
+            Err(e) => r.error(format!("cannot read skolla_package.json: {e}")),
         }
     }
 
@@ -99,7 +99,7 @@ pub fn validate(pkg: &Path) -> Report {
         }
         let toks: Vec<&str> = line.split_whitespace().collect();
         let (lineno, kw) = (lineno + 1, toks[0]);
-        let at = || format!("meta_scene.txt:{lineno}: {kw}");
+        let at = || format!("skolla_scene.txt:{lineno}: {kw}");
 
         if !KEYWORDS.contains(&kw) {
             r.error(format!("{}: unknown directive", at()));
@@ -136,7 +136,7 @@ pub fn validate(pkg: &Path) -> Report {
                 }
                 if !pkg.join(toks[1]).is_file() {
                     r.error(format!(
-                        "{}: module `{}` not found (run `meta build-dir` to compile it)",
+                        "{}: module `{}` not found (run `skolla build-dir` to compile it)",
                         at(),
                         toks[1]
                     ));

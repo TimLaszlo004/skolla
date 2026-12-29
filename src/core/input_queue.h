@@ -13,8 +13,8 @@
  * atomic traffic from O(N) down to O(1) per frame.
  */
 
-#ifndef META_ENGINE_CORE_INPUT_QUEUE_H
-#define META_ENGINE_CORE_INPUT_QUEUE_H
+#ifndef SKOLLA_ENGINE_CORE_INPUT_QUEUE_H
+#define SKOLLA_ENGINE_CORE_INPUT_QUEUE_H
 
 #include <algorithm>
 #include <atomic>
@@ -23,10 +23,10 @@
 #include <type_traits>
 #include <vector>
 
-#include "meta_engine/meta_input_event.h"
-#include "meta_engine/meta_pose_event.h"
+#include "skolla_engine/skolla_input_event.h"
+#include "skolla_engine/skolla_pose_event.h"
 
-namespace meta {
+namespace skolla {
 
 template <typename T, uint32_t Capacity>
 class SpscQueue {
@@ -162,9 +162,9 @@ private:
     alignas(64) T slots_[kCapacity]{};
 };
 
-using InputQueue = SpscQueue<MetaInputEvent, 2048u>;
-using PoseQueue  = SpscQueue<MetaPoseEvent, 512u>;
+using InputQueue = SpscQueue<SkollaInputEvent, 2048u>;
+using PoseQueue  = SpscQueue<SkollaPoseEvent, 512u>;
 
-} // namespace meta
+} // namespace skolla
 
-#endif /* META_ENGINE_CORE_INPUT_QUEUE_H */
+#endif /* SKOLLA_ENGINE_CORE_INPUT_QUEUE_H */

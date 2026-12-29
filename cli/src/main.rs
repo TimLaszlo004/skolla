@@ -7,10 +7,10 @@ mod validate;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-meta — Meta-Engine game package CLI
+skolla — Skolla game package CLI
 
 USAGE:
-    meta <COMMAND> [ARGS]
+    skolla <COMMAND> [ARGS]
 
 COMMANDS:
     new <name> [--lang rust|python|c]   Scaffold a new game package directory
@@ -21,15 +21,15 @@ COMMANDS:
                                         browser (tip: serve the build dir)
 
 EXAMPLE:
-    meta new my_game
+    skolla new my_game
     cd my_game
-    meta build-dir
-    meta validate
-    meta serve build
+    skolla build-dir
+    skolla validate
+    skolla serve build
 
-PACKAGE LAYOUT (see docs/meta-platform-todo.md):
-    meta_package.json   package metadata (id, title, version, entry scene)
-    meta_scene.txt      scene manifest (src/core/scene_loader.h grammar)
+PACKAGE LAYOUT (see docs/skolla-platform-todo.md):
+    skolla_package.json   package metadata (id, title, version, entry scene)
+    skolla_scene.txt      scene manifest (src/core/scene_loader.h grammar)
     ui/*.rml            RmlUi documents (RCSS-styled)
     assets/*.glb        glTF 2.0 binary meshes (and audio/*.wav)
     src/game.rs|c|py    gameplay system source, compiled to game.wasm
@@ -47,7 +47,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("version") | Some("--version") => {
-            println!("meta-cli {}", env!("CARGO_PKG_VERSION"));
+            println!("skolla-cli {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         Some(other) => {

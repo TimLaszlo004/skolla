@@ -28,8 +28,8 @@
  *    Steady-state frames with 0 commands perform zero allocations.
  */
 
-#ifndef META_ENGINE_CORE_SNAPSHOT_MANAGER_H
-#define META_ENGINE_CORE_SNAPSHOT_MANAGER_H
+#ifndef SKOLLA_ENGINE_CORE_SNAPSHOT_MANAGER_H
+#define SKOLLA_ENGINE_CORE_SNAPSHOT_MANAGER_H
 
 #include <atomic>
 #include <cstdint>
@@ -37,9 +37,9 @@
 #include <vector>
 
 #include "core/input_queue.h"
-#include "meta_engine/meta_engine_c_api.h"
+#include "skolla_engine/skolla_engine_c_api.h"
 
-namespace meta {
+namespace skolla {
 
 class SnapshotManager {
 public:
@@ -47,13 +47,13 @@ public:
      * @brief One complete state snapshot slot (transforms, batches, bones, UI).
      */
     struct FrameBuffer {
-        std::vector<MetaRenderTransform> transforms;
-        std::vector<MetaRenderBatch>     batches;
-        std::vector<MetaBoneMatrix>      bone_matrices;
-        std::vector<MetaUIVertex>        ui_vertices;
+        std::vector<SkollaRenderTransform> transforms;
+        std::vector<SkollaRenderBatch>     batches;
+        std::vector<SkollaBoneMatrix>      bone_matrices;
+        std::vector<SkollaUIVertex>        ui_vertices;
         std::vector<uint32_t>            ui_indices;
-        std::vector<MetaUIDrawCommand>   ui_commands;
-        MetaFrameSnapshot                snapshot{};
+        std::vector<SkollaUIDrawCommand>   ui_commands;
+        SkollaFrameSnapshot                snapshot{};
 
         /** @brief Empties every array while retaining warmed capacity. */
         void clear() noexcept;
@@ -76,17 +76,17 @@ public:
      *        durable command chunk.
      * @note Thread-safety: simulation/authoring thread only.
      */
-    void push_command(const MetaCommand& cmd);
+    void push_command(const SkollaCommand& cmd);
 
     /**
-     * @brief Appends a META_CMD_REGISTER_ASSET command paired with its UTF-8
+     * @brief Appends a SKOLLA_CMD_REGISTER_ASSET command paired with its UTF-8
      *        URI into the durable command chunk.
      * @note Thread-safety: simulation/authoring thread only.
      */
     void push_register_asset(uint32_t asset_id, std::string_view uri);
 
     /**
-     * @brief Appends a META_CMD_CREATE_TEXTURE command paired with its
+     * @brief Appends a SKOLLA_CMD_CREATE_TEXTURE command paired with its
      *        width*height*4 RGBA bytes into the durable command chunk.
      * @note Thread-safety: simulation/authoring thread only.
      */
@@ -107,11 +107,11 @@ public:
      * @note Thread-safety: host render/poll thread only; concurrent with
      *       begin_write()/commit_write() on the simulation thread.
      */
-    void poll(MetaFrameSnapshot* out);
+    void poll(SkollaFrameSnapshot* out);
 
 private:
     struct CommandChunk {
-        std::vector<MetaCommand> commands;
+        std::vector<SkollaCommand> commands;
         std::vector<char>        string_arena;
         uint64_t                 frame_index = 0;
         CommandChunk*            next = nullptr;
@@ -143,13 +143,13 @@ private:
     alignas(64) uint32_t read_idx_{0};
     CommandChunk*            host_pending_head_{nullptr};
     CommandChunk*            host_pending_tail_{nullptr};
-    std::vector<MetaCommand> host_commands_;
+    std::vector<SkollaCommand> host_commands_;
     std::vector<char>        host_string_arena_;
 
     // Lock-free SPSC recycle ring: host pushes spent chunks, sim pops them.
     SpscQueue<CommandChunk*, 64u> recycle_chunks_;
 };
 
-} // namespace meta
+} // namespace skolla
 
-#endif /* META_ENGINE_CORE_SNAPSHOT_MANAGER_H */
+#endif /* SKOLLA_ENGINE_CORE_SNAPSHOT_MANAGER_H */
