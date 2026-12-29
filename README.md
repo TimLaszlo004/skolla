@@ -1,16 +1,5 @@
 # Skolla
 
-```
-   )                      )   (        (    (         (        (
- ( /(         (        ( /(   )\ )     )\ )  )\ )      )\ )     )\ )
- )\())  (     )\       )\()) (()/(    (()/( (()/( (   (()/(    (()/(     THE HEADLESS
-(_)/   )\   (((_)     ((_)\   /(_))    /(_)) /(_)))\   /(_))_   /(_))_     SIMULATION
- (_)  ((_)   )\___      _((_) (_))_   (_))  (_)) ((_) (_)) __| (_)) __|    ENGINE
-| _ \ | __| /( / __|   | \| | |   \  | |   | _ \| __|  | (_ |    | (_ |    FOR HOST
-|   / | _| >_) \__ \   | .` | | |) | | |__ |   /| _|    \___|     \___|    GAME ENGINES
-|_|_\ |___|/   |___/   |_|\_| |___/  |____||_|_\|___|   (___/     (___/
-```
-
 > **Everyone should read the book.** The full architecture, authoring, and hosting
 > documentation lives in `docs/` as an mdBook — see
 > [Read the Book](#read-the-book) below. It is the single best way to understand
